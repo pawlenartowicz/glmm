@@ -14,6 +14,7 @@ pub enum Port {
 /// `(key, python, r)`.
 const SPELLINGS: &[(&str, &str, &str)] = &[
     ("nagq", "nagq", "nAGQ"),
+    ("nagq_1", "nagq=1", "nAGQ = 1"),
     ("reml", "reml", "REML"),
     ("reml_true", "reml=True", "REML = TRUE"),
     ("reml_false", "reml=False", "REML = FALSE"),

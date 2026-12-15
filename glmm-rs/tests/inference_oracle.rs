@@ -11,8 +11,9 @@
 //! - Monte Carlo (seeded draws, bands from DKW or binomial standard errors), under
 //!   `montecarlo-tests`.
 //!
-//! The bands are `TOL_INFERENCE` in `validation/grid/tol.R`, mirrored in
-//! `oracle_support::tol`.
+//! The bands are the class bands of `oracle_support::class` and the bands
+//! `oracle_support::tol` derives from them; those with an entry in
+//! `TOL_INFERENCE` of `validation/grid/tol.R` mirror it.
 //!
 //! The registry rule: an end-to-end quantity past its band passes only under an
 //! `oracle-tier` entry of `validation/grid/divergences.json` whose `cell` is the
@@ -27,11 +28,10 @@
 //! The lmerTest references come on both criteria: the REML ones and the `_ml`
 //! ones (`REML = FALSE`), each fitted with `FitOptions::reml` from the entry's
 //! `reml`. On an ML reference [`lmertest_end_to_end`] also checks glmm's ML
-//! criterion against lme4's frozen `deviance`, hard and two-sided as the goldens
-//! tier's deviance gate (`tests/validation_oracle.rs`): `−2·Fit::loglik` minus
-//! the reference at most `DEV_EPS`, and at most `DEV_BIG` in absolute value (a
-//! larger gap below the reference is a constants bug). It has no registry
-//! quantity.
+//! criterion against lme4's frozen `deviance`, hard, as the goldens tier's
+//! deviance gate (`tests/validation_oracle.rs`): `−2·Fit::loglik` at most the
+//! DEVIANCE band above the reference, and at most `DEV_BIG` below it (a larger
+//! gap below the reference is a constants bug). It has no registry quantity.
 //!
 //! The model comparisons and per-term tables (`kind` `anova`): [`anova_pairs`]
 //! fits both sides of each pair, and of each `ranova` row, and compares them
@@ -84,8 +84,8 @@
 mod oracle_support;
 
 use glmm::formula::anova::{
-    compare, term_tests, ChoiceReason, CompareOptions, ComparisonTest, SsType, TermTable, TermTest,
-    TermTestError, TermTestOptions,
+    compare, term_tests, ChoiceReason, CompareOptions, ComparisonTest, FixedRow, SsType, TermTable,
+    TermTest, TermTestError, TermTestOptions,
 };
 use glmm::formula::{fit_lowered, pairwise, Adjust, By, Column, Model, Pairwise};
 use glmm::inference::{LinearKind, LinearTest, LrTest, Reference};
@@ -94,6 +94,7 @@ use glmm::{
     BinomialLink, Family, Fit, FitOptions, GammaLink, NegBinomialLink, Note, PoissonLink, WaldSe,
     WeightPower,
 };
+use oracle_support::class::{assert_loglik_not_worse, dev_band, EXACT_REL, SE_FRAC};
 use oracle_support::{assert_rel, assert_rel_to, divergence, inference, inference_lowered, tol};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -208,20 +209,18 @@ fn is_ml(json: &Value) -> bool {
 /// [`lmertest_confint`]; the in-crate gate at lme4's θ̂ runs the value route
 /// on every fit and the exact pass where it covers the fit. On
 /// an ML reference, first the ML criterion against lme4's: `−2·Fit::loglik`
-/// against the frozen `deviance`, two-sided (see the module doc).
+/// against the frozen `deviance`, one-sided (glmm no worse than the band,
+/// better up to `DEV_BIG`).
 fn lmertest_end_to_end(compared: &mut BTreeSet<String>) {
     for (name, json, fit, cols) in lmertest_fits() {
         if is_ml(json) {
             let dev_ref = json["deviance"].as_f64().expect("deviance");
             let d = -2.0 * fit.loglik() - dev_ref;
             eprintln!("LMERTEST {name}: ML deviance gap {d:.3e}");
-            assert!(
-                d.abs() <= oracle_support::DEV_BIG,
-                "{name}: |Δdev|={d:.3e} > DEV_BIG, suspected convention mismatch"
-            );
-            assert!(
-                d <= oracle_support::DEV_EPS,
-                "{name}: Δdev={d:.3e} > DEV_EPS, worse optimum than lme4"
+            assert_loglik_not_worse(
+                fit.loglik(),
+                -dev_ref / 2.0,
+                &format!("{name}: ML deviance"),
             );
         }
         let want = numbers(&json["df"], name);
@@ -282,8 +281,8 @@ fn lmertest_confint(compared: &mut BTreeSet<String>) {
             let [lo, hi] = ci[j];
             let width = upper[i] - lower[i];
             let ctx = format!("{name}: confint[{i}]");
-            assert_rel_to(lo, lower[i], width, tol::CONFINT_REL, &ctx);
-            assert_rel_to(hi, upper[i], width, tol::CONFINT_REL, &ctx);
+            assert_rel_to(lo, lower[i], width, tol::CONFINT_REL, "SEARCH_SE", &ctx);
+            assert_rel_to(hi, upper[i], width, tol::CONFINT_REL, "SEARCH_SE", &ctx);
         }
         compared.insert(name.clone());
     }
@@ -401,10 +400,10 @@ fn number(v: &Value, what: &str) -> f64 {
 
 /// The deviance gate, read before a pair's statistic: per side,
 /// `−2·Fit::loglik` minus `−2·logLik` frozen for the same model (never the
-/// frozen `deviance`, whose scale differs by fit), at most `DEV_EPS` (glmm's
-/// optimum no worse than the oracle's; worse is glmm's bug) and at most
-/// `DEV_BIG` in absolute value (a convention mismatch). Returns whether glmm
-/// improves on the oracle by more than `DEV_EPS` on either side, when a
+/// frozen `deviance`, whose scale differs by fit), at most the DEVIANCE band
+/// (glmm's optimum no worse than the oracle's; worse is glmm's bug) and at
+/// most `DEV_BIG` below it (a convention mismatch). Returns whether glmm
+/// improves on the oracle by more than the band on either side, when a
 /// statistic past its band may pass under a registry entry (the other case is
 /// [`LME4_NB_SIDES`]).
 fn deviance_gate(ctx: &str, sides: [(&Fit, f64); 2]) -> bool {
@@ -412,30 +411,32 @@ fn deviance_gate(ctx: &str, sides: [(&Fit, f64); 2]) -> bool {
     for (i, (fit, loglik)) in sides.into_iter().enumerate() {
         let d = -2.0 * fit.loglik() + 2.0 * loglik;
         eprintln!("ANOVA {ctx}: side {i} deviance gap {d:.3e}");
-        assert!(
-            d.abs() <= oracle_support::DEV_BIG,
-            "{ctx}: side {i} |Δdev|={d:.3e} > DEV_BIG, suspected convention mismatch"
-        );
-        assert!(
-            d <= oracle_support::DEV_EPS,
-            "{ctx}: side {i} Δdev={d:.3e} > DEV_EPS, worse optimum than the oracle"
-        );
-        improved |= d < -oracle_support::DEV_EPS;
+        assert_loglik_not_worse(fit.loglik(), loglik, &format!("{ctx}: side {i}"));
+        improved |= d < -dev_band(2.0 * loglik);
     }
     improved
 }
 
 /// One quantity of a pair against its frozen value: `|got − want| / scale`
 /// at most `band` (`scale` 1 for an absolute band, `|want|` for a relative
-/// one). Past the band it passes only under a registry entry (`ctx` is
-/// `"<name>: <quantity>"`), and only where the deviance gate found glmm's
-/// optimum the better one; otherwise a miss is red.
-fn pair_quantity(ctx: &str, got: f64, want: f64, scale: f64, band: f64, improved: bool) {
+/// one), in the watch report under `class`. Past the band it passes only
+/// under a registry entry (`ctx` is `"<name>: <quantity>"`), and only where
+/// the deviance gate found glmm's optimum the better one; otherwise a miss is
+/// red.
+#[track_caller]
+fn pair_quantity(
+    ctx: &str,
+    got: f64,
+    want: f64,
+    (scale, band, class): (f64, f64, &str),
+    improved: bool,
+) {
     let d = (got - want).abs() / scale;
     eprintln!("ANOVA {ctx}: glmm {got:.10e} oracle {want:.10e} diff {d:.3e} (band {band:.0e})");
     if improved {
-        assert_rel_to(got, want, scale, band, ctx);
+        assert_rel_to(got, want, scale, band, class, ctx);
     } else {
+        oracle_support::class::watch(class, d / band);
         assert!(
             d <= band,
             "{ctx}: glmm={got} oracle={want} ({d:.3e} > {band:.0e}) where glmm's deviance \
@@ -474,7 +475,8 @@ fn lr_row(name: &str, at: &str, test: &LrTest, row: &Value, reference: &str, imp
         .expect("a frozen statistic");
     let want = number(stat, &ctx);
     let ctx_lrt = format!("{name}: lrt{at}");
-    pair_quantity(&ctx_lrt, test.statistic, want, 1.0, tol::LRT_ABS, improved);
+    let lrt = (1.0, tol::LRT_ABS, "DEVIANCE");
+    pair_quantity(&ctx_lrt, test.statistic, want, lrt, improved);
     let p = match reference {
         "chisq" => &row["p_chisq"],
         "mixture" => &row["p_mixture"],
@@ -482,20 +484,16 @@ fn lr_row(name: &str, at: &str, test: &LrTest, row: &Value, reference: &str, imp
     };
     let want = number(p, &ctx);
     let ctx_p = format!("{name}: p_value{at}");
-    pair_quantity(
-        &ctx_p,
-        test.p_value,
-        want,
-        want.abs(),
-        tol::LR_P_REL,
-        improved,
-    );
+    let p_band = (want.abs(), tol::LR_P_REL, "SEARCH_NO_SE");
+    pair_quantity(&ctx_p, test.p_value, want, p_band, improved);
 }
 
-/// An F row (`anova.lm`'s, or the Gamma pair's Wald F): the statistic
-/// within `WALD_REL` (quantity `f`), the two df exactly, the p-value within
-/// `WALD_P_REL`.
-fn f_row(name: &str, test: &LinearTest, frozen: [f64; 4], improved: bool) {
+/// An F row: `anova.lm`'s on two OLS fits, a closed form (`se_band` `None`,
+/// the statistic EXACT), or the Gamma pair's Wald F (`Some`, the statistic
+/// within [`tol::wald_interval`] at that SE band). The two df exactly, and
+/// the p-value within the statistic's interval carried through the tail
+/// ([`tol::p_interval`]).
+fn f_row(name: &str, test: &LinearTest, frozen: [f64; 4], improved: bool, se_band: Option<f64>) {
     let [f, num_df, den_df, p] = frozen;
     let Reference::F {
         num_df: got_num,
@@ -506,10 +504,18 @@ fn f_row(name: &str, test: &LinearTest, frozen: [f64; 4], improved: bool) {
         panic!("{name}: not an F reference: {:?}", test.reference)
     };
     assert_eq!((got_num, got_den), (num_df, den_df), "{name}: the F's df");
+    let tail = tol::Tail::F { q: num_df };
+    let (f_band, class) = match se_band {
+        None => (tol::rel_interval(f, EXACT_REL), "EXACT"),
+        Some(se_band) => (tol::wald_interval(tail, f, se_band), "SEARCH_NO_SE"),
+    };
     let ctx_f = format!("{name}: f");
-    pair_quantity(&ctx_f, test.statistic, f, f.abs(), tol::WALD_REL, improved);
+    let scale = tol::side(test.statistic, f, f_band);
+    pair_quantity(&ctx_f, test.statistic, f, (scale, 1.0, class), improved);
+    let p_band = tol::p_interval(tail, f_band, (den_df, den_df));
     let ctx_p = format!("{name}: p_value");
-    pair_quantity(&ctx_p, test.p_value, p, p.abs(), tol::WALD_P_REL, improved);
+    let scale = tol::side(test.p_value, p, p_band);
+    pair_quantity(&ctx_p, test.p_value, p, (scale, 1.0, class), improved);
 }
 
 /// The two-fit comparisons, end to end on glmm's own fits: every
@@ -598,7 +604,7 @@ fn anova_pairs(compared: &mut BTreeSet<String>) {
                     let a = &json["anova_lm"];
                     let res_df = a["res_df"].as_array().expect("res_df");
                     let frozen = [&a["F"], &a["df"], &res_df[1], &a["p"]];
-                    f_row(name, test, frozen.map(|v| number(v, name)), improved);
+                    f_row(name, test, frozen.map(|v| number(v, name)), improved, None);
                 }
                 ("wald_f", ComparisonTest::Linear(test)) => {
                     let w = inference::load(inference::Kind::Anova, GAMMA_WALD_F);
@@ -608,6 +614,7 @@ fn anova_pairs(compared: &mut BTreeSet<String>) {
                         test,
                         frozen.map(|v| number(v, GAMMA_WALD_F)),
                         improved,
+                        Some(tol::SE_REL),
                     );
                 }
                 (_, ComparisonTest::Lr(test)) => lr_row(name, "", test, &json, reference, improved),
@@ -643,13 +650,15 @@ fn term_table(model: &Model, ss_type: SsType) -> Result<TermTable, TermTestError
     }
 }
 
-/// A per-term statistic, relative to car's within `band` (quantity `f`).
-fn term_statistic(ctx: &str, got: f64, want: f64, band: f64) {
+/// A per-term quantity against car's, inside `band` (quantity `f` or
+/// `p_value`).
+fn term_statistic(ctx: &str, got: f64, want: f64, band: (f64, f64), class: &str) {
+    let scale = tol::side(got, want, band);
     eprintln!(
-        "ANOVA {ctx}: glmm {got:.10e} oracle {want:.10e} rel {:.3e} (band {band:.0e})",
-        (got - want).abs() / want.abs()
+        "ANOVA {ctx}: glmm {got:.10e} oracle {want:.10e} |diff|/band {:.3e}",
+        (got - want).abs() / scale
     );
-    assert_rel_to(got, want, want.abs(), band, ctx);
+    assert_rel_to(got, want, scale, 1.0, class, ctx);
 }
 
 /// The per-term rows, end to end on glmm's own fit through
@@ -657,10 +666,13 @@ fn term_statistic(ctx: &str, got: f64, want: f64, band: f64) {
 /// `contr.sum` refit (the treatment-coded Type III and car's `(Intercept)`
 /// rows are recorded only), and the one linear hypothesis of
 /// [`GAMMA_WALD_F`] as its term's Type III row. Per row the statistic
-/// (quantity `f`, an F or a Wald χ²) within `WALD_REL`, the GLMM rows within
-/// `WALD_GLMM_REL` (the frozen Nelder_Mead fit's floor), the numerator df
-/// exactly, an F row's residual df exactly, and the p-value (`p_value`)
-/// within `WALD_P_REL`. The GLMM rows first
+/// (quantity `f`, an F or a Wald χ²): EXACT on an lm, where both sides are
+/// closed forms, plus `2·ZAPSMALL_REL` on a contr.sum Type III row
+/// ([`tol::ZAPSMALL_REL`]); else within [`tol::wald_interval`] at `SE_REL`, widened on
+/// the GLMM rows by [`tol::CAR_GLMM_WALD_REL`], car's own error. The
+/// numerator df exactly, an F row's residual df exactly, and the p-value
+/// (`p_value`) within the statistic's interval carried through the tail
+/// ([`tol::p_interval`]). The GLMM rows first
 /// assert the default `wald_se` and no `Note::HessianSeFallback` on the fit:
 /// car's frozen vcov is lme4's finite-difference Hessian, and the RX route
 /// moves the χ² by 5 to 13%. The registry may excuse a miss here (no
@@ -678,6 +690,8 @@ fn anova_term_rows(compared: &mut BTreeSet<String>) {
         let side = fit_member(&e, &e.raw["members"][0]);
         let (lo, fit) = (side.model.lowered(), side.model.fit());
         let glmm_wald = lo.model.re.is_some();
+        // An lm's F rows are closed forms on both sides.
+        let closed_form = !glmm_wald && matches!(lo.spec().family, Family::Gaussian);
         if glmm_wald {
             assert_eq!(
                 side.opts.wald_se,
@@ -755,21 +769,33 @@ fn anova_term_rows(compared: &mut BTreeSet<String>) {
                     (Reference::ChiSquared { .. }, None) => {}
                     (got, want) => panic!("{at}: reference {got:?} against frozen res_df {want:?}"),
                 }
-                let band = if glmm_wald {
-                    tol::WALD_GLMM_REL
+                let want_stat = number(&row["statistic"], &at);
+                let (tail, nu) = match row["res_df"].as_f64() {
+                    Some(res_df) => (tol::Tail::F { q: r.test.num_df }, res_df),
+                    None => (tol::Tail::ChiSq { q: r.test.num_df }, f64::INFINITY),
+                };
+                let (stat_band, class) = if closed_form {
+                    let zap = if table == "type3_sum" {
+                        2.0 * tol::ZAPSMALL_REL
+                    } else {
+                        0.0
+                    };
+                    (tol::rel_interval(want_stat, EXACT_REL + zap), "EXACT")
                 } else {
-                    tol::WALD_REL
+                    let (lo, hi) = tol::wald_interval(tail, want_stat, tol::SE_REL);
+                    let c = if glmm_wald {
+                        tol::CAR_GLMM_WALD_REL
+                    } else {
+                        0.0
+                    };
+                    ((lo * (1.0 - c), hi * (1.0 + c)), "SEARCH_NO_SE")
                 };
                 let ctx = format!("{name}: f[{table} {term}]");
-                term_statistic(&ctx, r.test.statistic, number(&row["statistic"], &at), band);
+                term_statistic(&ctx, r.test.statistic, want_stat, stat_band, class);
                 let (p, want_p) = (r.test.p_value, number(&row["p"], &at));
-                eprintln!(
-                    "ANOVA {at}: p glmm {p:.10e} oracle {want_p:.10e} rel {:.3e} (band {:.0e})",
-                    (p - want_p).abs() / want_p,
-                    tol::WALD_P_REL
-                );
+                let p_band = tol::p_interval(tail, stat_band, (nu, nu));
                 let ctx = format!("{name}: p_value[{table} {term}]");
-                assert_rel_to(p, want_p, want_p, tol::WALD_P_REL, &ctx);
+                term_statistic(&ctx, p, want_p, p_band, class);
             }
             if !table.is_empty() {
                 assert_eq!(got.fixed.len(), rows.len(), "{name} {table}: every term");
@@ -897,6 +923,7 @@ fn anova_lrt_rows(compared: &mut BTreeSet<String>) {
             None,
             None,
             None,
+            None,
             TermTest::Lrt,
         )
         .unwrap_or_else(|err| panic!("{name} ({formula}): {err}"));
@@ -949,6 +976,7 @@ fn anova_lrt_rows(compared: &mut BTreeSet<String>) {
                 want,
                 1.0,
                 tol::LRT_ABS,
+                "DEVIANCE",
                 &format!("{name}: lrt[{term}]"),
             );
             let want_p = number(&row["p"], &at);
@@ -963,6 +991,7 @@ fn anova_lrt_rows(compared: &mut BTreeSet<String>) {
                 want_p,
                 want_p,
                 tol::LT_LR_P_REL,
+                "SEARCH_NO_SE",
                 &format!("{name}: p_value[{term}]"),
             );
         }
@@ -980,13 +1009,35 @@ fn anova_lrt_rows(compared: &mut BTreeSet<String>) {
 
 // ── Effect sizes ────────────────────────────────────────────────────────────
 
+/// The band of a partial η² `F·q / (F·q + ν)` against another engine's,
+/// relative: `|d ln η²| = (1 − η²)·|d ln F − d ln ν|`. On an lm,
+/// both sides closed forms, `EXACT_REL` plus `2·ZAPSMALL_REL` (the frozen
+/// tables are Type III, [`tol::ZAPSMALL_REL`]). Else F within
+/// [`tol::wald_interval`] at `SE_REL`, read at glmm's F, and ν within
+/// `DF_E2E_REL` where it is a Satterthwaite df (a mixed model).
+fn eta2_band(model: &Model, r: &FixedRow) -> f64 {
+    let lo = model.lowered();
+    if lo.model.re.is_none() && matches!(lo.spec().family, Family::Gaussian) {
+        return EXACT_REL + 2.0 * tol::ZAPSMALL_REL;
+    }
+    let f = r.test.statistic;
+    let (_, hi) = tol::wald_interval(tol::Tail::F { q: r.test.num_df }, f, tol::SE_REL);
+    let nu_rel = if lo.model.re.is_some() {
+        tol::DF_E2E_REL
+    } else {
+        0.0
+    };
+    (1.0 - r.eta2_partial()) * (hi / f - 1.0 + nu_rel)
+}
+
 /// The effect sizes (`kind` `effectsize`), end to end on glmm's fit of each
 /// entry's one member: `performance::r2_nakagawa`'s marginal and conditional
 /// R² (quantity `r2`) and `performance::icc`'s adjusted and unadjusted ICC
-/// (`icc`) through [`Fit::r2`] and [`Fit::icc`], within `R2_ICC_REL`, on the
-/// mixed models; and `effectsize::F_to_eta2` on each fixed-term row of the
-/// reference's Type III table (`eta2`) against [`FixedRow::eta2_partial`] of
-/// glmm's, within `ETA2_REL`. The frozen tables have no `(Intercept)` row;
+/// (`icc`) through [`Fit::r2`] and [`Fit::icc`], within
+/// [`tol::r2_icc_band`] of glmm's fit, on the mixed models; and
+/// `effectsize::F_to_eta2` on each fixed-term row of the reference's Type III
+/// table (`eta2`) against [`FixedRow::eta2_partial`] of glmm's, within
+/// [`eta2_band`]. The frozen tables have no `(Intercept)` row;
 /// on `lm` and `glm` they are car's on the `contr.sum` refit, on the LMMs
 /// lmerTest's Satterthwaite tables, whose DenDF carries lmerTest's
 /// numerical-derivative noise (222.0000014 on `effectsize_cake`'s `temp`,
@@ -1018,6 +1069,7 @@ fn effect_sizes(compared: &mut BTreeSet<String>) {
             let icc = fit
                 .icc(&data, spec)
                 .unwrap_or_else(|err| panic!("{name}: icc: {err}"));
+            let band = tol::r2_icc_band(&lo.x, lo.n, fit.beta(), fit.se());
             for (q, field, got) in [
                 ("r2", "marginal", r2.marginal),
                 ("r2", "conditional", r2.conditional),
@@ -1025,13 +1077,7 @@ fn effect_sizes(compared: &mut BTreeSet<String>) {
                 ("icc", "unadjusted", icc.unadjusted),
             ] {
                 let want = number(&json[q][field], &format!("{name}: {q}.{field}"));
-                gap(
-                    &format!("{name}: {q}[{field}]"),
-                    q,
-                    got,
-                    want,
-                    tol::R2_ICC_REL,
-                );
+                gap(&format!("{name}: {q}[{field}]"), q, got, want, band);
             }
             with_r2_icc += 1;
         }
@@ -1048,7 +1094,13 @@ fn effect_sizes(compared: &mut BTreeSet<String>) {
                     .unwrap_or_else(|| panic!("{name}: no row {term}"));
                 let want = number(&row["eta2_partial"], &format!("{name}: {term}"));
                 let ctx = format!("{name}: eta2[{term}]");
-                gap(&ctx, "eta2", r.eta2_partial(), want, tol::ETA2_REL);
+                gap(
+                    &ctx,
+                    "eta2",
+                    r.eta2_partial(),
+                    want,
+                    eta2_band(&side.model, r),
+                );
             }
             with_eta2 += 1;
         }
@@ -1069,8 +1121,8 @@ fn effect_sizes(compared: &mut BTreeSet<String>) {
 /// The profile-likelihood intervals of the `profile` references: each
 /// member fitted as [`fit_member`] fits it, then [`Fit::profile_intervals`]
 /// at the reference's level. First the ML deviance the profiles start from,
-/// hard: glmm's at most lme4's `deviance(refitML(m))` plus `DEV_EPS`, and
-/// within `DEV_BIG` of it. Then every row, matched to the frozen row of the
+/// hard: glmm's at most the DEVIANCE band above lme4's
+/// `deviance(refitML(m))`, and at most `DEV_BIG` below it. Then every row, matched to the frozen row of the
 /// same name ([`profile_names`]), with the same parameters both ways: each
 /// bound within `PROFILE_CI_REL` of lme4's interval width, and a bound lme4
 /// puts at exactly 0 exactly 0 here too. The frozen rows of an entry with
@@ -1096,13 +1148,10 @@ fn profile_intervals(compared: &mut BTreeSet<String>) {
             "PROFILE {name}: deviance glmm {:.10e} lme4 {dev:.10e} gap {d:.3e}",
             ci.deviance
         );
-        assert!(
-            d.abs() <= oracle_support::DEV_BIG,
-            "{name}: |Δdev|={d:.3e} > DEV_BIG, suspected convention mismatch"
-        );
-        assert!(
-            d <= oracle_support::DEV_EPS,
-            "{name}: Δdev={d:.3e} > DEV_EPS, worse ML optimum than lme4's"
+        assert_loglik_not_worse(
+            -ci.deviance / 2.0,
+            -dev / 2.0,
+            &format!("{name}: ML deviance"),
         );
         let params: Vec<_> = ci.rows.iter().map(|r| r.param).collect();
         let names = profile_names(lo, &params);
@@ -1130,6 +1179,7 @@ fn profile_intervals(compared: &mut BTreeSet<String>) {
                 if want == 0.0 {
                     assert_eq!(got, 0.0, "{name}: {pname} {bound} at lme4's 0");
                 }
+                oracle_support::class::watch("SEARCH_NO_SE", rel / tol::PROFILE_CI_REL);
                 assert!(
                     rel <= tol::PROFILE_CI_REL,
                     "{name}: {pname} {bound} glmm={got} lme4={want} \
@@ -1237,18 +1287,19 @@ fn frozen_row<'a>(
 /// each entry's one member through [`pairwise`] (quantity `posthoc`),
 /// against emmeans' `pairs(emmeans(..))` on lme4's, lm's or glm's fit with
 /// `lmer.df = "satterthwaite"`. Per row of the `Adjust::None` result: the
-/// estimate within `BETA_REL` of its SE, the SE within `SE_REL`
-/// (`WALD_GLMM_REL` on a GLMM), a t row's df within `DF_E2E_REL` and a z
-/// row's df infinite (emmeans freezes no df there), the statistic `est/SE`
-/// within `BETA_REL + SE band` of `max(1, |t|)` (its error is at most
-/// `|Δest|/SE + |t|·|ΔSE|/SE`), and the unadjusted p within `SATT_P_REL` (t)
-/// or `WALD_P_REL` (z). Holm is applied to the frozen unadjusted p within
-/// each `by` family here and compared with the `Adjust::Holm` result in the
-/// same p band. The `Adjust::Tukey` p-values against emmeans' within
-/// `TUKEY_P_REL`, except on [`TUKEY_UNCOMPARED`] and on the rows whose
+/// estimate within `SE_FRAC` of its SE, the SE within `SE_REL`, a t row's df
+/// within `DF_E2E_REL` and a z row's df infinite (emmeans freezes no df
+/// there), the statistic `est/SE` within `tol::t_rel(SE_REL)` of
+/// `max(1, |t|)` (its error is at most `|Δest|/SE + |t|·|ΔSE|/SE`), and the
+/// unadjusted p within the row's t and df intervals carried through the tail
+/// ([`tol::p_interval`]). Holm is applied to the frozen unadjusted p within
+/// each `by` family here and compared with the `Adjust::Holm` result, its
+/// band Holm applied to the rows' p intervals. The `Adjust::Tukey` p-values
+/// against emmeans' within the same carry through the studentized range
+/// ([`tol::tukey_p_interval`]), except on [`TUKEY_UNCOMPARED`] and on the rows whose
 /// frozen p or its complement is below [`PTUKEY_TAIL_MIN`]. On a log or logit link the
-/// `response` rows: the ratio within `BETA_REL` of the ratio's SE, and the
-/// ratio's SE (`ratio·SE`) within the SE band plus `BETA_REL` times the
+/// `response` rows: the ratio within `SE_FRAC` of the ratio's SE, and the
+/// ratio's SE (`ratio·SE`) within the SE band plus `SE_FRAC` times the
 /// link-scale SE (the estimate's error enters through `exp`).
 ///
 /// On the entries with `confint_adjust` (quantity `confint`): the intervals
@@ -1261,9 +1312,18 @@ fn frozen_row<'a>(
 /// factor's name in front ("period1 - period2"), and a response-scale one
 /// with " / ", so glmm's `"a - b"` is matched under those rules.
 ///
+/// On an OLS entry (Gaussian, no random effect) both sides are closed forms,
+/// so every row above is EXACT, relative (the bounds in units of the width):
+/// the Tukey p within `EXACT_REL + PTUKEY_REL`, R's `ptukey` error, and a
+/// Tukey bound within `EXACT_REL + QTUKEY_ABS·SE/(√2·width)`, R's `qtukey`
+/// error carried through `est ± q·SE/√2`.
+///
 /// [`Pairwise::confint`]: glmm::formula::Pairwise::confint
 fn posthoc_rows(compared: &mut BTreeSet<String>) {
     let mut worst: BTreeMap<&str, f64> = BTreeMap::new();
+    // Set per entry: an OLS fit (Gaussian, no random effect) is a closed form
+    // on both sides, so its rows are EXACT.
+    let closed = std::cell::Cell::new(false);
     let mut gap = |ctx: &str, what: &'static str, got: f64, want: f64, scale: f64, band: f64| {
         let d = (got - want).abs() / scale;
         eprintln!(
@@ -1271,7 +1331,12 @@ fn posthoc_rows(compared: &mut BTreeSet<String>) {
         );
         let w = worst.entry(what).or_insert(0.0);
         *w = w.max(d);
-        assert_rel_to(got, want, scale, band, ctx);
+        let class = match what {
+            _ if closed.get() => "EXACT",
+            "estimate" | "ratio" | "confint" => "SEARCH_SE",
+            _ => "SEARCH_NO_SE",
+        };
+        assert_rel_to(got, want, scale, band, class, ctx);
     };
     // Rows compared: contrasts, Holm, Tukey, response, link intervals,
     // response intervals; then the Tukey rows left out for their tail.
@@ -1284,13 +1349,12 @@ fn posthoc_rows(compared: &mut BTreeSet<String>) {
         let side = fit_member(&e, &e.raw["members"][0]);
         let model = &side.model;
         assert!(model.fit().converged(), "{name}: the fit did not converge");
-        let glmm_se = model.lowered().model.re.is_some()
-            && !matches!(model.lowered().spec().family, Family::Gaussian);
-        let se_band = if glmm_se {
-            tol::WALD_GLMM_REL
-        } else {
-            tol::SE_REL
-        };
+        closed.set(
+            model.fit().ranef_levels().is_empty()
+                && matches!(member_family(&e.raw["members"][0]), Family::Gaussian),
+        );
+        let exact = closed.get();
+        let se_band = if exact { EXACT_REL } else { tol::SE_REL };
         let factor = e.raw["factor"].as_str().expect("a factor");
         let by = e.raw["by"].as_str();
         let run = |adjust| {
@@ -1347,13 +1411,19 @@ fn posthoc_rows(compared: &mut BTreeSet<String>) {
             let q = |field: &str| number(&want[field], &format!("{name} {at}: {field}"));
             let ctx = |what: &str| format!("{name}: posthoc[{what} {at}]");
             let want_se = q("SE");
+            let want_est = q("estimate");
+            let (est_scale, est_band) = if exact {
+                (want_est.abs(), EXACT_REL)
+            } else {
+                (want_se, SE_FRAC)
+            };
             gap(
                 &ctx("estimate"),
                 "estimate",
                 row.estimate,
-                q("estimate"),
-                want_se,
-                tol::BETA_REL,
+                want_est,
+                est_scale,
+                est_band,
             );
             gap(&ctx("SE"), "SE", row.se, want_se, want_se, se_band);
             let z = match want["statistic_name"].as_str() {
@@ -1361,25 +1431,44 @@ fn posthoc_rows(compared: &mut BTreeSet<String>) {
                 Some("t") => false,
                 other => panic!("{name} {at}: statistic_name {other:?}"),
             };
-            if z {
+            let nu = if z {
                 assert!(want["df"].is_null(), "{name} {at}: a z row with a df");
                 assert_eq!(row.df, f64::INFINITY, "{name} {at}: a z row's df");
+                (f64::INFINITY, f64::INFINITY)
             } else {
                 let want_df = q("df");
-                gap(&ctx("df"), "df", row.df, want_df, want_df, tol::DF_E2E_REL);
-            }
+                if exact {
+                    gap(&ctx("df"), "df", row.df, want_df, want_df, EXACT_REL);
+                    (want_df, want_df)
+                } else {
+                    gap(&ctx("df"), "df", row.df, want_df, want_df, tol::DF_E2E_REL);
+                    tol::df_interval(want_df)
+                }
+            };
             let want_t = q("statistic");
+            let t_band = if exact {
+                EXACT_REL
+            } else {
+                tol::t_rel(se_band)
+            };
+            let dt = t_band * want_t.abs().max(1.0);
             gap(
                 &ctx("statistic"),
                 "statistic",
                 row.statistic,
                 want_t,
                 want_t.abs().max(1.0),
-                tol::BETA_REL + se_band,
+                t_band,
             );
-            let p_band = if z { tol::WALD_P_REL } else { tol::SATT_P_REL };
+            let abs_t = ((want_t.abs() - dt).max(0.0), want_t.abs() + dt);
+            let p_band = tol::p_interval(tol::Tail::T, abs_t, nu);
             let want_p = q("p_none");
-            gap(&ctx("p"), "p", row.p_value, want_p, want_p, p_band);
+            if exact {
+                gap(&ctx("p"), "p", row.p_value, want_p, want_p, EXACT_REL);
+            } else {
+                let scale = tol::side(row.p_value, want_p, p_band);
+                gap(&ctx("p"), "p", row.p_value, want_p, scale, 1.0);
+            }
             families.entry(by_level).or_default().push(i);
             p_frozen.push((want_p, p_band));
             counts[0] += 1;
@@ -1399,14 +1488,14 @@ fn posthoc_rows(compared: &mut BTreeSet<String>) {
                     counts[6] += 1;
                     continue;
                 }
-                gap(
-                    &ctx("p_tukey"),
-                    "p_tukey",
-                    got,
-                    want_p,
-                    want_p,
-                    tol::TUKEY_P_REL,
-                );
+                if exact {
+                    let band = EXACT_REL + tol::PTUKEY_REL;
+                    gap(&ctx("p_tukey"), "p_tukey", got, want_p, want_p, band);
+                } else {
+                    let band = tol::tukey_p_interval(levels.len() as f64, abs_t, nu);
+                    let scale = tol::side(got, want_p, band);
+                    gap(&ctx("p_tukey"), "p_tukey", got, want_p, scale, 1.0);
+                }
                 counts[2] += 1;
             }
         }
@@ -1417,12 +1506,23 @@ fn posthoc_rows(compared: &mut BTreeSet<String>) {
             );
         }
         for members in families.values() {
-            let p: Vec<f64> = members.iter().map(|&i| p_frozen[i].0).collect();
-            for (&i, want) in members.iter().zip(holm(&p)) {
+            let pick = |f: fn(&(f64, (f64, f64))) -> f64| -> Vec<f64> {
+                members.iter().map(|&i| f(&p_frozen[i])).collect()
+            };
+            // Holm's adjustment is nondecreasing in each p, so the rows' p
+            // intervals carry through it at their ends.
+            let want = holm(&pick(|r| r.0));
+            let (lo, hi) = (holm(&pick(|r| r.1 .0)), holm(&pick(|r| r.1 .1)));
+            for (k, &i) in members.iter().enumerate() {
                 let row = &holm_pw.rows[i];
                 let at = format!("{} by {:?}", row.contrast, row.by_level);
                 let ctx = format!("{name}: posthoc[p_holm {at}]");
-                gap(&ctx, "p_holm", row.p_adjusted, want, want, p_frozen[i].1);
+                if exact {
+                    gap(&ctx, "p_holm", row.p_adjusted, want[k], want[k], EXACT_REL);
+                } else {
+                    let scale = tol::side(row.p_adjusted, want[k], (lo[k], hi[k]));
+                    gap(&ctx, "p_holm", row.p_adjusted, want[k], scale, 1.0);
+                }
                 counts[1] += 1;
             }
         }
@@ -1457,7 +1557,7 @@ fn posthoc_rows(compared: &mut BTreeSet<String>) {
                     row.ratio,
                     q(want, "ratio"),
                     want_ratio_se,
-                    tol::BETA_REL,
+                    SE_FRAC,
                 );
                 gap(
                     &format!("{name}: posthoc[ratio_se {at}]"),
@@ -1465,7 +1565,7 @@ fn posthoc_rows(compared: &mut BTreeSet<String>) {
                     row.ratio_se,
                     want_ratio_se,
                     want_ratio_se,
-                    se_band + tol::BETA_REL * q(link, "SE"),
+                    se_band + SE_FRAC * q(link, "SE"),
                 );
                 counts[3] += 1;
             }
@@ -1511,6 +1611,16 @@ fn posthoc_rows(compared: &mut BTreeSet<String>) {
                         let bound = |f: &str| number(&want[f], &format!("{name} {at}: {f}"));
                         let (lower, upper) = (bound("lower"), bound("upper"));
                         let width = upper - lower;
+                        // A Tukey bound is `est ± q·SE/√2` with `q` R's `qtukey`,
+                        // whose error `QTUKEY_ABS` moves it by `QTUKEY_ABS·SE/√2`.
+                        let band = match pw.adjust {
+                            _ if !exact => tol::CONFINT_REL,
+                            Adjust::Tukey => {
+                                EXACT_REL
+                                    + tol::QTUKEY_ABS * row.se / (std::f64::consts::SQRT_2 * width)
+                            }
+                            _ => EXACT_REL,
+                        };
                         for (side, g, w) in [("lower", got[0], lower), ("upper", got[1], upper)] {
                             gap(
                                 &format!("{name}: confint[{side} {at}]"),
@@ -1518,7 +1628,7 @@ fn posthoc_rows(compared: &mut BTreeSet<String>) {
                                 g,
                                 w,
                                 width,
-                                tol::CONFINT_REL,
+                                band,
                             );
                         }
                         counts[if scale == "link" { 4 } else { 5 }] += 1;
@@ -1546,9 +1656,11 @@ fn posthoc_rows(compared: &mut BTreeSet<String>) {
 
 /// The per-term rows of the lmerTest tables through [`term_tests`]: Type III
 /// and Type II on the REML and ML `sim_factorial` fits and on
-/// `sim_factorial_empty`, F and DenDF at the end-to-end band `DF_E2E_REL`,
-/// `Sum Sq` and `Mean Sq` at `SUM_SQ_REL` (F times σ̂²), NumDF exactly, the
-/// p-value within `SATT_P_REL`. The in-crate driver of
+/// `sim_factorial_empty`: F within [`tol::wald_interval`] at `SE_REL`, DenDF
+/// within `DF_E2E_REL`, `Sum Sq` and `Mean Sq` (F times σ̂², times NumDF)
+/// within F's relative band plus twice `STDDEV_REL`, NumDF exactly, the
+/// p-value within F's and DenDF's intervals carried through the tail
+/// ([`tol::p_interval`]). The in-crate driver of
 /// `src/formula/hypotheses_oracle_tests.rs` registry-gates these names (one
 /// driver per name), so no registry entry excuses a miss here, and the names
 /// are recorded in no `compared`.
@@ -1588,29 +1700,40 @@ fn lmertest_term_rows_match_anova() {
                 let Reference::F { den_df, .. } = r.test.reference else {
                     panic!("{at}: not an F row")
                 };
+                let tail = tol::Tail::F { q: r.test.num_df };
+                let f_band = tol::wald_interval(tail, want("F"), tol::SE_REL);
+                let ss_rel = f_band.1 / want("F") - 1.0 + 2.0 * tol::STDDEV_REL;
+                let interval = |w: f64, rel: f64| (w - rel * w.abs(), w + rel * w.abs());
+                let p_band = tol::p_interval(tail, f_band, tol::df_interval(want("DenDF")));
                 let checks = [
-                    ("F", r.test.statistic, want("F"), tol::DF_E2E_REL),
-                    ("DenDF", den_df, want("DenDF"), tol::DF_E2E_REL),
+                    ("F", r.test.statistic, want("F"), f_band),
+                    (
+                        "DenDF",
+                        den_df,
+                        want("DenDF"),
+                        interval(want("DenDF"), tol::DF_E2E_REL),
+                    ),
                     (
                         "Sum Sq",
                         r.sum_sq.expect("an F row has Sum Sq"),
                         want("sum_sq"),
-                        tol::SUM_SQ_REL,
+                        interval(want("sum_sq"), ss_rel),
                     ),
                     (
                         "Mean Sq",
                         r.mean_sq.expect("an F row has Mean Sq"),
                         want("mean_sq"),
-                        tol::SUM_SQ_REL,
+                        interval(want("mean_sq"), ss_rel),
                     ),
-                    ("p", r.test.p_value, want("p_value"), tol::SATT_P_REL),
+                    ("p", r.test.p_value, want("p_value"), p_band),
                 ];
                 for (what, g, w, band) in checks {
-                    let d = (g - w).abs() / w.abs();
-                    eprintln!("LMERTEST-TERMS {at}: {what} glmm {g:.10e} oracle {w:.10e} rel {d:.3e} (band {band:.0e})");
+                    let d = (g - w).abs() / tol::side(g, w, band);
+                    oracle_support::class::watch("SEARCH_NO_SE", d);
+                    eprintln!("LMERTEST-TERMS {at}: {what} glmm {g:.10e} oracle {w:.10e} |diff|/band {d:.3e}");
                     assert!(
-                        d <= band,
-                        "{at}: {what} glmm={g} oracle={w} ({d:.3e} > {band:.0e})"
+                        d <= 1.0,
+                        "{at}: {what} glmm={g} oracle={w} outside {band:?}"
                     );
                 }
             }
@@ -1632,7 +1755,7 @@ fn inference_tier() {
 /// it), and the comparison then fails with no entry to consult.
 #[test]
 #[should_panic(expected = "glmm=NaN")]
-fn nan_against_a_near_zero_reference_fails() {
+fn class_helper_nan_against_a_near_zero_reference_fails() {
     oracle_support::assert_rel(f64::NAN, 1e-4, 1e-6, "no_such_reference: p_value");
 }
 
@@ -1645,7 +1768,7 @@ fn nan_under_a_registered_entry_is_not_documented() {
         cell: "ref_x".to_string(),
         comparison: vec!["oracle-tier".to_string()],
         quantities: vec!["df".to_string()],
-        max_rel: 0.1,
+        max_rel: [("df".to_string(), 0.1)].into(),
         direction: String::new(),
         summary: String::new(),
     }]);
@@ -1674,7 +1797,7 @@ fn assert_inference_divergences_all_fired(compared: &BTreeSet<String>) {
     for e in reg.scoped() {
         if compared.contains(&e.cell) && fired.contains(&e.id) {
             eprintln!(
-                "documented divergence: {} [{}] <= {:.1e}\n  {}\n  direction: {}",
+                "documented divergence: {} [{}] <= {:?}\n  {}\n  direction: {}",
                 e.cell,
                 e.quantities.join(","),
                 e.max_rel,
@@ -1726,6 +1849,7 @@ fn assert_inference_divergences_all_fired(compared: &BTreeSet<String>) {
 #[cfg(feature = "loop_advanced")]
 mod conditioning {
     use super::{inference, member_family, number, numbers};
+    use crate::oracle_support::class::assert_within_se;
     use glmm::formula::Column;
     use glmm::loop_advanced::{build_workspace, fit_on, FitDiagnostics, FitWorkspace};
     use glmm::{
@@ -2182,12 +2306,7 @@ mod conditioning {
             f.diag.separated
         );
         let beta_ref = numbers(&fit["beta_ref"], "beta_ref");
-        for (j, (b, r)) in f.beta.iter().zip(&beta_ref).enumerate() {
-            let rel = ((b - r) / r).abs();
-            assert!(
-                rel < 1e-4,
-                "beta[{j}] {b} vs reference {r}: relative {rel:.2e}"
-            );
-        }
+        let se: Vec<f64> = f.var_diag.iter().map(|v| v.sqrt()).collect();
+        assert_within_se(&f.beta, &beta_ref, &se, "beta");
     }
 }

@@ -59,7 +59,7 @@ macro_rules! model_data {
     ($($rest:expr),* $(,)?) => {
         &[
             req("formula"), req("numeric"), req("factors"), req("family"), req("link"),
-            opt("weights"), opt("offset"), $($rest),*
+            opt("weights"), opt("offset"), opt("survey_levels"), $($rest),*
         ]
     };
 }
@@ -79,6 +79,8 @@ static REGISTRY: &[FnSpec] = &[
             opt("init_theta"),
             opt("weights"),
             opt("offset"),
+            opt("survey_levels"),
+            opt("survey_scaling"),
             opt("warm_start"),
             opt("satterthwaite"),
             opt("condvar"),
@@ -143,6 +145,8 @@ static REGISTRY: &[FnSpec] = &[
             req("names"),
             req("l"),
             req("rows"),
+            opt("rhs"),
+            opt("survey"),
         ],
         run: fns::inference::contrast_test,
     },

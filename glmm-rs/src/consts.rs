@@ -69,7 +69,7 @@ pub const MAX_CROSSED_LEVELS: usize = 500;
 /// only; the GH table below covers orders `1,3,…,MAX_NAGQ`. Uniform across the
 /// scalar and vector (`agq::agq_deviance_vec`, q_p≤3) AGQ paths: the vector path
 /// uses a `k^q` **product** grid, so k=25 at q=3 is 15,625 nodes/cluster/eval —
-/// legal but self-punishing; the k^q cost is the user's to pay ([`MAX_AGQ_Q`]
+/// legal but self-punishing; the k^q cost is the user's to pay (the crate-internal `MAX_AGQ_Q` = 3
 /// bounds the exponent).
 pub const MAX_NAGQ: u8 = 25;
 
@@ -80,6 +80,13 @@ pub const MAX_NAGQ: u8 = 25;
 /// `q_p ≥ 4`. Read by `fit::common::agq_shape` and `glmm::agq::agq_eligible`.
 /// Not in `crate::limits`; the ports reach it through `orchestrate`.
 pub const MAX_AGQ_Q: usize = 3;
+
+/// The node count an automatic `nagq` (0) gives a binomial or Poisson fit
+/// with survey weights and at most [`MAX_AGQ_Q`] random effects over all
+/// levels. On the 198 binomial and Poisson fits of a three-level stress run,
+/// a search at 25 nodes was never worse than one at 13 nodes against a
+/// 49-node reference, and better by more than 1 deviance unit on 22 of them.
+pub(crate) const SURVEY_AUTO_NAGQ: u8 = MAX_NAGQ;
 
 /// The largest |value| of `y`, of an `x` or `re_columns` entry and of an
 /// offset on a link other than log. Weights and the inverse-Gaussian held

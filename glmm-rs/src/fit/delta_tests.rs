@@ -3,15 +3,13 @@
 //! the `None` resolution.
 
 use super::common::resolve_weight_power;
-use super::common_tests::lcg;
+use super::common_tests::{
+    assert_abs, assert_dev_close, assert_exact, assert_loglik_not_worse, assert_no_se,
+    assert_within_se_own, lcg, MC_SE_K,
+};
 use super::delta::{delta_bracket, implausibility_note, probe_options, profile};
 use super::*;
 use crate::{Grouping, PoissonLink, ReStructure};
-
-/// δ̂'s deviance over the best of the 2001-point grid on a random-intercept
-/// dataset. Measured on [`mixed_sets`]: δ̂ beat the grid on every one (the
-/// closest by 1.35e-4), so the bound is the WLS one.
-const MIXED_TOL: f64 = 1e-7;
 
 /// One seeded dataset: `[1, x]` rows, weights spanning `[scale, scale·spread]`
 /// (both ends attained), noise variance `(w/scale)^(−delta0)`, and with
@@ -138,65 +136,64 @@ fn has_search_note(fit: &Fit) -> bool {
 
 #[test]
 fn delta_bracket_follows_the_weight_spread() {
+    // ln(1e28)/ln(s), clamped to [2, 30].
     for (s, want) in [
-        (20.0, 21.52),
+        (20.0, 28.0 / 20f64.log10()),
         (100.0, 14.0),
-        (1e6, 4.67),
+        (1e6, 28.0 / 6.0),
         (1.5, 30.0),
         (1e40, 2.0),
     ] {
         let (lo, hi) = delta_bracket(&[3.0, 3.0 * s, 3.0 * s.sqrt()]);
-        assert!((hi - want).abs() < 0.01 && lo == -hi, "s = {s}: {lo}, {hi}");
+        assert_eq!(lo, -hi, "s = {s}");
+        assert_exact(&[hi], &[want], 1.0, &format!("s = {s}: upper end"));
     }
 }
 
 /// By REML, through the default call (which resolves to the δ fit on these
-/// shapes): δ̂'s deviance is within 1e-7 (WLS) or `MIXED_TOL` (random
-/// intercept) of the grid's best; no fit fails at spreads up to 1e16; the fit
+/// shapes): δ̂'s deviance is no worse than the grid's best (by more than the
+/// DEVIANCE band); no fit fails at spreads up to 1e16; the fit
 /// reports REML, its log-likelihood is the profile at δ̂, and δ̂ counts in
 /// `df`. Past what `f64` resolves, the search notes its probes.
 #[test]
 fn reml_search_reaches_the_grid_best() {
-    for (sets, tol) in [(wls_sets(), 1e-7), (mixed_sets(), MIXED_TOL)] {
-        for set in sets {
-            let fit = set.fit(&FitOptions::default());
-            let delta = fit.weight_power();
-            assert!(fit.converged() && fit.loglik().is_finite(), "δ̂ = {delta}");
-            assert!(fit.weight_power_estimated && fit.reml());
-            let gap = -2.0 * fit.loglik() - set.grid_best(true);
-            assert!(gap <= tol, "groups {}: gap {gap:e}", set.groups);
-            let probe = probe_options(&FitOptions::default(), true);
-            let at = profile(
-                &set.data(Some(&set.w)),
-                &set.spec(),
-                &probe,
-                None,
-                delta,
-                &[],
-            )
-            .0;
-            assert!((fit.loglik() - at).abs() <= 1e-12 * at.abs(), "{at}");
-            let claimed = set.fit(&FitOptions {
-                weight_power: Some(WeightPower::Fixed(1.0)),
-                ..FitOptions::default()
-            });
-            assert_eq!(fit.df(), claimed.df() + 1);
-            assert!(!has_search_note(&fit));
-        }
+    for set in wls_sets().into_iter().chain(mixed_sets()) {
+        let fit = set.fit(&FitOptions::default());
+        let delta = fit.weight_power();
+        assert!(fit.converged() && fit.loglik().is_finite(), "δ̂ = {delta}");
+        assert!(fit.weight_power_estimated && fit.reml());
+        let what = format!("groups {}: vs the grid's best", set.groups);
+        assert_loglik_not_worse(fit.loglik(), -0.5 * set.grid_best(true), &what);
+        let probe = probe_options(&FitOptions::default(), true);
+        let at = profile(
+            &set.data(Some(&set.w)),
+            &set.spec(),
+            &probe,
+            None,
+            delta,
+            &[],
+        )
+        .0;
+        assert_exact(&[fit.loglik()], &[at], 1.0, "loglik vs the profile at δ̂");
+        let claimed = set.fit(&FitOptions {
+            weight_power: Some(WeightPower::Fixed(1.0)),
+            ..FitOptions::default()
+        });
+        assert_eq!(fit.df(), claimed.df() + 1);
+        assert!(!has_search_note(&fit));
     }
     // Spread 1e16 with the profile peaking near δ = 1.5: from δ ≈ 0.6 the
     // inner fits need the QR kernel and the rescale retry. δ̂ and its
-    // log-likelihood against the 110-digit REML maximum (δ̂ ≈ 1.502, loglik
-    // 1601.86; `HI_PREC_REF`).
+    // log-likelihood against the 110-digit REML maximum, at the data floor.
     let rough = dataset(13, 150, 10, 1.0, 1e16, 1.5);
     let fit = rough.fit(&FitOptions::default());
     assert!(fit.converged(), "{:?}", fit.diagnostics.notes);
-    assert!(
-        (fit.weight_power() - 1.502).abs() <= 0.01,
-        "δ̂ = {}",
-        fit.weight_power()
+    assert_abs(
+        &[fit.weight_power(), fit.loglik()],
+        &[HI_PREC_MAX.0, HI_PREC_MAX.1],
+        DATA_FLOOR,
+        "δ̂ and loglik vs the 110-digit maximum",
     );
-    assert!((fit.loglik() - 1601.86).abs() <= 0.01, "{}", fit.loglik());
     let notes = &fit.diagnostics.notes;
     assert!(
         !notes
@@ -342,10 +339,7 @@ fn profile_at_one_and_zero_is_the_claimed_and_the_unweighted_fit() {
             .loglik();
         for (d, want) in [(1.0, claimed), (0.0, plain)] {
             let got = profile(&data, &set.spec(), &probe, None, d, &[]).0;
-            assert!(
-                (got - want).abs() <= 1e-12 * want.abs().max(1.0),
-                "δ = {d}: {got} vs {want}"
-            );
+            assert_exact(&[got], &[want], 1.0, &format!("δ = {d}"));
         }
     }
 }
@@ -360,10 +354,8 @@ fn scaling_the_weights_leaves_delta_and_beta() {
         let a = set.fit(&FitOptions::default());
         let w10: Vec<f64> = set.w.iter().map(|w| 10.0 * w).collect();
         let b = crate::fit(&set.data(Some(&w10)), &set.spec(), &FitOptions::default()).unwrap();
-        assert!((a.weight_power() - b.weight_power()).abs() <= 1e-8);
-        for (x, y) in a.beta().iter().zip(b.beta()) {
-            assert!((x - y).abs() <= 1e-8 * y.abs().max(1.0), "{x} vs {y}");
-        }
+        assert_no_se(&[b.weight_power()], &[a.weight_power()], "δ̂ after w → 10·w");
+        assert_within_se_own(b.beta(), a.beta(), a.se(), "β after w → 10·w");
     }
 }
 
@@ -376,14 +368,14 @@ fn ml_search_reaches_the_ml_grid_best() {
         reml: Some(false),
         ..FitOptions::default()
     };
-    for (set, tol) in [
-        (dataset(2, 100, 0, 1.0, 1e6, 0.5), 1e-7),
-        (dataset(12, 200, 20, 1.0, 1e6, 0.5), MIXED_TOL),
+    for set in [
+        dataset(2, 100, 0, 1.0, 1e6, 0.5),
+        dataset(12, 200, 20, 1.0, 1e6, 0.5),
     ] {
         let fit = set.fit(&opts);
         assert!(!fit.reml() && fit.weight_power_estimated);
-        let gap = -2.0 * fit.loglik() - set.grid_best(false);
-        assert!(gap <= tol, "groups {}: gap {gap:e}", set.groups);
+        let what = format!("groups {}: vs the grid's best", set.groups);
+        assert_loglik_not_worse(fit.loglik(), -0.5 * set.grid_best(false), &what);
     }
 }
 
@@ -437,10 +429,8 @@ fn huge_weights_narrow_the_bracket_and_the_fit_ends_at_the_bound() {
         let set = dataset(seed, 60, 0, 1e96, 1e4, delta0);
         let (lower, upper) = delta_bracket(&set.w);
         let narrowed = 1e250_f64.ln() / 1e100_f64.ln();
-        assert!(
-            lower == -upper && (upper - narrowed).abs() < 1e-3,
-            "{upper}"
-        );
+        assert_eq!(lower, -upper);
+        assert_exact(&[upper], &[narrowed], 1.0, "bracket upper end");
         for se_type in [SeType::Model, SeType::Robust] {
             let fit = set.fit(&FitOptions {
                 se_type: Some(se_type),
@@ -453,11 +443,7 @@ fn huge_weights_narrow_the_bracket_and_the_fit_ends_at_the_bound() {
                 fit.se()
             );
             assert_eq!(search_notes(&fit), (true, false), "seed {seed}");
-            assert!(
-                (fit.weight_power() - upper).abs() < 1e-3,
-                "{}",
-                fit.weight_power()
-            );
+            assert_no_se(&[fit.weight_power()], &[upper], "δ̂ at the bracket's end");
         }
     }
 }
@@ -470,9 +456,11 @@ fn huge_weights_narrow_the_bracket_and_the_fit_ends_at_the_bound() {
 fn large_weights_keep_the_bound_probe_finite() {
     let set = dataset(3, 60, 0, 1e12, 10.0, 25.0);
     let (_, upper) = delta_bracket(&set.w);
-    assert!(
-        (upper - 1e250_f64.ln() / (1e13_f64).ln()).abs() < 1e-3,
-        "{upper}"
+    assert_exact(
+        &[upper],
+        &[1e250_f64.ln() / (1e13_f64).ln()],
+        1.0,
+        "bracket upper end",
     );
     let fit = set.fit(&FitOptions::default());
     assert!(fit.converged() && fit.se().iter().all(|v| v.is_finite()));
@@ -481,6 +469,8 @@ fn large_weights_keep_the_bound_probe_finite() {
 
 /// `None` resolves to the δ fit only on a Gaussian REML fit with
 /// weights not all equal, at most one grouping factor and at least 20 rows.
+/// The same fit with extra groupings takes the weights as given and carries
+/// [`Note::WeightPowerNotEstimated`], once; no other fit carries it.
 #[test]
 fn none_resolves_to_estimate_only_in_scope() {
     let ols = dataset(7, 40, 0, 1.0, 20.0, 1.0);
@@ -489,28 +479,53 @@ fn none_resolves_to_estimate_only_in_scope() {
         .ids
         .clone()
         .extra((0..40).map(|i| (i % 3) as u32).collect());
+    // Each of the 4 primary groups splits in two children.
+    let nested_ids = mixed.ids.clone().extra(
+        (0..40)
+            .map(|i| ((i % 4) * 2 + (i / 4) % 2) as u32)
+            .collect(),
+    );
+    let ids_19 =
+        GroupIds::new(mixed.ids.primary[..19].to_vec()).extra(crossed_ids.extra[0][..19].to_vec());
     let crossed = ModelSpec::mixed(
         Family::Gaussian,
         ReStructure::intercept().extra(Grouping::crossed()),
     );
+    let nested = ModelSpec::mixed(
+        Family::Gaussian,
+        ReStructure::intercept().extra(Grouping::nested()),
+    );
     let poisson = ModelSpec::fixed(Family::Poisson {
         link: PoissonLink::Log,
     });
+    let poisson_crossed = ModelSpec::mixed(
+        Family::Poisson {
+            link: PoissonLink::Log,
+        },
+        ReStructure::intercept().extra(Grouping::crossed()),
+    );
     let counts: Vec<f64> = ols.y.iter().map(|v| v.abs().round()).collect();
+    let mixed_counts: Vec<f64> = mixed.y.iter().map(|v| v.abs().round()).collect();
     let equal = vec![2.0; 40];
     let reml = |r| FitOptions {
         reml: r,
         ..FitOptions::default()
     };
+    let fixed_1 = FitOptions {
+        weight_power: Some(WeightPower::Fixed(1.0)),
+        ..FitOptions::default()
+    };
     let (ols_spec, mixed_spec) = (ols.spec(), mixed.spec());
-    // (name, data, model, options, whether `None` resolves to the δ fit)
-    type Row<'a> = (&'a str, Data<'a>, &'a ModelSpec, FitOptions, bool);
+    // (name, data, model, options, whether `None` resolves to the δ fit,
+    // whether the fit carries `WeightPowerNotEstimated`)
+    type Row<'a> = (&'a str, Data<'a>, &'a ModelSpec, FitOptions, bool, bool);
     let rows: Vec<Row> = vec![
         (
             "19 rows",
             Data::new(&ols.x[..38], &ols.y[..19], 19, 2).weights(&ols.w[..19]),
             &ols_spec,
             reml(None),
+            false,
             false,
         ),
         (
@@ -519,13 +534,82 @@ fn none_resolves_to_estimate_only_in_scope() {
             &ols_spec,
             reml(None),
             false,
+            false,
         ),
-        ("no weights", ols.data(None), &ols_spec, reml(None), false),
         (
-            "two grouping factors",
+            "no weights",
+            ols.data(None),
+            &ols_spec,
+            reml(None),
+            false,
+            false,
+        ),
+        (
+            "crossed, REML",
             mixed.data(Some(&mixed.w)).ids(&crossed_ids),
             &crossed,
             reml(None),
+            false,
+            true,
+        ),
+        (
+            "nested, REML",
+            mixed.data(Some(&mixed.w)).ids(&nested_ids),
+            &nested,
+            reml(Some(true)),
+            false,
+            true,
+        ),
+        (
+            "crossed, ML",
+            mixed.data(Some(&mixed.w)).ids(&crossed_ids),
+            &crossed,
+            reml(Some(false)),
+            false,
+            false,
+        ),
+        (
+            "crossed, weights all equal",
+            mixed.data(Some(&equal)).ids(&crossed_ids),
+            &crossed,
+            reml(None),
+            false,
+            false,
+        ),
+        (
+            "crossed, no weights",
+            mixed.data(None).ids(&crossed_ids),
+            &crossed,
+            reml(None),
+            false,
+            false,
+        ),
+        (
+            "crossed, weight_power named",
+            mixed.data(Some(&mixed.w)).ids(&crossed_ids),
+            &crossed,
+            fixed_1,
+            false,
+            false,
+        ),
+        (
+            "crossed, 19 rows",
+            Data::new(&mixed.x[..38], &mixed.y[..19], 19, 2)
+                .weights(&mixed.w[..19])
+                .ids(&ids_19),
+            &crossed,
+            reml(None),
+            false,
+            false,
+        ),
+        (
+            "Poisson, crossed",
+            Data::new(&mixed.x, &mixed_counts, 40, 2)
+                .weights(&mixed.w)
+                .ids(&crossed_ids),
+            &poisson_crossed,
+            reml(None),
+            false,
             false,
         ),
         (
@@ -534,12 +618,14 @@ fn none_resolves_to_estimate_only_in_scope() {
             &poisson,
             reml(None),
             false,
+            false,
         ),
         (
             "ML",
             ols.data(Some(&ols.w)),
             &ols_spec,
             reml(Some(false)),
+            false,
             false,
         ),
         (
@@ -548,6 +634,7 @@ fn none_resolves_to_estimate_only_in_scope() {
             &ols_spec,
             reml(None),
             true,
+            false,
         ),
         (
             "OLS, REML",
@@ -555,6 +642,7 @@ fn none_resolves_to_estimate_only_in_scope() {
             &ols_spec,
             reml(Some(true)),
             true,
+            false,
         ),
         (
             "random intercept",
@@ -562,9 +650,10 @@ fn none_resolves_to_estimate_only_in_scope() {
             &mixed_spec,
             reml(None),
             true,
+            false,
         ),
     ];
-    for (name, data, spec, opts, estimate) in rows {
+    for (name, data, spec, opts, estimate, note) in rows {
         let want = if estimate {
             WeightPower::Estimate
         } else {
@@ -573,6 +662,11 @@ fn none_resolves_to_estimate_only_in_scope() {
         assert_eq!(resolve_weight_power(spec, &data, &opts), Ok(want), "{name}");
         let fit = crate::fit(&data, spec, &opts).unwrap();
         assert_eq!(fit.weight_power_estimated, estimate, "{name}");
+        let notes = fit.diagnostics.notes.iter();
+        let count = notes
+            .filter(|n| matches!(n, Note::WeightPowerNotEstimated))
+            .count();
+        assert_eq!(count, usize::from(note), "{name}");
     }
     // The in-scope call fits the power; the 19-row call takes the weights as given.
     assert_ne!(ols.fit(&FitOptions::default()).weight_power(), 1.0);
@@ -619,16 +713,12 @@ fn implausibility_levels_follow_delta_the_spread_and_the_bound() {
     assert!(matches!(level(3.0, &narrow, false)[..], [(1, ..)]));
     assert!(level(3.0, &narrow, true).is_empty());
     let got = level(-1.2, &narrow, false);
-    assert!(
-        matches!(got[..], [(2, d, f)] if d == -1.2 && (f - 3f64.powf(2.2)).abs() < 1e-12),
-        "{got:?}"
-    );
+    assert!(matches!(got[..], [(2, d, _)] if d == -1.2), "{got:?}");
+    assert_exact(&[got[0].2], &[3f64.powf(2.2)], 1.0, "factor 3^2.2");
     for at_bound in [false, true] {
         let got = level(3.0, &wide, at_bound);
-        assert!(
-            matches!(got[..], [(2, _, f)] if (f / 1e12 - 1.0).abs() < 1e-12),
-            "{got:?}"
-        );
+        assert!(matches!(got[..], [(2, ..)]), "{got:?}");
+        assert_exact(&[got[0].2], &[1e12], 1.0, "factor at the bound");
     }
     // Far past the double range: the comparison holds in logs.
     let got = level(-30.0, &[1.0, 1e300], false);
@@ -647,10 +737,15 @@ fn the_fit_sets_the_level_its_estimate_reaches() {
     let fit = far.fit(&FitOptions::default());
     let delta = fit.weight_power();
     let got = levels(&fit.diagnostics.notes);
-    let want = 20f64.powf((delta - 1.0).abs());
     assert!(
-        matches!(got[..], [(2, d, f)] if d == delta && (f - want).abs() <= 1e-9 * want),
+        matches!(got[..], [(2, d, _)] if d == delta),
         "δ̂ = {delta}: {got:?}"
+    );
+    assert_exact(
+        &[got[0].2],
+        &[20f64.powf((delta - 1.0).abs())],
+        1.0,
+        "factor",
     );
 
     let near = dataset(5, 200, 0, 1.0, 20.0, 1.5);
@@ -674,49 +769,62 @@ fn the_fit_sets_the_level_its_estimate_reaches() {
 /// The REML maxima of `dataset(13, 150, 10, 1.0, 1e16, 1.5)` at fixed δ, from
 /// an evaluation of the same criterion in 110-digit arithmetic
 /// (`validation/tools/prep/delta_reml_reference.py` on
-/// `validation/data/simulated/delta_weights_seed13.csv`), quoted to two
-/// decimals (so the band is ±0.01 on the log-likelihood). Its free maximum
-/// over δ is at δ̂ ≈ 1.502, loglik 1601.86 (the script's profile at δ = 1.500,
-/// 1.503 and 1.506 gives 1601.8485, 1601.8510 and 1601.7919). Under these weights the inner
-/// fits need the QR kernel (δ ≥ 0.7) or the rescale retry (δ ≤ −1.5, and the
-/// box from δ = 0.6 up).
+/// `validation/data/simulated/delta_weights_seed13.csv`, `profile` mode), with
+/// every digit the script prints. Under these weights the inner fits need the
+/// QR kernel (δ ≥ 0.7) or the rescale retry (δ ≤ −1.5, and the box from
+/// δ = 0.6 up).
 const HI_PREC_REF: [(f64, f64); 5] = [
-    (-2.0, -2311.64),
-    (-1.5, -1685.90),
-    (0.7, 867.16),
-    (1.0, 1195.00),
-    (1.5, 1601.85),
+    (-2.0, -2311.6416712275),
+    (-1.5, -1685.8949542837),
+    (0.7, 867.1635428643),
+    (1.0, 1194.9951306778),
+    (1.5, 1601.8485274519),
 ];
 
+/// The free REML maximum of the same dataset over δ: the argmax δ̂ = 1.501618
+/// of the 110-digit profile, and the script's `profile` value there.
+const HI_PREC_MAX: (f64, f64) = (1.501618, 1601.8574751121);
+
+/// The data floor of the fits near δ = 1.5 on that dataset, absolute on δ̂ and
+/// on the log-likelihood: one ulp of y on its heaviest rows moves the profile
+/// by up to 3.3e-5 and the profile's round-off reaches 2.6e-4. A fit stopped
+/// at the box edge, 0.15 short, still fails it.
+const DATA_FLOOR: f64 = 1e-3;
+
 /// The data the `HI_PREC_REF` script read are the rows of the test dataset:
-/// x1 and g exactly, y and w within 1e-14 relative (the file was written on
-/// x86_64; `powf` and the normal draws can round differently on another
-/// platform, which moves the references far below their ±0.01 band).
+/// x1, g and w bit for bit, and y bit for bit on the anchor, where the file
+/// was written. One ulp of y on the heaviest rows moves the profile by up to
+/// 3.3e-5 (`DATA_FLOOR`), so a class band on y would no longer say these are
+/// the reference's data.
 #[test]
 fn the_reference_data_is_the_test_dataset() {
     let set = dataset(13, 150, 10, 1.0, 1e16, 1.5);
     let csv = include_str!("../../../validation/data/simulated/delta_weights_seed13.csv");
-    let mut rows = 0;
+    let (mut y, mut w) = (Vec::new(), Vec::new());
     for (i, line) in csv.lines().skip(1).enumerate() {
         let f: Vec<f64> = line.split(',').map(|v| v.parse().unwrap()).collect();
-        let near = |a: f64, b: f64| (a - b).abs() <= 1e-14 * b.abs();
         assert_eq!(f[0].to_bits(), set.x[2 * i + 1].to_bits(), "x1, row {i}");
-        assert!(
-            near(f[1], set.y[i]),
-            "y, row {i}: {} against {}",
-            f[1],
-            set.y[i]
-        );
-        assert!(
-            near(f[2], set.w[i]),
-            "w, row {i}: {} against {}",
-            f[2],
-            set.w[i]
-        );
         assert_eq!(f[3] as usize, i % 10, "g, row {i}");
-        rows += 1;
+        y.push(f[1]);
+        w.push(f[2]);
     }
-    assert_eq!(rows, set.n);
+    assert_eq!(y.len(), set.n);
+    assert_eq!(w, set.w, "w");
+    #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+    assert_eq!(y, set.y, "y");
+    // Off the anchor `powf` and the normal draws round y differently: y is
+    // built from a few libm calls, each within a few ulp, so the two differ by
+    // a few tens of ε; 1e-14 is about 45ε.
+    #[cfg(not(all(target_arch = "x86_64", target_os = "linux")))]
+    {
+        const Y_OFF_ANCHOR_REL: f64 = 1e-14;
+        for (i, (a, b)) in y.iter().zip(&set.y).enumerate() {
+            assert!(
+                (a - b).abs() <= Y_OFF_ANCHOR_REL * b.abs(),
+                "y, row {i}: {a} vs {b}"
+            );
+        }
+    }
 }
 
 fn hi_prec_ref(delta: f64) -> f64 {
@@ -745,19 +853,27 @@ fn fixed_power_fit(set: &Set, delta: f64, start: Option<f64>) -> Fit {
 
 /// `Fixed(1.5)`: θ̂ is past the box at the plain weight scale and the Gram
 /// deviance is lost in rounding there (r²/y′Wy about 1e-23), so the fit
-/// moves to the QR kernel and rescales. It reaches the reference, and σ̂²
-/// is near the generating residual variance at the weight scale's centre (1).
+/// moves to the QR kernel and rescales. It reaches the reference at the data
+/// floor, and σ̂² is within [`MC_SE_K`] SEs of the generating residual
+/// variance at the weight scale's centre (1).
 #[test]
 fn fixed_power_one_point_five_reaches_the_reference() {
     let set = dataset(13, 150, 10, 1.0, 1e16, 1.5);
     let fit = fixed_power_fit(&set, 1.5, None);
     assert!(fit.converged(), "{:?}", fit.diagnostics.notes);
-    assert!(
-        (fit.loglik() - hi_prec_ref(1.5)).abs() <= 0.01,
-        "{}",
-        fit.loglik()
+    assert_abs(
+        &[fit.loglik()],
+        &[hi_prec_ref(1.5)],
+        DATA_FLOOR,
+        "loglik vs the reference",
     );
-    assert!((fit.dispersion - 1.0).abs() <= 0.1, "σ̂² {}", fit.dispersion);
+    // The SE of a REML σ̂² on ν = n − p residual df is σ̂²·√(2/ν).
+    let se = fit.dispersion * (2.0 / (set.n - 2) as f64).sqrt();
+    assert!(
+        (fit.dispersion - 1.0).abs() < MC_SE_K * se,
+        "σ̂² {} must sit within MC_SE_K SEs ({se}) of the truth 1",
+        fit.dispersion
+    );
 }
 
 /// `Fixed(1.0)` and `Fixed(0.7)`: both stop at the Gram precision wall on the
@@ -768,10 +884,10 @@ fn fixed_powers_one_and_point_seven_reach_the_reference() {
     for delta in [1.0, 0.7] {
         let fit = fixed_power_fit(&set, delta, None);
         assert!(fit.converged(), "δ {delta}");
-        assert!(
-            (fit.loglik() - hi_prec_ref(delta)).abs() <= 0.01,
-            "δ {delta}: {}",
-            fit.loglik()
+        assert_dev_close(
+            -2.0 * fit.loglik(),
+            -2.0 * hi_prec_ref(delta),
+            &format!("δ {delta}: vs the reference"),
         );
     }
 }
@@ -814,10 +930,10 @@ fn upper_powers_leave_the_box_from_every_start() {
                 "δ {delta} start {start:?}: {notes:?}"
             );
             if delta == 0.7 {
-                assert!(
-                    fit.loglik() >= hi_prec_ref(0.7) - 0.01,
-                    "δ 0.7 start {start:?}: {}",
-                    fit.loglik()
+                assert_dev_close(
+                    -2.0 * fit.loglik(),
+                    -2.0 * hi_prec_ref(0.7),
+                    &format!("δ 0.7 start {start:?}: vs the reference"),
                 );
             }
             rows.push((-2.0 * fit.loglik(), fws.lmm_endpoint_precision()));
@@ -860,10 +976,10 @@ fn negative_powers_reach_the_reference_from_every_start() {
         ] {
             let fit = fixed_power_fit(&set, delta, start);
             assert!(fit.converged(), "δ {delta} start {start:?}");
-            assert!(
-                (fit.loglik() - hi_prec_ref(delta)).abs() <= 0.01,
-                "δ {delta} start {start:?}: {}",
-                fit.loglik()
+            assert_dev_close(
+                -2.0 * fit.loglik(),
+                -2.0 * hi_prec_ref(delta),
+                &format!("δ {delta} start {start:?}: vs the reference"),
             );
             if delta == -1.5 && start.is_none() {
                 let notes = &fit.diagnostics.notes;

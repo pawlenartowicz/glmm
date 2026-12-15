@@ -18,91 +18,82 @@ use crate::{
     ModelSpec, NegBinomialLink, PoissonLink, ReStructure, StartValues,
 };
 
-/// Band for pins on the closed-form paths — OLS and GLM/IRLS.
-///
-/// These are Rust-vs-Rust pins, NOT cross-engine agreement bands: they say the
-/// number has not moved, and nothing about lme4. Cross-engine bands live in
-/// `validation/grid/tol.R` and are asserted by the `oracle-tests` tier.
-pub(crate) const PIN_REL_OLS: f64 = 1e-9;
+// The class bands. A test picks its band by the kind of comparison, never by a
+// measured gap. A measurement only checks that a test fits its class with 2x
+// margin on every CI target (x86_64, plain wasm32, wasm32 with simd128).
 
-/// Band for pins on the iterative paths — LMM/GLMM, where BOBYQA stops inside
-/// its own convergence tolerance rather than on a fixed point, so a shifted
-/// last bit in the objective moves the reported optimum further than it does on
-/// the closed-form paths.
-///
-/// Measured, not chosen — see [`assert_pinned`] for which machine measured it
-/// and what the second machine cost. Bit-exact pins would be the tighter claim
-/// and are wrong for exactly that reason: they would go red on a host drawing a
-/// different microarchitecture, for no bug.
-pub(crate) const PIN_REL_ITER: f64 = 1e-7;
+/// Same math through different code, wiring, port or platform: any real gap is
+/// a bug. 1e-10 is about 140x the worst round-off measured (7.2e-13,
+/// `g7_rank_of_u_matches_dense` on wasm32 with simd128), and still catches a
+/// missing term or a rescaled input.
+/// Mirrors `port_rel` in `validation/grid/tol.R`; change together.
+pub(crate) const EXACT_REL: f64 = 1e-10;
 
-/// Assert a fitted vector against its pinned values, elementwise relative.
-/// `what` names the quantity so a failure says which one moved. Length is
-/// asserted too: a pin that silently covers fewer elements than the fit
-/// produces is the same nothing-asserted failure the pins exist to prevent.
-///
-/// The failure names the WORST element, not the first one over the band. That
-/// matters for the band-measurement run below: stopping at the first element
-/// would report whichever came first in index order rather than the spread the
-/// band has to cover.
-///
-/// An element passes only if it is within the band, so a NaN in `got` against
-/// a finite pin fails. A NaN pin matches only a NaN (a quantity that is
-/// undefined by construction, such as the SE of a zero stddev), and a pin with
-/// no finite element at all fails: it would assert nothing. Equal values pass
-/// outright, which covers exact-zero pins.
-///
-/// # Which machine the pins are frozen on
-///
-/// This is the one place that says it; every pin site cites this function rather
-/// than re-explaining. If you are re-freezing a pin, read this first.
-///
-/// **The anchor is x86_64-unknown-linux-gnu**, Intel Core Ultra 7 265H (Arrow
-/// Lake-H, AVX2 + FMA, no AVX-512). Every Rust-vs-Rust pin in the crate — the
-/// `PIN_REL_OLS` / `PIN_REL_ITER` pins and the per-test `BAND` pins in
-/// `glmm_tests.rs` and `sparse/tests.rs` — reproduces there BIT-EXACTLY, worst
-/// relative spread 0.0, across all four feature configs (default,
-/// `loop_advanced`, `parallel`, `--no-default-features`) in both debug and
-/// release: eight legs, zero non-exact pins. Verified by rewriting every band
-/// to `0.0` (the comparison is `rel <= band`) and re-running the suite, so a
-/// bit-exact pin passes and one off by a single ULP fails. That is the
-/// `pin-bands` workflow's procedure, and it rewrites this band list — keep the two in step.
-///
-/// **The bands are margin for a different CPU, and that cost is measured.**
-/// The second machine is aarch64-apple-darwin, where `simd_transcendental.rs`
-/// dispatches differently and the compiler contracts multiply-adds into FMA at
-/// other points in this kernel's long reductions. Drift off the anchor values,
-/// worst per test: 1.4e-7 (`fit_wide_crossed_sparse_is_pinned`), 1.5e-7
-/// (`fit_glmm_binomial_slope1_vector_agq_is_pinned`), 5.1e-5
-/// (`fit_wide_slopes_sparse_is_pinned`, its smallest `ge` covariance entry;
-/// everything else in it ≤ 5.0e-6), 3.6e-6
-/// (`fit_glmm_binomial_slope2_vector_agq_is_pinned`), 7.7e-6
-/// (`fit_sparse_binomial_slope_crossed_is_pinned`), 7.1e-5
-/// (`fit_glmm_poisson_slope1_vector_agq_is_pinned`), 7.9e-4
-/// (`fit_sparse_nb_glmm_is_pinned`).
-///
-/// That four-order spread is not noise in the measurement — it tracks how much
-/// ITERATION sits downstream of the reduction that rounds differently. A single
-/// solve lands at ~1e-7; the sparse NB GLMM fit drifts by 7.9e-4. So a band is
-/// sized per test against its own measured drift, never corpus-wide.
-///
-/// **Re-freezing rule: re-pin on the anchor.** A value harvested on the second
-/// machine is as arithmetically valid as the anchor's, but mixing the two splits
-/// the corpus across two references and makes "bit-exact on the anchor" stop
-/// being checkable — which is the property that lets a real regression be told
-/// apart from a port.
-///
-/// **Not covered by any of this: pins asserted against a frozen R/Julia
-/// reference** (`fit_glmm_binomial_bigsd_agq_matches_lme4`, and everything in
-/// `tests/validation_oracle.rs`). Those bands are cross-ENGINE agreement, sized
-/// by the reference's own reproducibility, and re-pinning them to any machine of
-/// ours would be re-pinning the oracle. They are never bit-exact and are not
-/// supposed to be.
-pub(crate) fn assert_pinned(got: &[f64], want: &[f64], band: f64, what: &str) {
+/// A searched estimate (an iterative fit, another engine, a frozen pin of an
+/// iterative fit) against another, in units of its SE. 0.01 SE moves a z or t
+/// by 0.01, which changes no conclusion; an optimizer that stops short or a
+/// wrong default moves it further.
+/// Mirrors `beta_se` in `validation/grid/tol.R`; change together.
+pub(crate) const SE_FRAC: f64 = 0.01;
+
+/// A searched estimate of glmm against another glmm fit of the same problem
+/// (twin fits, two routes, refits, warm against cold, a reordered or rescaled
+/// design), in units of its SE. Both sides share every convention, so only
+/// the searches' stopping points separate them. Mirrors `beta_se_own` in
+/// `validation/grid/tol.R`; change together.
+pub(crate) const SE_FRAC_OWN: f64 = 1e-4;
+
+/// A searched quantity with no SE of its own (SEs, df, variance components,
+/// FD derivatives), relative. 0.1% of an SE or a df changes no conclusion; an
+/// Rx SE where a Hessian SE was asked, or a wrong derivative, misses by more.
+/// Mirrors `stddev_rel`, `se_rel`, `se_hessian_rel` and `coef_df_rel` in
+/// `validation/grid/tol.R`; change together.
+pub(crate) const NO_SE_REL: f64 = 1e-3;
+
+/// Converged deviances on the same objective, absolute. Near the optimum
+/// Δdev ≈ z², so 1e-4 matches [`SE_FRAC`].
+/// Mirrors `dev_eps` in `validation/grid/tol.R`; change together.
+pub(crate) const DEV_ABS: f64 = 1e-4;
+
+/// A deviance better than the reference by more than this is a convention
+/// mismatch (a missing constant), not a better fit. Mirrors `dev_big` in
+/// `validation/grid/tol.R`; change together.
+pub(crate) const DEV_BIG: f64 = 0.5;
+
+/// Monte Carlo band: a seeded estimate against its expected value, in units
+/// of its standard error (binomial for a rate or coverage, sampling for an
+/// estimate against its generating truth). Every k·SE Monte Carlo check of
+/// the crate and of the R port reads this one value. Why 4.5: it keeps the
+/// family-wise error of all of them near 1%. The calibration tier's 4416
+/// level and coverage checks expect 0.014 chance failures at their declared
+/// margins (exact binomial tails, `inference::mc_data::bands::MC_LEVEL_K`),
+/// and the other ~90 checks add 6.8e-6 each (two-sided normal), about 1.5%
+/// in all. The DKW and KS bands set their own α. Mirrors `MC_SE_K` in
+/// `validation/grid/tol.R` and `glmm-r/tests/testthat/helper-bands.R`; change
+/// together.
+pub(crate) const MC_SE_K: f64 = 4.5;
+
+/// With `GLMM_WATCH=1`, prints `WATCH <class> <file>:<line> <gap/band>` for the
+/// check's caller, so a report can list the checks that drift toward their band.
+#[track_caller]
+fn watch(class: &str, ratio: f64) {
+    if std::env::var_os("GLMM_WATCH").is_some_and(|v| v == "1") {
+        let at = std::panic::Location::caller();
+        println!("WATCH {class} {}:{} {ratio:.3e}", at.file(), at.line());
+    }
+}
+
+/// Elementwise relative check within `band`; the failure names the worst
+/// element. Equal values pass outright (exact zeros and equal infinities
+/// included) and a NaN reference matches only a NaN. Any other NaN or
+/// infinity on either side fails, and so does a reference with no non-NaN
+/// value, which would assert nothing.
+#[track_caller]
+fn assert_rel(got: &[f64], want: &[f64], band: f64, class: &str, what: &str) {
     assert_eq!(got.len(), want.len(), "{what}: length");
     assert!(
         want.iter().any(|w| !w.is_nan()),
-        "{what}: every pinned value is NaN, nothing is asserted"
+        "{what}: every reference value is NaN, nothing is asserted"
     );
     let mut worst = (0.0f64, 0usize);
     for (i, (&g, &w)) in got.iter().zip(want).enumerate() {
@@ -111,20 +102,687 @@ pub(crate) fn assert_pinned(got: &[f64], want: &[f64], band: f64, what: &str) {
         } else {
             (g - w).abs() / w.abs()
         };
-        // NaN (one side NaN, or an infinite pin) ranks as the worst possible.
         let rel = if rel.is_nan() { f64::INFINITY } else { rel };
         if rel > worst.0 {
             worst = (rel, i);
         }
     }
     let (rel, i) = worst;
+    watch(class, rel / band);
     assert!(
         rel <= band,
-        "{what}[{i}] = {} vs pinned {} (rel {rel:.2e}, worst of {})",
+        "{what}[{i}] = {} vs {} (rel {rel:.2e}, band {band:.1e}, worst of {})",
         got[i],
         want[i],
         got.len()
     );
+}
+
+/// Assert the same math through different code (two routes, wiring, a port, a
+/// platform, a closed form) within `max(EXACT_REL, 10·ε·κ)` relative,
+/// elementwise, `10·ε·κ` rounded up to 1, 2 or 5 times a power of ten.
+/// `kappa` is 1.0 unless the design is ill-conditioned on purpose; then it is
+/// the design's condition number, written in the test as a number with its
+/// source. Past a band of 1e-3 the check needs a stated absolute band
+/// instead, so this refuses it.
+#[track_caller]
+pub(crate) fn assert_exact(got: &[f64], want: &[f64], kappa: f64, what: &str) {
+    let band = EXACT_REL.max(round_up_125(10.0 * f64::EPSILON * kappa));
+    assert!(
+        band <= 1e-3,
+        "{what}: κ = {kappa:e} puts the band above 1e-3; use a stated absolute band"
+    );
+    assert_rel(got, want, band, "EXACT", what);
+}
+
+/// `x > 0` rounded up to the next 1, 2 or 5 times a power of ten.
+fn round_up_125(x: f64) -> f64 {
+    let decade = 10f64.powf(x.log10().floor());
+    [1.0, 2.0, 5.0, 10.0]
+        .into_iter()
+        .map(|m| m * decade)
+        .find(|&b| b >= x)
+        .unwrap()
+}
+
+/// Assert searched quantities with no SE of their own (SEs, df, variance
+/// components, FD derivatives) within [`NO_SE_REL`] relative, elementwise.
+#[track_caller]
+pub(crate) fn assert_no_se(got: &[f64], want: &[f64], what: &str) {
+    assert_rel(got, want, NO_SE_REL, "SEARCH_NO_SE", what);
+}
+
+/// [`assert_no_se`] against a reference that carries its own relative error
+/// `ref_rel`, a named constant next to the reference with its source: the band
+/// is [`NO_SE_REL`] plus that error. Compares `got/want` with 1, so the gap is
+/// relative.
+#[track_caller]
+pub(crate) fn assert_no_se_with_ref_error(got: &[f64], want: &[f64], ref_rel: f64, what: &str) {
+    assert_eq!(got.len(), want.len(), "{what}: length");
+    let ratio: Vec<f64> = got.iter().zip(want).map(|(g, w)| g / w).collect();
+    assert_abs(&ratio, &vec![1.0; ratio.len()], NO_SE_REL + ref_rel, what);
+}
+
+/// Elementwise `|got − want| / scale ≤ band`, for references at or near 0
+/// whose natural size is not their own: a gradient at the optimum, a small
+/// entry of a large matrix, a variance at 0. `scale` is written in the test
+/// with its source and must be finite and positive. Equal values pass (NaN
+/// against NaN included); any other NaN fails.
+#[track_caller]
+fn assert_scaled(got: &[f64], want: &[f64], scale: &[f64], band: f64, class: &str, what: &str) {
+    assert_eq!(got.len(), want.len(), "{what}: length");
+    assert_eq!(scale.len(), want.len(), "{what}: scale length");
+    assert!(!want.is_empty(), "{what}: empty, nothing is asserted");
+    assert!(
+        scale.iter().all(|s| s.is_finite() && *s > 0.0),
+        "{what}: every scale must be finite and positive"
+    );
+    let mut worst = (0.0f64, 0usize);
+    for (i, ((&g, &w), &s)) in got.iter().zip(want).zip(scale).enumerate() {
+        let d = if g == w || (g.is_nan() && w.is_nan()) {
+            0.0
+        } else {
+            (g - w).abs() / s
+        };
+        let d = if d.is_nan() { f64::INFINITY } else { d };
+        if d > worst.0 {
+            worst = (d, i);
+        }
+    }
+    let (d, i) = worst;
+    watch(class, d / band);
+    assert!(
+        d <= band,
+        "{what}[{i}] = {} vs {} (gap {d:.2e} of scale {}, band {band:.1e}, worst of {})",
+        got[i],
+        want[i],
+        scale[i],
+        got.len()
+    );
+}
+
+/// [`assert_exact`] on a stated scale: elementwise `|got − want| ≤
+/// EXACT_REL·scale`, for references at or near 0 (see [`assert_scaled`]).
+#[track_caller]
+pub(crate) fn assert_exact_on_scale(got: &[f64], want: &[f64], scale: &[f64], what: &str) {
+    assert_scaled(got, want, scale, EXACT_REL, "EXACT", what);
+}
+
+/// [`assert_exact`] past a band of 1e-3: elementwise `|got − want| ≤ band`,
+/// `band` the stated absolute band derived from the error mechanism.
+#[track_caller]
+pub(crate) fn assert_exact_abs(got: &[f64], want: &[f64], band: f64, what: &str) {
+    assert_scaled(got, want, &vec![1.0; want.len()], band, "EXACT", what);
+}
+
+/// [`assert_no_se`] on a stated scale: elementwise `|got − want| ≤
+/// NO_SE_REL·scale`, for searched or FD quantities at or near 0 (see
+/// [`assert_scaled`]).
+#[track_caller]
+pub(crate) fn assert_no_se_on_scale(got: &[f64], want: &[f64], scale: &[f64], what: &str) {
+    assert_scaled(got, want, scale, NO_SE_REL, "SEARCH_NO_SE", what);
+}
+
+/// The scale of each entry of a column-major lower vech covariance block:
+/// `√(D_rr·D_cc)`, so an off-diagonal near 0 is read against its variances.
+pub(crate) fn vech_cov_scale(v: &[f64]) -> Vec<f64> {
+    let q = crate::fit::vech_q(v.len());
+    let d = |k: usize| v[crate::fit::vech_at(q, k, k)];
+    (0..q)
+        .flat_map(|c| (c..q).map(move |r| (d(r) * d(c)).sqrt()))
+        .collect()
+}
+
+/// Assert a pin of an iterative fit against its frozen values. `se` is the
+/// fit's SE for β and `None` for every other quantity but correlations, which
+/// use [`assert_pin_corr`]. A pin of a closed form is [`assert_exact`] on
+/// every target.
+///
+/// On the anchor the check is [`assert_exact`] at κ = 1, so any move above
+/// round-off fails: re-pin with a provenance line, or find what changed. On
+/// every other target the reductions round differently and the search stops
+/// elsewhere inside its tolerance, so the check is the SEARCH band:
+/// [`assert_within_se`] with `Some(se)`, [`assert_no_se`] with `None`.
+///
+/// # Which machine the pins are frozen on
+///
+/// This is the one place that says it; every pin site cites this function rather
+/// than re-explaining. If you are re-freezing a pin, read this first.
+///
+/// **The anchor is x86_64-unknown-linux-gnu**, Intel Core Ultra 7 265H (Arrow
+/// Lake-H, AVX2 + FMA, no AVX-512). Pins are frozen there from the test
+/// profile, and this function holds them there at [`EXACT_REL`]: a pin that
+/// no longer reproduces fails, and is re-pinned with a provenance line naming
+/// the crate version, or investigated.
+///
+/// **Re-freezing rule: re-pin on the anchor.** A value harvested on another
+/// machine is as arithmetically valid as the anchor's, but mixing the two splits
+/// the corpus across two references and makes "bit-exact on the anchor" stop
+/// being checkable — which is the property that lets a real regression be told
+/// apart from a port.
+///
+/// **Not covered by any of this: checks against a frozen R/Julia reference**
+/// (everything in `tests/validation_oracle.rs`, and the lme4 goldens of the
+/// lib tests). Those are cross-ENGINE agreement at the class bands, and
+/// re-pinning them to any machine of ours would be re-pinning the oracle.
+#[track_caller]
+pub(crate) fn assert_pin(got: &[f64], want: &[f64], se: Option<&[f64]>, what: &str) {
+    #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+    {
+        if let Some(se) = se {
+            check_se(se, want, what);
+        }
+        assert_exact(got, want, 1.0, what);
+    }
+    #[cfg(not(all(target_arch = "x86_64", target_os = "linux")))]
+    assert_pin_off_anchor(got, want, se, what);
+}
+
+/// [`assert_pin`] off the anchor: the SEARCH band.
+#[track_caller]
+fn assert_pin_off_anchor(got: &[f64], want: &[f64], se: Option<&[f64]>, what: &str) {
+    match se {
+        Some(se) => assert_within_se(got, want, se, what),
+        None => assert_no_se(got, want, what),
+    }
+}
+
+/// [`assert_pin`] for correlations, which can sit at 0: [`assert_exact`] on the
+/// anchor, [`NO_SE_REL`] absolute elsewhere.
+#[track_caller]
+pub(crate) fn assert_pin_corr(got: &[f64], want: &[f64], what: &str) {
+    #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+    assert_exact(got, want, 1.0, what);
+    #[cfg(not(all(target_arch = "x86_64", target_os = "linux")))]
+    assert_pin_corr_off_anchor(got, want, what);
+}
+
+/// [`assert_pin_corr`] off the anchor.
+#[track_caller]
+fn assert_pin_corr_off_anchor(got: &[f64], want: &[f64], what: &str) {
+    assert_abs(got, want, NO_SE_REL, what);
+}
+
+/// Refuses an SE vector of the wrong length or with an SE that is not finite
+/// and positive: a negative SE would let any gap pass.
+#[track_caller]
+fn check_se(se: &[f64], want: &[f64], what: &str) {
+    assert_eq!(se.len(), want.len(), "{what}: SE length");
+    assert!(
+        se.iter().all(|s| s.is_finite() && *s > 0.0),
+        "{what}: every SE must be finite and positive"
+    );
+}
+
+/// Assert searched estimates against a reference within [`SE_FRAC`] of their
+/// SE, elementwise. `se` is the reference's SE (or the fit's own, for a pin).
+/// The failure names the worst element in SE units.
+#[track_caller]
+pub(crate) fn assert_within_se(got: &[f64], want: &[f64], se: &[f64], what: &str) {
+    within_se(got, want, se, SE_FRAC, "SEARCH_SE", what);
+}
+
+/// [`assert_within_se`] for glmm against glmm, within [`SE_FRAC_OWN`] of the
+/// SE.
+#[track_caller]
+pub(crate) fn assert_within_se_own(got: &[f64], want: &[f64], se: &[f64], what: &str) {
+    within_se(got, want, se, SE_FRAC_OWN, "SEARCH_SE_OWN", what);
+}
+
+/// The body of [`assert_within_se`] at `frac` of the SE.
+#[track_caller]
+fn within_se(got: &[f64], want: &[f64], se: &[f64], frac: f64, class: &str, what: &str) {
+    assert_eq!(got.len(), want.len(), "{what}: length");
+    assert!(!want.is_empty(), "{what}: empty, nothing is asserted");
+    check_se(se, want, what);
+    let mut worst = (0.0f64, 0usize);
+    for (i, ((&g, &w), &s)) in got.iter().zip(want).zip(se).enumerate() {
+        let z = (g - w).abs() / s;
+        // NaN (a NaN on either side) ranks as the worst possible.
+        let z = if z.is_nan() { f64::INFINITY } else { z };
+        if z > worst.0 {
+            worst = (z, i);
+        }
+    }
+    let (z, i) = worst;
+    watch(class, z / frac);
+    assert!(
+        z <= frac,
+        "{what}[{i}] = {} vs {} ({z:.2e} SE, SE {}, worst of {})",
+        got[i],
+        want[i],
+        se[i],
+        got.len()
+    );
+}
+
+/// Assert values elementwise within an absolute `band`, for quantities on a
+/// fixed scale that can sit near 0 (correlations). The failure names the worst
+/// element; a NaN on either side fails.
+#[track_caller]
+pub(crate) fn assert_abs(got: &[f64], want: &[f64], band: f64, what: &str) {
+    assert_eq!(got.len(), want.len(), "{what}: length");
+    assert!(!want.is_empty(), "{what}: empty, nothing is asserted");
+    let mut worst = (0.0f64, 0usize);
+    for (i, (&g, &w)) in got.iter().zip(want).enumerate() {
+        let d = (g - w).abs();
+        let d = if d.is_nan() { f64::INFINITY } else { d };
+        if d > worst.0 {
+            worst = (d, i);
+        }
+    }
+    let (d, i) = worst;
+    watch("SEARCH_NO_SE", d / band);
+    assert!(
+        d <= band,
+        "{what}[{i}] = {} vs {} (abs {d:.2e}, worst of {})",
+        got[i],
+        want[i],
+        got.len()
+    );
+}
+
+/// The DEVIANCE band at deviance `dev`: [`DEV_ABS`], or 1e-11·|dev| when that
+/// is larger, since round-off grows with |dev| (1.9e-12 relative measured at
+/// |dev| ≈ 1.6e10).
+fn dev_band(dev: f64) -> f64 {
+    DEV_ABS.max(1e-11 * dev.abs())
+}
+
+/// Assert two deviances on the same objective agree within the DEVIANCE band
+/// at `want`, in either direction: two glmm fits, or glmm against an exact
+/// high-precision evaluation, which glmm cannot beat.
+#[track_caller]
+pub(crate) fn assert_dev_close(got: f64, want: f64, what: &str) {
+    let band = dev_band(want);
+    let gap = (got - want).abs();
+    watch("DEVIANCE", gap / band);
+    assert!(
+        gap <= band,
+        "{what}: deviance {got} vs {want} (gap {gap:.2e}, band {band:.1e})"
+    );
+}
+
+/// Assert a likelihood-ratio statistic, the difference of two deviances on the
+/// same objectives, within the sum of their DEVIANCE bands, `2·DEV_ABS`, in
+/// either direction: a better optimum on either model moves the statistic, so
+/// it has no better side. Mirrors `lrt_abs` in `validation/grid/tol.R`; change
+/// together.
+#[track_caller]
+pub(crate) fn assert_lr_close(got: f64, want: f64, what: &str) {
+    let band = 2.0 * DEV_ABS;
+    let gap = (got - want).abs();
+    watch("DEVIANCE", gap / band);
+    assert!(
+        gap <= band,
+        "{what}: statistic {got} vs {want} (gap {gap:.2e}, band {band:.1e})"
+    );
+}
+
+/// Assert a fitted log-likelihood is not worse than a reference's (an external
+/// engine, or another glmm route that may stop short) by more than the
+/// DEVIANCE band at the reference's deviance, in deviance units.
+/// Better always passes, up to [`DEV_BIG`]: a larger win is a constants bug.
+/// The watch ratio is signed, negative when the fit is better.
+#[track_caller]
+pub(crate) fn assert_loglik_not_worse(loglik: f64, reference: f64, what: &str) {
+    let worse = -2.0 * (loglik - reference);
+    let band = dev_band(2.0 * reference);
+    watch("DEVIANCE", worse / band);
+    assert!(
+        (-DEV_BIG..=band).contains(&worse),
+        "{what}: loglik {loglik} vs reference {reference} (deviance {worse:+.2e} worse, band {band:.1e})"
+    );
+}
+
+/// [`assert_loglik_not_worse`] on two deviances.
+#[track_caller]
+pub(crate) fn assert_dev_not_worse(dev: f64, reference: f64, what: &str) {
+    assert_loglik_not_worse(-0.5 * dev, -0.5 * reference, what);
+}
+
+// Each class helper passes a gap at 0.9 of its band and fails one at 1.1.
+
+#[test]
+fn class_helper_exact_passes_inside_band() {
+    assert_exact(&[1.0 + 0.9 * EXACT_REL], &[1.0], 1.0, "κ = 1");
+    // 10·ε·1e8 = 2.2e-7, rounded up.
+    let band = 5e-7;
+    assert_exact(&[1.0 + 0.9 * band], &[1.0], 1e8, "κ = 1e8");
+}
+
+#[test]
+#[should_panic(expected = "κ = 1[0]")]
+fn class_helper_exact_fails_above_band() {
+    assert_exact(&[1.0 + 1.1 * EXACT_REL], &[1.0], 1.0, "κ = 1");
+}
+
+#[test]
+#[should_panic(expected = "κ = 1e8[0]")]
+fn class_helper_exact_kappa_fails_above_band() {
+    let band = 5e-7;
+    assert_exact(&[1.0 + 1.1 * band], &[1.0], 1e8, "κ = 1e8");
+}
+
+#[test]
+#[should_panic(expected = "puts the band above 1e-3")]
+fn class_helper_exact_refuses_kappa_past_relative_bands() {
+    assert_exact(&[1.0], &[1.0], 1e12, "κ = 1e12");
+}
+
+#[test]
+fn class_helper_no_se_passes_inside_band() {
+    assert_no_se(&[1.0 + 0.9 * NO_SE_REL], &[1.0], "sd");
+}
+
+#[test]
+#[should_panic(expected = "sd[0]")]
+fn class_helper_no_se_fails_above_band() {
+    assert_no_se(&[1.0 + 1.1 * NO_SE_REL], &[1.0], "sd");
+}
+
+#[test]
+fn class_helper_within_se_passes_inside_band() {
+    assert_within_se(&[1.0 + 0.9 * SE_FRAC * 0.5], &[1.0], &[0.5], "β");
+}
+
+#[test]
+#[should_panic(expected = "β[0]")]
+fn class_helper_within_se_fails_above_band() {
+    assert_within_se(&[1.0 + 1.1 * SE_FRAC * 0.5], &[1.0], &[0.5], "β");
+}
+
+#[test]
+fn class_helper_within_se_own_passes_inside_band() {
+    assert_within_se_own(&[1.0 + 0.9 * SE_FRAC_OWN * 0.5], &[1.0], &[0.5], "β");
+}
+
+#[test]
+#[should_panic(expected = "β[0]")]
+fn class_helper_within_se_own_fails_above_band() {
+    assert_within_se_own(&[1.0 + 1.1 * SE_FRAC_OWN * 0.5], &[1.0], &[0.5], "β");
+}
+
+#[test]
+#[should_panic(expected = "β: empty")]
+fn class_helper_within_se_refuses_empty() {
+    assert_within_se(&[], &[], &[], "β");
+}
+
+#[test]
+#[should_panic(expected = "every SE must be finite and positive")]
+fn class_helper_within_se_refuses_negative_se() {
+    assert_within_se(&[2.0], &[1.0], &[-0.5], "β");
+}
+
+#[test]
+fn class_helper_abs_passes_inside_band() {
+    assert_abs(&[0.9 * NO_SE_REL], &[0.0], NO_SE_REL, "corr");
+}
+
+#[test]
+#[should_panic(expected = "corr[0]")]
+fn class_helper_abs_fails_above_band() {
+    assert_abs(&[1.1 * NO_SE_REL], &[0.0], NO_SE_REL, "corr");
+}
+
+#[test]
+#[should_panic(expected = "corr: empty")]
+fn class_helper_abs_refuses_empty() {
+    assert_abs(&[], &[], NO_SE_REL, "corr");
+}
+
+// A NaN result fails each shared body: `NaN > worst` is false, so only the
+// NaN-to-infinity step stops it passing.
+
+#[test]
+#[should_panic(expected = "b[0]")]
+fn class_helper_exact_fails_on_nan() {
+    assert_exact(&[f64::NAN], &[1.0], 1.0, "b");
+}
+
+#[test]
+#[should_panic(expected = "g[0]")]
+fn class_helper_exact_on_scale_fails_on_nan() {
+    assert_exact_on_scale(&[f64::NAN], &[1.0], &[1.0], "g");
+}
+
+#[test]
+#[should_panic(expected = "b[0]")]
+fn class_helper_within_se_fails_on_nan() {
+    assert_within_se(&[f64::NAN], &[1.0], &[1.0], "b");
+}
+
+#[test]
+#[should_panic(expected = "corr[0]")]
+fn class_helper_abs_fails_on_nan() {
+    assert_abs(&[f64::NAN], &[0.0], NO_SE_REL, "corr");
+}
+
+#[test]
+fn class_helper_exact_on_scale_passes_inside_band() {
+    // A gradient entry near 0 on the scale 1.
+    assert_exact_on_scale(&[1e-13 + 0.9 * EXACT_REL], &[1e-13], &[1.0], "g");
+}
+
+#[test]
+#[should_panic(expected = "g[0]")]
+fn class_helper_exact_on_scale_fails_above_band() {
+    assert_exact_on_scale(&[1e-13 + 1.1 * EXACT_REL], &[1e-13], &[1.0], "g");
+}
+
+#[test]
+#[should_panic(expected = "every scale must be finite and positive")]
+fn class_helper_exact_on_scale_refuses_a_zero_scale() {
+    assert_exact_on_scale(&[0.0], &[0.0], &[0.0], "g");
+}
+
+#[test]
+fn class_helper_exact_abs_passes_inside_band() {
+    assert_exact_abs(&[5.0 + 0.9 * 2e-3], &[5.0], 2e-3, "v");
+}
+
+#[test]
+#[should_panic(expected = "v[0]")]
+fn class_helper_exact_abs_fails_above_band() {
+    assert_exact_abs(&[5.0 + 1.1 * 2e-3], &[5.0], 2e-3, "v");
+}
+
+#[test]
+fn class_helper_no_se_on_scale_passes_inside_band() {
+    assert_no_se_on_scale(&[0.9 * NO_SE_REL * 4.0], &[0.0], &[4.0], "fd");
+}
+
+#[test]
+#[should_panic(expected = "fd[0]")]
+fn class_helper_no_se_on_scale_fails_above_band() {
+    assert_no_se_on_scale(&[1.1 * NO_SE_REL * 4.0], &[0.0], &[4.0], "fd");
+}
+
+#[test]
+fn class_helper_no_se_with_ref_error_passes_inside_band() {
+    assert_no_se_with_ref_error(&[1.0 + 0.9 * (NO_SE_REL + 2e-3)], &[1.0], 2e-3, "se");
+}
+
+#[test]
+#[should_panic(expected = "se[0]")]
+fn class_helper_no_se_with_ref_error_fails_above_band() {
+    assert_no_se_with_ref_error(&[1.0 + 1.1 * (NO_SE_REL + 2e-3)], &[1.0], 2e-3, "se");
+}
+
+#[test]
+fn class_helper_dev_close_passes_inside_band() {
+    assert_dev_close(10.0 + 0.9 * DEV_ABS, 10.0, "worse");
+    assert_dev_close(10.0 - 0.9 * DEV_ABS, 10.0, "better");
+    // At |dev| = 1e8 the band is 1e-11·|dev| = 1e-3.
+    assert_dev_close(1e8 + 0.9e-3, 1e8, "large");
+}
+
+#[test]
+#[should_panic(expected = "better")]
+fn class_helper_dev_close_fails_above_band_when_better() {
+    assert_dev_close(10.0 - 1.1 * DEV_ABS, 10.0, "better");
+}
+
+#[test]
+#[should_panic(expected = "worse")]
+fn class_helper_dev_close_fails_above_band_when_worse() {
+    assert_dev_close(10.0 + 1.1 * DEV_ABS, 10.0, "worse");
+}
+
+#[test]
+#[should_panic(expected = "large")]
+fn class_helper_dev_close_fails_above_relative_band() {
+    assert_dev_close(1e8 + 1.1e-3, 1e8, "large");
+}
+
+#[test]
+fn class_helper_lr_close_passes_inside_band() {
+    assert_lr_close(10.0 + 0.9 * 2.0 * DEV_ABS, 10.0, "above");
+    assert_lr_close(10.0 - 0.9 * 2.0 * DEV_ABS, 10.0, "below");
+}
+
+#[test]
+#[should_panic(expected = "above: statistic")]
+fn class_helper_lr_close_fails_above_band() {
+    assert_lr_close(10.0 + 1.1 * 2.0 * DEV_ABS, 10.0, "above");
+}
+
+#[test]
+#[should_panic(expected = "below: statistic")]
+fn class_helper_lr_close_fails_below_band() {
+    assert_lr_close(10.0 - 1.1 * 2.0 * DEV_ABS, 10.0, "below");
+}
+
+// A log-likelihood moves by half the deviance, so 0.45 of a deviance band in
+// log-likelihood is 0.9 of the band.
+
+#[test]
+fn class_helper_loglik_not_worse_passes_inside_band() {
+    assert_loglik_not_worse(-5.0 - 0.45 * DEV_ABS, -5.0, "worse");
+    assert_loglik_not_worse(-5.0 + 0.45 * DEV_BIG, -5.0, "better");
+    // Reference deviance 1e8: the band is 1e-11·|dev| = 1e-3.
+    assert_loglik_not_worse(-5e7 - 0.45e-3, -5e7, "large");
+}
+
+#[test]
+#[should_panic(expected = "worse")]
+fn class_helper_loglik_not_worse_fails_above_band() {
+    assert_loglik_not_worse(-5.0 - 0.55 * DEV_ABS, -5.0, "worse");
+}
+
+#[test]
+#[should_panic(expected = "large")]
+fn class_helper_loglik_not_worse_fails_above_relative_band() {
+    assert_loglik_not_worse(-5e7 - 0.55e-3, -5e7, "large");
+}
+
+#[test]
+#[should_panic(expected = "better")]
+fn class_helper_loglik_not_worse_fails_beyond_dev_big() {
+    assert_loglik_not_worse(-5.0 + 0.55 * DEV_BIG, -5.0, "better");
+}
+
+#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+#[test]
+fn class_helper_pin_passes_inside_band_on_anchor() {
+    assert_pin(&[1.0 + 0.9 * EXACT_REL], &[1.0], Some(&[1.0]), "β");
+    assert_pin(&[1.0 + 0.9 * EXACT_REL], &[1.0], None, "sd");
+}
+
+#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+#[test]
+#[should_panic(expected = "β[0]")]
+fn class_helper_pin_with_se_fails_above_band_on_anchor() {
+    assert_pin(&[1.0 + 1.1 * EXACT_REL], &[1.0], Some(&[1.0]), "β");
+}
+
+#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+#[test]
+#[should_panic(expected = "sd[0]")]
+fn class_helper_pin_without_se_fails_above_band_on_anchor() {
+    assert_pin(&[1.0 + 1.1 * EXACT_REL], &[1.0], None, "sd");
+}
+
+#[cfg(not(all(target_arch = "x86_64", target_os = "linux")))]
+#[test]
+fn class_helper_pin_passes_inside_band_off_anchor() {
+    assert_pin(&[1.0 + 0.9 * SE_FRAC * 0.5], &[1.0], Some(&[0.5]), "β");
+    assert_pin(&[1.0 + 0.9 * NO_SE_REL], &[1.0], None, "sd");
+}
+
+// The off-anchor arms are plain functions, so their fail side runs natively
+// too; wasm skips `should_panic` tests.
+
+#[test]
+#[should_panic(expected = "β[0]")]
+fn class_helper_pin_with_se_fails_above_band_off_anchor() {
+    assert_pin_off_anchor(&[1.0 + 1.1 * SE_FRAC * 0.5], &[1.0], Some(&[0.5]), "β");
+}
+
+#[test]
+#[should_panic(expected = "sd[0]")]
+fn class_helper_pin_without_se_fails_above_band_off_anchor() {
+    assert_pin_off_anchor(&[1.0 + 1.1 * NO_SE_REL], &[1.0], None, "sd");
+}
+
+#[test]
+#[should_panic(expected = "β: SE length")]
+fn class_helper_pin_refuses_se_of_wrong_length() {
+    assert_pin(&[1.0], &[1.0], Some(&[]), "β");
+}
+
+#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+#[test]
+fn class_helper_pin_corr_passes_inside_band_on_anchor() {
+    assert_pin_corr(&[0.5 * (1.0 + 0.9 * EXACT_REL)], &[0.5], "corr");
+}
+
+#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+#[test]
+#[should_panic(expected = "corr[0]")]
+fn class_helper_pin_corr_fails_above_band_on_anchor() {
+    assert_pin_corr(&[0.5 * (1.0 + 1.1 * EXACT_REL)], &[0.5], "corr");
+}
+
+#[cfg(not(all(target_arch = "x86_64", target_os = "linux")))]
+#[test]
+fn class_helper_pin_corr_passes_inside_band_off_anchor() {
+    assert_pin_corr(&[0.9 * NO_SE_REL], &[0.0], "corr");
+}
+
+#[test]
+#[should_panic(expected = "corr[0]")]
+fn class_helper_pin_corr_fails_above_band_off_anchor() {
+    assert_pin_corr_off_anchor(&[1.1 * NO_SE_REL], &[0.0], "corr");
+}
+
+/// Makes one watched check and returns the line it is made on.
+fn watched_check() -> u32 {
+    let line = line!() + 1;
+    assert_exact(&[1.0 + 0.5 * EXACT_REL], &[1.0], 1.0, "watched");
+    line
+}
+
+// Reruns itself in a child with `GLMM_WATCH=1`, since the harness captures
+// the parent's stdout. wasm has no processes to spawn.
+#[cfg(not(target_family = "wasm"))]
+#[test]
+fn class_helper_watch_prints_the_callers_line() {
+    if std::env::var_os("GLMM_WATCH_CHILD").is_some() {
+        watched_check();
+        return;
+    }
+    let out = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["class_helper_watch_prints_the_callers_line", "--nocapture"])
+        .env("GLMM_WATCH", "1")
+        .env("GLMM_WATCH_CHILD", "1")
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success(), "child failed: {stdout}");
+    let want = format!("WATCH EXACT {}:{} 5.000e-1", file!(), watched_check());
+    assert!(stdout.contains(&want), "{want:?} not in:\n{stdout}");
 }
 
 /// Uniform(0,1) via a 64-bit LCG (splitmix-style constants). Reproduces the
@@ -1184,6 +1842,22 @@ fn se_for_index_past_p_is_an_option_value_error() {
     );
 }
 
+/// A repeated `SeFor::Only` column is refused at the entry: more targets
+/// than `p` would overrun the p×p scratch of the joint Wald pass.
+#[test]
+fn se_for_repeated_column_is_an_option_value_error() {
+    let (x, y, model) = shape_check_fixture();
+    let opts = FitOptions {
+        se_for: SeFor::Only(vec![0, 0]),
+        ..FitOptions::default()
+    };
+    let e = refusal(&Data::new(&x, &y, 4, 1), &model, &opts);
+    assert!(
+        matches!(&e, FitError::OptionValue(m) if m.contains("column 0 twice")),
+        "{e:?}"
+    );
+}
+
 #[test]
 fn fit_rank_deficient_drops_and_matches_reduced() {
     let n = 30;
@@ -1264,18 +1938,7 @@ fn fit_rank_deficient_drops_and_matches_reduced() {
             ..FitOptions::default()
         },
     );
-    assert!(
-        (f.beta[0] - fr.beta[0]).abs() < 1e-9,
-        "β0 {} vs reduced {}",
-        f.beta[0],
-        fr.beta[0]
-    );
-    assert!(
-        (f.beta[1] - fr.beta[1]).abs() < 1e-9,
-        "β1 {} vs reduced {}",
-        f.beta[1],
-        fr.beta[1]
-    );
+    assert_exact(&f.beta[..2], &fr.beta, 1.0, "β vs the reduced fit");
 }
 
 /// An aliased fixed column that is also a random slope is dropped from the
@@ -1463,8 +2126,8 @@ fn fit_sim_collinear_drops_the_aliased_column() {
     );
     assert!(f.beta[3].is_nan(), "aliased β = NaN");
     assert!(f.se[3].is_nan(), "aliased se = NaN");
-    assert_pinned(&f.beta[..3], &REF_BETA, PIN_REL_OLS, "beta");
-    assert_pinned(&f.se[..3], &REF_SE, PIN_REL_OLS, "se");
+    assert_exact(&f.beta[..3], &REF_BETA, 1.0, "beta");
+    assert_exact(&f.se[..3], &REF_SE, 1.0, "se");
 }
 
 /// A design with two columns entangled to `δ = 2⁻ᵏ`, `[1, a, a + δ·b]`, and
@@ -1603,6 +2266,7 @@ fn fit_with_varcorr(vech: Vec<f64>) -> Fit {
         satterthwaite: None,
         design_summary: None,
         null_basis: Vec::new(),
+        survey: None,
     }
 }
 
@@ -1635,15 +2299,16 @@ fn stddev_corr_q3_hand_math() {
     for i in 0..3 {
         assert_eq!(corr[i][i], 1.0);
     }
-    // corr(0,1) = D10/(sd0*sd1) = 1/(2*3)
-    assert!((corr[0][1] - 1.0 / 6.0).abs() < 1e-12);
-    assert!((corr[1][0] - 1.0 / 6.0).abs() < 1e-12);
-    // corr(0,2) = D20/(sd0*sd2) = 2/(2*4) = 0.25
-    assert!((corr[0][2] - 0.25).abs() < 1e-12);
-    assert!((corr[2][0] - 0.25).abs() < 1e-12);
-    // corr(1,2) = D21/(sd1*sd2) = 3/(3*4) = 0.25
-    assert!((corr[1][2] - 0.25).abs() < 1e-12);
-    assert!((corr[2][1] - 0.25).abs() < 1e-12);
+    // corr(0,1) = D10/(sd0*sd1) = 1/(2*3); corr(0,2) = D20/(sd0*sd2) =
+    // 2/(2*4) = 0.25; corr(1,2) = D21/(sd1*sd2) = 3/(3*4) = 0.25.
+    assert_exact(
+        &[
+            corr[0][1], corr[1][0], corr[0][2], corr[2][0], corr[1][2], corr[2][1],
+        ],
+        &[1.0 / 6.0, 1.0 / 6.0, 0.25, 0.25, 0.25, 0.25],
+        1.0,
+        "corr off the diagonal",
+    );
 
     // The same block as the full covariance, row-major: the nine hand values.
     assert_eq!(fit_with_varcorr(vec![9.0]).varcorr(0), vec![9.0]);
@@ -1685,14 +2350,10 @@ fn assemble_varcorr_one_block_per_grouping() {
     let vc = super::common::assemble_varcorr(&theta, &g, 1.0, ColumnScaling::IDENTITY);
     assert_eq!(vc.len(), 2);
     assert_eq!(vc[0], vec![4.0, 1.0, 1.25]);
-    assert!((vc[1][0] - 0.49).abs() < 1e-12, "extra D {}", vc[1][0]);
+    assert_exact(&vc[1], &[0.49], 1.0, "extra D");
     let scaled = super::common::assemble_varcorr(&theta, &g, 3.0, ColumnScaling::IDENTITY);
     assert_eq!(scaled[0], vec![12.0, 3.0, 3.75]);
-    assert!(
-        (scaled[1][0] - 1.47).abs() < 1e-12,
-        "scaled extra D {}",
-        scaled[1][0]
-    );
+    assert_exact(&scaled[1], &[1.47], 1.0, "scaled extra D");
 }
 
 #[test]
@@ -2863,15 +3524,12 @@ fn fit_warm_start_reaches_cold_beta() {
             "the θ start must reach the search (start beta {:?})",
             start.beta
         );
-        for j in [1usize, 2] {
-            let (a, b) = (cold.beta[j], warm.beta[j]);
-            let d = (a - b).abs();
-            assert!(
-                d <= 1e-7 || d <= 1e-6 * a.abs().max(b.abs()),
-                "LMM MLE must be start-independent: β[{j}] cold {a} vs warm {b} (start beta {:?})",
-                start.beta
-            );
-        }
+        assert_within_se_own(
+            &warm.beta[1..3],
+            &cold.beta[1..3],
+            &cold.se[1..3],
+            &format!("β warm vs cold (start beta {:?})", start.beta),
+        );
     }
 }
 
@@ -3150,11 +3808,7 @@ fn tail_fill_counts_each_familys_tail_columns() {
     let ids = GroupIds::new(g.clone()).extra(c.clone());
     let (sized, _, perm) = super::spec_sized_from_ids(&one, &ids, false);
     assert!(perm.is_identity());
-    assert!(
-        (sized.tail_fill - 53.0 / 60.0).abs() <= 1e-15,
-        "{}",
-        sized.tail_fill
-    );
+    assert_exact(&[sized.tail_fill], &[53.0 / 60.0], 1.0, "tail_fill");
     assert_eq!(
         super::sized_as_declared(&one, &ids).tail_fill,
         sized.tail_fill
@@ -3167,11 +3821,7 @@ fn tail_fill_counts_each_familys_tail_columns() {
     let (sized, _, perm) = super::spec_sized_from_ids(&two, &ids, false);
     assert!(perm.is_identity());
     let want = (10.0 + 5.0 * 21.0) / (6.0 * 21.0);
-    assert!(
-        (sized.tail_fill - want).abs() <= 1e-15,
-        "{} vs {want}",
-        sized.tail_fill
-    );
+    assert_exact(&[sized.tail_fill], &[want], 1.0, "tail_fill, two extras");
     assert_eq!(
         super::sized_as_declared(&two, &ids).tail_fill,
         sized.tail_fill
@@ -3471,7 +4121,7 @@ fn nagq_even_rejected() {
     // nagq=4 is even, in range, on an otherwise legal model: only the parity check fires.
     let e = check_model_shape(&nagq_check_spec(), 4).unwrap_err();
     assert!(
-        matches!(&e, FitError::OptionValue(m) if m.contains("must be odd in 1..=")),
+        matches!(&e, FitError::OptionValue(m) if m.contains("must be 0 (automatic) or odd in 1..=")),
         "{e:?}"
     );
     // A message without a row: no field, and nothing to renumber.
@@ -3852,6 +4502,53 @@ fn one_trial_per_level_counts_trials_not_rows() {
     );
     assert_eq!(agq.objective(), Objective::Agq { nodes: 7 });
     assert_eq!(identification_notes_of(&agq), one_trial);
+}
+
+/// The matrix door runs lme4's `check.nobs.vs.nRE` per term: one row per
+/// level is noted on a Gaussian model (`n == count`) and not on a Poisson one
+/// (`n < count` only); `(1 + x | g)` on two rows per level counts two columns,
+/// and `(1 + x || g)` there counts one per term, so it passes.
+#[test]
+fn matrix_door_notes_few_rows_for_random_effects() {
+    let n = 24;
+    let x: Vec<f64> = (0..n).flat_map(|i| [1.0, (i % 2) as f64]).collect();
+    let y: Vec<f64> = (0..n).map(|i| ((i * 5) % 7) as f64).collect();
+    let few_rows = |family, re: crate::Re, rows_per_level: usize| -> Vec<String> {
+        let ids = GroupIds {
+            primary: (0..n).map(|i| (i / rows_per_level) as u32).collect(),
+            extra: vec![],
+        };
+        let data = Data::new(&x, &y, n, 2).ids(&ids);
+        let f = crate::fit(&data, &ModelSpec::mixed(family, re), &FitOptions::default()).unwrap();
+        (f.diagnostics.notes.iter())
+            .filter(|n| matches!(n, Note::FewRowsForRandomEffects { .. }))
+            .map(|n| format!("{n:?}"))
+            .collect()
+    };
+    let note = |terms: &str, random_effects| {
+        vec![format!(
+            "{:?}",
+            Note::FewRowsForRandomEffects {
+                terms: terms.to_string(),
+                grouping: "grouping 0".to_string(),
+                random_effects,
+                rows: 24,
+            }
+        )]
+    };
+    let poisson = Family::Poisson {
+        link: PoissonLink::Log,
+    };
+    let gaussian = Family::Gaussian;
+    assert_eq!(few_rows(gaussian, crate::Re::intercept(), 1), note("1", 24));
+    assert!(few_rows(poisson, crate::Re::intercept(), 1).is_empty());
+    assert!(few_rows(gaussian, crate::Re::intercept(), 2).is_empty());
+    let slope = crate::Re::intercept().slopes([1]);
+    assert_eq!(
+        few_rows(gaussian, slope.clone(), 2),
+        note("1 + column 1", 24)
+    );
+    assert!(few_rows(gaussian, slope.uncorrelated(), 2).is_empty());
 }
 
 /// A binomial response constant over all rows is constant within every level
@@ -4243,12 +4940,11 @@ fn assert_vcov_agrees_with_se(fit: &Fit, p: usize, ctx: &str) {
                 fit.vcov()[j * p + j].is_finite(),
                 "{ctx}: finite se[{j}] alongside NaN vcov[{j}][{j}]"
             );
-            // se = sqrt(diag) — same quantity, so this is tight, not a tolerance.
-            let want = fit.se[j] * fit.se[j];
-            assert!(
-                (fit.vcov()[j * p + j] - want).abs() <= 1e-9 * want.abs().max(1e-12),
-                "{ctx}: vcov[{j}][{j}] = {} vs se[{j}]² = {want}",
-                fit.vcov()[j * p + j]
+            assert_exact(
+                &[fit.vcov()[j * p + j]],
+                &[fit.se[j] * fit.se[j]],
+                1.0,
+                &format!("{ctx}: vcov[{j}][{j}] vs se[{j}]²"),
             );
         }
     }
@@ -4843,12 +5539,6 @@ fn rank_deficient_fits_carry_nobs_and_the_route_objective() {
     }
 }
 
-/// The in-crate band between two crate paths: the fit's conditional
-/// variances run through the standardized kernel, the reference below
-/// through the caller's design.
-#[cfg(feature = "formula")]
-const CONDVAR_ROUNDOFF: f64 = 1e-10;
-
 /// What [`dense_joint`] returns: `Z` (`n × K`, `K` the length of
 /// `Fit::ranef`), `cv` and `kx` in the same column order, and each grouping's
 /// `(levels, q)` in declaration order.
@@ -5015,23 +5705,6 @@ fn dense_condvar(lo: &crate::formula::Lowered, fit: &Fit) -> (Vec<f64>, Vec<f64>
     (condvar, condvar_x)
 }
 
-/// `got` against `want` entry by entry within [`CONDVAR_ROUNDOFF`] relative
-/// to `1 + max |want|`; returns the largest relative gap.
-#[cfg(feature = "formula")]
-fn condvar_gap(got: &[f64], want: &[f64], what: &str) -> f64 {
-    assert_eq!(got.len(), want.len(), "{what}: length");
-    let scale = 1.0 + want.iter().fold(0.0f64, |m, v| m.max(v.abs()));
-    let gap = got
-        .iter()
-        .zip(want)
-        .fold(0.0f64, |m, (g, w)| m.max((g - w).abs() / scale));
-    assert!(
-        gap <= CONDVAR_ROUNDOFF,
-        "{what}: gap {gap:e} over {CONDVAR_ROUNDOFF:e}"
-    );
-    gap
-}
-
 /// `Fit::condvar` and `Fit::condvar_x` equal a dense inverse of the
 /// mixed-model matrix at the fitted parameters on every covered layout: the
 /// per-group, nested and dense crossed LMM routes, the hidden column of an
@@ -5141,9 +5814,20 @@ fn condvar_matches_a_dense_inverse() {
             assert_eq!(block.condvar.len(), block.levels.len() * v);
             at += info.slot_labels.len() * v;
         }
-        let g1 = condvar_gap(&fit.condvar, &cv, &format!("{formula} condvar"));
-        let g2 = condvar_gap(&fit.condvar_x, &cx, &format!("{formula} condvar_x"));
-        eprintln!("{formula}: condvar {g1:e}, condvar_x {g2:e}");
+        // Two crate paths, one through the standardized kernel and one through
+        // the caller's design, on the scale `1 + max |want|` of each block.
+        for (what, got, want) in [
+            ("condvar", &fit.condvar, &cv),
+            ("condvar_x", &fit.condvar_x, &cx),
+        ] {
+            let scale = 1.0 + want.iter().fold(0.0f64, |m, v| m.max(v.abs()));
+            assert_exact_on_scale(
+                got,
+                want,
+                &vec![scale; want.len()],
+                &format!("{formula} {what}"),
+            );
+        }
         ran += 1;
     }
     assert_eq!(ran, 8);
@@ -5375,16 +6059,12 @@ fn fixed_power_is_the_claimed_fit_on_powered_weights() {
         }
         crate::fit(&data, spec, &opts).unwrap()
     };
-    let close = |a: &[f64], b: &[f64]| {
-        a.iter()
-            .zip(b)
-            .all(|(a, b)| (a.is_nan() && b.is_nan()) || (a - b).abs() <= 1e-12 * b.abs().max(1.0))
-    };
     for (spec, x, p) in [(&mixed, &x, p), (&ols, &x, p), (&mixed, &xa, p + 1)] {
         let zero = fit_at(x, p, spec, Some(&w), Some(0.0));
         let plain = fit_at(x, p, spec, None, None);
-        assert!(close(&zero.beta, &plain.beta) && close(&zero.se, &plain.se));
-        assert!(close(&[zero.loglik], &[plain.loglik]));
+        assert_exact(&zero.beta, &plain.beta, 1.0, "Fixed(0) β");
+        assert_exact(&zero.se, &plain.se, 1.0, "Fixed(0) se");
+        assert_exact(&[zero.loglik], &[plain.loglik], 1.0, "Fixed(0) loglik");
         for v in [0.5, 2.0] {
             let wv: Vec<f64> = w.iter().map(|wi| wi.powf(v)).collect();
             let powered = fit_at(x, p, spec, Some(&w), Some(v));

@@ -1,5 +1,6 @@
 use super::*;
 use crate::family::{dev_resid_eta, link_inv};
+use crate::fit::common_tests::assert_exact_on_scale;
 use crate::spec::{NegBinomialLink, PoissonLink};
 
 /// The module docs' row term `a·expm1(s·δ) + h·δ` (`LOG1P`: `a·ln(1 + p·expm1(s·δ)) + h·δ`),
@@ -91,9 +92,11 @@ fn row_term_matches_dev_resid_eta() {
                     let scale = (0.5 * w * d1.abs().max(d0.abs())).max(1.0);
                     let err = (fast - slow).abs() / scale;
                     worst = worst.max(err);
-                    assert!(
-                        err <= 1e-12,
-                        "{family:?} θ={theta} y={y} η₀={e0} δ={d}: fast {fast} generic {slow} (rel {err:e})"
+                    assert_exact_on_scale(
+                        &[fast],
+                        &[slow],
+                        &[scale],
+                        &format!("{family:?} θ={theta} y={y} η₀={e0} δ={d}: fast vs generic"),
                     );
                 }
             }
@@ -281,15 +284,16 @@ fn probit_sums_match_the_generic_node_loop() {
                 // the node loglik, so it carries eps times their magnitude.
                 assert!(want[c].is_finite(), "reference overflowed: cluster {c}");
                 let wsum: f64 = wts.iter().sum();
-                let rel =
-                    ((got_c[c] / wsum).ln_1p() - (want[c] / wsum).ln_1p()).abs() / (1.0 + mag[c]);
-                worst = worst.max(rel);
-                assert!(
-                    rel <= 1e-13,
-                    "cluster {c} (size {}), λ={lambda}, aggregated={aggregated}: fast {} generic {} (rel {rel:e})",
-                    sizes[c],
-                    got_c[c],
-                    want[c]
+                let (fast, generic) = ((got_c[c] / wsum).ln_1p(), (want[c] / wsum).ln_1p());
+                worst = worst.max((fast - generic).abs() / (1.0 + mag[c]));
+                assert_exact_on_scale(
+                    &[fast],
+                    &[generic],
+                    &[1.0 + mag[c]],
+                    &format!(
+                        "cluster {c} (size {}), λ={lambda}, aggregated={aggregated}: fast vs generic",
+                        sizes[c]
+                    ),
                 );
             }
         }

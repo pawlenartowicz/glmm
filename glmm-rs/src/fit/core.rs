@@ -223,9 +223,12 @@ impl FitView<'_> {
                         | Note::WeightPowerOutsideUnit { .. }
                         | Note::WeightPowerImplausible { .. }
                         | Note::RobustWithRandomSlope
+                        | Note::WeightPowerNotEstimated
                         | Note::RobustSeUnidentified { .. }
                         | Note::RobustDfSmall { .. }
-                        | Note::PredictSeModelBased => {}
+                        | Note::PredictSeModelBased
+                        | Note::SandwichInformationNotPd
+                        | Note::SurveyAgqNotUsed { .. } => {}
                     }
                 }
                 d
@@ -1022,7 +1025,7 @@ impl FitWorkspace {
 /// Every slope index a random-effect block of `model` reads (none on a
 /// fixed-only spec): [`ColumnScaling::with_re_slopes`] takes those below `p`,
 /// [`re_only_count`] the rest.
-fn re_slope_columns(model: &ModelSpec) -> impl Iterator<Item = usize> + '_ {
+pub(crate) fn re_slope_columns(model: &ModelSpec) -> impl Iterator<Item = usize> + '_ {
     model
         .re
         .iter()
@@ -1040,7 +1043,7 @@ fn re_slope_columns(model: &ModelSpec) -> impl Iterator<Item = usize> + '_ {
 /// column puts `−mⱼ·bⱼ` on an intercept outside its term's covariance, or on
 /// no intercept at all, which is another model. Empty `terms` is one
 /// unstructured term over the intercept and every slope: none.
-fn re_uncentered_columns(model: &ModelSpec) -> impl Iterator<Item = usize> + '_ {
+pub(crate) fn re_uncentered_columns(model: &ModelSpec) -> impl Iterator<Item = usize> + '_ {
     model
         .re
         .iter()
@@ -1079,7 +1082,9 @@ pub fn build_workspace(
     // load-bearing one here is the ≤1 `NestedWithin` rule: `classify_design` does
     // not count nestings, so without this a second nested grouping would route
     // `NoZ` and silently share the first one's RE-column block.
-    if let Err(e) = check_model_shape(spec, opts.nagq) {
+    // The loop tier refuses survey weights, so an automatic `nagq` is Laplace.
+    let nagq = opts.nagq.max(1);
+    if let Err(e) = check_model_shape(spec, nagq) {
         panic!("{e}");
     }
     let (sized, ids, perm) = match spec.re.as_ref() {
@@ -1151,7 +1156,7 @@ pub fn build_workspace(
                         n_max,
                         &slope_cols,
                         &extra_slope_cols,
-                        opts.nagq,
+                        nagq,
                     )),
                 },
                 _ => {
@@ -1161,7 +1166,7 @@ pub fn build_workspace(
                         n_max,
                         &slope_cols,
                         &extra_slope_cols,
-                        opts.nagq,
+                        nagq,
                     );
                     FitKind::Glmm { ws }
                 }
@@ -1186,7 +1191,7 @@ pub fn build_workspace(
         sized: sized.clone(),
         ids,
         perm,
-        nagq: opts.nagq,
+        nagq,
         criterion,
         n_targets: t,
         targets,
@@ -1290,7 +1295,8 @@ pub(super) fn draw_units(
 /// [`FitError::Envelope`] when the random-effect pattern of a sparse LMM or
 /// GLMM is too large for the sparse factorization (an index overflow or an
 /// allocation failure in faer's symbolic Cholesky), on the draw that builds
-/// the factor.
+/// the factor. [`FitError::Unsupported`] on a `data` with
+/// [`Data::survey_weights`]: survey fits run through [`crate::fit`] only.
 pub fn fit_on<'a>(
     ws: &'a mut FitWorkspace,
     data: &Data<'_>,
@@ -1571,6 +1577,11 @@ pub fn fit_on_hinted<'a>(
     hint: Option<&CurvatureHint>,
     opts: &FitOptions,
 ) -> Result<FitView<'a>, FitError> {
+    if data.design.survey.is_some() {
+        return Err(FitError::Unsupported(
+            crate::survey::WORKSPACE_REFUSED.into(),
+        ));
+    }
     if let Some(h) = hint {
         let dim = match &ws.kind {
             FitKind::Lmm { ws, .. } => ws.kernel.groupings().n_free_theta(),
@@ -1602,6 +1613,7 @@ pub fn fit_on_hinted<'a>(
         ids: data_ids,
         weights,
         offset,
+        survey: _,
     } = data.design;
     let z = re.unwrap_or(&[]);
     let y = data.y;
@@ -1644,7 +1656,7 @@ pub fn fit_on_hinted<'a>(
         z.len(),
         n * s
     );
-    assert_eq!(opts.nagq, ws.nagq, "fit_on: nagq is frozen at build");
+    assert_eq!(opts.nagq.max(1), ws.nagq, "fit_on: nagq is frozen at build");
     assert_eq!(
         resolve_criterion(&ws.sized.spec, opts),
         ws.criterion,

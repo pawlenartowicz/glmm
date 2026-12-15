@@ -471,6 +471,16 @@ pub(crate) fn linear_note_line(note: LinearNote, names: &[String]) -> String {
             }
             None => "A tested coefficient is aliased, so the hypothesis was not tested.".into(),
         },
+        LinearNote::HeldParameter { column } => match names.get(column) {
+            Some(name) => format!(
+                "The parameter {name} was held fixed in the fit (a variance at 0, or a \
+                 correlation at -1 or 1), so it has no standard error and the hypothesis was not \
+                 tested."
+            ),
+            None => "A tested parameter was held fixed in the fit, so the hypothesis was not \
+                 tested."
+                .into(),
+        },
         LinearNote::RankDeficientL { rank: 0, rows } => format!(
             "The {rows} tested coefficients span no direction of their covariance, so there is \
              nothing to test."
@@ -617,6 +627,9 @@ pub enum CompareError {
     /// The two fits put different powers on the weights, or both estimated
     /// theirs and differ only in their random part.
     WeightPowerMismatch(WeightPowerMismatch),
+    /// A side is a survey fit ([`crate::Data::survey_weights`]): its
+    /// pseudo-likelihood ratio is not χ², so the two are not compared.
+    SurveyFit,
 }
 
 /// How the weight powers of two fits ([`crate::Fit::weight_power`]) keep them
@@ -776,6 +789,7 @@ impl fmt::Display for CompareError {
                  15.5% of the time at n = 100 (nominal 5%) in the simulations behind the \
                  weight power."
             ),
+            CompareError::SurveyFit => f.write_str(crate::survey::PSEUDO_LIKELIHOOD),
         }
     }
 }
@@ -1136,6 +1150,10 @@ pub enum ChoiceReason {
     /// [`TermTest::Auto`] on a model with no random effects whose rows are χ²
     /// tests: the Wald χ².
     NoRandomEffects,
+    /// [`TermTest::Auto`] on a survey fit ([`crate::Data::survey_weights`]):
+    /// the Wald χ² on its sandwich covariance, the only test a
+    /// pseudo-likelihood has.
+    SurveyFit,
 }
 
 /// One fixed term's row of a [`TermTable`].
@@ -1228,6 +1246,12 @@ pub enum TermTestError {
         /// The node count of the refits, the options' `nagq`.
         refits: u8,
     },
+    /// Likelihood-ratio rows asked of a survey fit
+    /// ([`crate::Data::survey_weights`]): they assume a true likelihood.
+    SurveyFit,
+    /// A binomial or Poisson Type II table asked of a survey fit: it would be
+    /// built on the model covariance, which assumes a true likelihood.
+    SurveyType2,
 }
 
 impl fmt::Display for TermTestError {
@@ -1262,6 +1286,8 @@ impl fmt::Display for TermTestError {
                  likelihood. Fit the model with a node count of {refits}, or ask for the Wald \
                  test."
             ),
+            TermTestError::SurveyFit => f.write_str(crate::survey::PSEUDO_LIKELIHOOD),
+            TermTestError::SurveyType2 => f.write_str(crate::survey::TYPE2_REFUSED),
         }
     }
 }
@@ -1284,7 +1310,9 @@ fn quadrature_nodes(objective: Objective) -> Option<u8> {
 pub(crate) fn auto_choice(lowered: &Lowered, fit: &Fit) -> TestChoice {
     // F rows on exactly the fits that keep a record for `contrast_f`, as in
     // `term_tests_cached`.
-    let (test, reason) = if fit.satterthwaite.is_some() {
+    let (test, reason) = if fit.survey.is_some() {
+        (LinearKind::ChiSquared, ChoiceReason::SurveyFit)
+    } else if fit.satterthwaite.is_some() {
         (LinearKind::F, ChoiceReason::FTest)
     } else if lowered.model.re.is_none() {
         (LinearKind::ChiSquared, ChoiceReason::NoRandomEffects)
@@ -1418,6 +1446,16 @@ pub(crate) fn term_tests_cached(
     check_marginal(lowered).map_err(TermTestError::NotMarginal)?;
     let mixed = lowered.model.re.is_some();
     let gaussian = lowered.model.family == Family::Gaussian;
+    // A survey fit's Gaussian Type II rows are Wald on `vcov` (`type2_xtx`);
+    // its other Type II rows would read the model covariance.
+    if fit.survey.is_some() {
+        if opts.test == TermTest::Lrt {
+            return Err(TermTestError::SurveyFit);
+        }
+        if opts.ss_type == SsType::Type2 && !gaussian {
+            return Err(TermTestError::SurveyType2);
+        }
+    }
     // F rows on exactly the fits that keep a record for `contrast_f`.
     let f_rows = fit.satterthwaite.is_some();
     let den_df_kind = if mixed {
@@ -1445,12 +1483,12 @@ pub(crate) fn term_tests_cached(
     // The likelihood-ratio rows refit by `fit_opts`: a fit made at another
     // node count would be compared with refits of another approximation.
     if choice.test == LinearKind::LikelihoodRatio {
+        // The refits resolve an automatic `nagq` (0) to Laplace: these rows
+        // refuse survey fits, the only ones it gives more nodes.
+        let refits = fit_opts.nagq.max(1);
         if let Some(nodes) = quadrature_nodes(fit.objective) {
-            if nodes != fit_opts.nagq {
-                return Err(TermTestError::RefitNodeCount {
-                    fit: nodes,
-                    refits: fit_opts.nagq,
-                });
+            if nodes != refits {
+                return Err(TermTestError::RefitNodeCount { fit: nodes, refits });
             }
         }
     }

@@ -1,7 +1,7 @@
 # LMM — Gaussian mixed models
 
 This is the LMM page of the algorithm map — the path taken when
-`ModelSpec.family == Family::Gaussian` and `re: Some(..)`. It documents only
+`ModelSpec.family == Family::Gaussian` and `re: Some(..)`, on data without survey weights (a fit with `Data::survey_weights` takes its own search, [survey-weighted fits](algorithms.md#survey-weighted-fits)). It documents only
 what the code does. For the dispatch overview, the knob index, and the
 OLS/GLM paths, start at [`algorithms.md`](algorithms.md); for the family table
 see [`supported_families.md`](supported_families.md). The page ends with a
@@ -15,7 +15,7 @@ REML, `Some(false)` for ML; Python `reml=`, R `REML =`) is resolved once per
 workspace by `resolve_criterion` (`src/fit/common.rs`) into
 `lmm::Criterion::{Reml, Ml}`, frozen at `build_workspace` (a later `fit_on`
 with a value that resolves differently panics), and carried by every kernel.
-`Fit::reml` reports the criterion the kernel minimized. Every objective below
+`Fit::reml` reports the criterion the kernel minimized. A survey-weighted Gaussian fit is ML only and refuses `Some(true)` ([survey-weighted fits](algorithms.md#survey-weighted-fits)). Every objective below
 is the profiled deviance of that criterion; the two differ only in the tail
 term and the divisor of σ̂² (see
 [Profiled REML and ML objectives](#profiled-reml-and-ml-objectives)), so the
@@ -47,10 +47,10 @@ The recurring symbols on this page, defined once here before first use:
 ## Dispatch within the LMM path
 
 Three real routing decisions sit between `fit`/`fit_with_start` and a returned
-`Fit`:
+`Fit`. A survey-weighted fit leaves before all three ([survey-weighted fits](algorithms.md#survey-weighted-fits)):
 
 1. **Solver class** — `classify_design` (`src/fit/mod.rs`) returns `Solver::NoZ` (dense, bounded stack scratch) or `Solver::Sparse` (heap sparse-Z). A design routes to `Sparse` iff it is over the dense envelope (`extra_groupings.len() > MAX_EXTRA_GROUPINGS` or primary width `q_p > MAX_PRIMARY_Q` — the caps in `src/consts.rs`), **or** any extra grouping carries a random slope, **or** the crossed tail is past its limit for the fit's `condvar`: with `condvar` on, more than `MAX_CROSSED_LEVELS` (500) `Crossed` levels; with `condvar` off, more than `DENSE_KERNEL_MAX_TAIL` (64) levels at a coupling fill below `DENSE_KERNEL_MIN_FILL` (0.023), or dense tail buffers past `DENSE_TAIL_MAX_BYTES` (1 GiB). Otherwise `NoZ`. Before this check the fit picks the reading and order of the groupings from the ids: nests kept up to 7 children per parent, then the grouping with the most columns first ([dispatch map](algorithms.md#full-dispatch-map)).
-2. **Kernel** — every Gaussian design goes to `accumulate_lmm_rows` +
+2. **Kernel** — every Gaussian design without survey weights goes to `accumulate_lmm_rows` +
    `lmm_fit_with_retries` (`src/fit/lmm.rs`) → `fit_lmm` (`src/lmm/mod.rs`), then `lmm_view`, which
    evaluates the profiled objective of the fit's criterion through the dense
    sufficient statistics (`NoZ`) or the sparse-Z Gram/Schur workspace (`Sparse`,
@@ -339,8 +339,8 @@ an exact fit whose last pivot is round-off of either sign) — that value is the
 The two tails (`reml_deviance`, `sparse_reml_deviance`) evaluate either
 criterion; their names predate ML.
 **Convention**: lme4's profiled `devfun`, REML or ML: β and σ² profiled out,
-optimiser on θ. **Validation**: the loglik gate is near-exact for LMM rungs (absolute
-`2e-6` on the shared scale, `loglik_abs_lmm` in `validation/grid/tol.R`; ~1e-9 observed) across Dyestuff, sleepstudy,
+optimiser on θ. **Validation**: the deviance gate holds LMM rungs to the DEVIANCE band
+(`dev_eps` through `dev_band` in `validation/grid/tol.R`; ~1e-9 observed) across Dyestuff, sleepstudy,
 Penicillin, Pastes; sim_slope_extra pins the sparse objective against the same
 references. The ML criterion is checked against a brute-force
 `ln|V| + N·ln(r²/N)` on the dense routes, the dense and sparse
@@ -521,6 +521,8 @@ outer loop's own, separately-swept schedule — it never applies here.)
 The `npt` mid-size (`⌈1.5n⌉+1`, used from `n ≥ 3`) beats Powell's `2n+1` on every
 measured dimension ≥ 3; below that it *is* `2n+1`. PRIMA requires
 `n+2 ≤ npt ≤ (n+1)(n+2)/2`, which the formula respects.
+
+The Gaussian survey search (`survey::gaussian_fit`) reuses this schedule: `RHO_BEGIN`, `RHO_END`, `npt = theta_npt(n_θ)` and `apply_shipped_schedule`, always from the blind radius, on a closed form that reduces one level at a time, at any number of levels ([survey-weighted fits](algorithms.md#survey-weighted-fits)).
 
 **Code**: `fit_lmm`, `LmmWorkspace::for_cluster_spec_ext`, constants
 `RHO_BEGIN`/`RHO_BEGIN_WARM`/`RHO_END`/`THETA0` (`src/lmm/mod.rs`); the external `bobyqa` crate supplies the solver.
@@ -716,6 +718,8 @@ mapped back to `X` (`Uᵀ·L̃_XX`, see
 `FitOptions::se_for`. A joint Wald χ² over the target set is available via
 the shared `joint_wald_chi_sq` helper, `W = ‖R⁻ᵀβ̂_T‖²/σ̂²` from a QR `C_T = Q·R` of
 the same forward-solve columns `C_T = [L_XX⁻¹bₜ]`, so no Gram is formed.
+
+A survey-weighted Gaussian fit takes none of this: its SEs come from the sandwich covariance ([survey-weighted fits](algorithms.md#survey-weighted-fits)).
 
 **Code**: the recovery block in `fit_lmm`, `joint_wald_chi_sq`
 (`src/lmm/mod.rs`). **Convention**:
@@ -1084,7 +1088,7 @@ parameter the model does not have (`FitError::OptionValue`); a model without
 random effects, a family other than Gaussian, or an aliased fixed-effect
 column (`FitError::Unsupported`); a fit whose weight power was estimated or
 fixed at a value other than 1 (`FitError::Unsupported`, `weight_power_refusal`:
-the profiles refit on the weights as given, another model); `data` with
+the profiles refit on the weights as given, another model); a survey-weighted fit, or `data` with survey weights (`FitError::Unsupported`, `survey::PSEUDO_LIKELIHOOD`: a pseudo-likelihood has no profile); `data` with
 another `n` or `p` than the fit, or `spec` with another set of random-effect
 blocks (`FitError::Shape`). An ML refit that does not converge is
 `ProfileError::NotConverged`. The GLMM path has no closed form for β and σ

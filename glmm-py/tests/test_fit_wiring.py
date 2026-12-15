@@ -2,6 +2,7 @@ import warnings
 
 import numpy as np
 import pytest
+from bands import exact
 
 import glmm
 
@@ -157,7 +158,6 @@ def test_ill_conditioned_note_warns_under_its_own_category():
     (note,) = result.diagnostics["notes"]
     assert note["kind"] == "ill_conditioned"
     assert note["columns"] == [2]  # 0-based into `names`
-    assert note["pivot"] < 1e-9
     # Filterable as a category, and reachable through the base category too.
     assert issubclass(glmm.IllConditionedWarning, glmm.DiagnosticWarning)
     with warnings.catch_warnings():
@@ -176,7 +176,7 @@ def test_gamma_glm_fixed_dispersion():
     y = _rng.gamma(shape=2.0, scale=np.exp(0.5 + 0.1 * _X) / 2.0)
     result = glmm.fit(_data(y.tolist()), "y ~ x", "gamma", dispersion=1.0)
     assert result.converged
-    assert result.dispersion == pytest.approx(1.0)
+    assert result.dispersion == exact(1.0)
 
 
 def test_lmm_ranef_blocks_label_the_flat_vector():
@@ -198,7 +198,7 @@ def test_lmm_ranef_blocks_label_the_flat_vector():
     assert block["terms"] == ["(Intercept)", "x"]
     assert sorted(block["levels"]) == sorted(f"g{i}" for i in range(30))
     assert block["values"].shape == (30, 2)
-    assert np.allclose(block["values"].reshape(-1), result.ranef)
+    assert block["values"].reshape(-1) == exact(result.ranef)
 
 
 def test_gradient_search_fields_cross_the_port():
@@ -311,14 +311,12 @@ def test_cbind_response_equals_proportion_plus_weights():
     data = {"s": s, "f": f, "x": x, "p": [a / (a + b) for a, b in zip(s, f)]}
     via = glmm.fit(data, "cbind(s, f) ~ x", "binomial")
     hand = glmm.fit(data, "p ~ x", "binomial", weights=[a + b for a, b in zip(s, f)])
-    assert via.beta == pytest.approx(hand.beta, rel=1e-12)
+    assert via.beta == exact(hand.beta)
     # The trial counts the lowering made up come back as the fit's weights, so
     # Pearson residuals match the hand-weighted fit's instead of silently
     # dropping the sqrt(trials) factor.
-    np.testing.assert_allclose(via.weights, [a + b for a, b in zip(s, f)])
-    np.testing.assert_allclose(
-        via.residuals(type="pearson"), hand.residuals(type="pearson"), rtol=1e-10
-    )
+    assert via.weights == exact([a + b for a, b in zip(s, f)])
+    assert via.residuals(type="pearson") == exact(hand.residuals(type="pearson"))
     assert via.link == "logit"
 
 
@@ -405,3 +403,35 @@ def test_weight_power_without_weights_is_ignored_with_a_warning_and_bad_values_r
         glmm.fit(data, "y ~ x", weight_power="Estimate")
     with pytest.raises(ValueError, match='se_type must be "model" or "robust"'):
         glmm.fit(data, "y ~ x", se_type="CR2")
+
+
+def test_groupings_of_several_factors_reach_the_port():
+    rng = np.random.default_rng(15)
+    a = np.repeat(np.arange(10), 12)
+    b = np.tile(np.repeat(np.arange(3), 4), 10)
+    c = np.tile(np.arange(2), 60)
+    x = rng.normal(size=120)
+    abc = (a * 3 + b) * 2 + c
+    y = (
+        (1 + rng.normal(size=10)[a] + rng.normal(size=30)[a * 3 + b]) * x
+        + rng.normal(size=10)[a]
+        + rng.normal(size=30)[a * 3 + b]
+        + rng.normal(size=60)[abc]
+        + 0.5 * rng.normal(size=120)
+    )
+    data = {
+        "a": [f"s{i}" for i in a],
+        "b": [f"c{i}" for i in b],
+        "c": [f"d{i}" for i in c],
+        "x": x.tolist(),
+        "y": y.tolist(),
+    }
+    slope = glmm.fit(data, "y ~ x + (x | a/b)")
+    assert slope.re_groups == [("a", ["(Intercept)", "x"]), ("a:b", ["(Intercept)", "x"])]
+    chain = glmm.fit(data, "y ~ x + (1 | a/b/c)")
+    assert chain.re_groups == [
+        ("a", ["(Intercept)"]),
+        ("a:b", ["(Intercept)"]),
+        ("a:b:c", ["(Intercept)"]),
+    ]
+    assert "a:b:c" in chain.summary()

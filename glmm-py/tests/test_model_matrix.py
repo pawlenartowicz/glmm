@@ -1,5 +1,6 @@
 import numpy as np
 import pytest
+from bands import EXACT_REL
 
 import glmm
 
@@ -25,7 +26,10 @@ def test_design_is_the_fixed_design_of_the_fit():
     assert x.shape == (_N, len(fit.names))
     assert x.dtype == np.float64 and x.flags.writeable and x.flags.c_contiguous
     assert names == fit.names
-    np.testing.assert_allclose(x @ fit.beta, fit.fitted, rtol=1e-12, atol=1e-12)
+    # Read on |x| @ |beta|, the scale of the dot product's round-off, since a
+    # fitted value can sit near 0.
+    scale = np.abs(x) @ np.abs(fit.beta)
+    assert np.all(np.abs(x @ fit.beta - fit.fitted) <= EXACT_REL * scale)
 
 
 def test_intercept_only_has_one_row_per_data_row():

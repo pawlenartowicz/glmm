@@ -22,10 +22,10 @@ fn push_resolved(out: &mut Vec<String>, raw: &str, available: &[String]) {
 }
 
 /// Grouping factor names are never a transform spelling — the RE grammar
-/// admits no parens around a group name — so a `parent:child` or `lhs:rhs`
+/// admits no parens around a group name — so a `parent:child` or `a:b:…`
 /// composite (`grouping_ids`'s nested and crossed arms) is always exactly its
-/// two literal column names joined by `:`; splitting on it recovers them with
-/// no tie-break needed. A plain group with no `:` is that single literal
+/// literal column names joined by `:`; splitting on it recovers them with no
+/// tie-break needed. A plain group with no `:` is that single literal
 /// name, the split's only piece.
 fn push_group(out: &mut Vec<String>, group: &str, available: &[String]) {
     for part in group.split(':') {

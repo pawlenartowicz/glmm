@@ -2,7 +2,7 @@
 //! the contrasts reproduce `coef_df`, and every route without a df says why.
 
 use super::{ContrastError, ContrastNote, NoDfReason};
-use crate::fit::common_tests::lcg;
+use crate::fit::common_tests::{assert_exact, lcg};
 use crate::fit::fit_keep_workspace;
 use crate::inference::tails::t_two_sided_p;
 use crate::test_support::fit_cold;
@@ -61,10 +61,6 @@ fn unit(p: usize, j: usize) -> Vec<f64> {
     e
 }
 
-fn rel(got: f64, want: f64) -> f64 {
-    (got - want).abs() / want.abs()
-}
-
 fn bits(v: &[f64]) -> Vec<u64> {
     v.iter().map(|x| x.to_bits()).collect()
 }
@@ -79,18 +75,8 @@ fn contrast_t_unit_vector_equals_coef_df() {
     for j in 0..p {
         let t = fit.contrast_t(&unit(p, j)).expect("a Gaussian LMM has df");
         assert_eq!(t.estimate, fit.beta[j]);
-        assert!(
-            rel(t.se, fit.se[j]) < 1e-12,
-            "se {j}: {} {}",
-            t.se,
-            fit.se[j]
-        );
-        assert!(
-            rel(t.df, fit.coef_df[j]) < 1e-12,
-            "df {j}: {} {}",
-            t.df,
-            fit.coef_df[j]
-        );
+        assert_exact(&[t.se], &[fit.se[j]], 1.0, &format!("se {j}"));
+        assert_exact(&[t.df], &[fit.coef_df[j]], 1.0, &format!("df {j}"));
         assert_eq!(t.t, t.estimate / t.se);
         assert_eq!(t.p_value, t_two_sided_p(t.t, t.df));
         assert!(t.notes.is_empty());
@@ -132,7 +118,7 @@ fn contrast_t_aliased_nonzero_is_nan_with_note() {
 
     let ok = fit.contrast_t(&[0.0, 1.0, 0.0, 0.0]).unwrap();
     assert_eq!(ok.estimate, fit.beta[1]);
-    assert!(rel(ok.df, fit.coef_df[1]) < 1e-12);
+    assert_exact(&[ok.df], &[fit.coef_df[1]], 1.0, "df");
     assert!(ok.notes.is_empty());
 }
 
@@ -253,7 +239,7 @@ fn coef_df_nan_outside_targets() {
     assert!(one.coef_df[0].is_nan() && one.coef_df[2].is_nan());
     assert_eq!(one.coef_df[1].to_bits(), all.coef_df[1].to_bits());
     let t0 = one.contrast_t(&unit(3, 0)).unwrap();
-    assert!(rel(t0.df, all.coef_df[0]) < 1e-12);
+    assert_exact(&[t0.df], &[all.coef_df[0]], 1.0, "df");
 }
 
 /// Two identical rows of `L` have rank 1: the F test is the one-row test on
@@ -269,8 +255,7 @@ fn contrast_f_rank_deficient_l_is_noted() {
         two.notes,
         [ContrastNote::RankDeficientL { rank: 1, rows: 2 }]
     );
-    assert!(rel(two.f, one.f) < 1e-12, "{} {}", two.f, one.f);
-    assert!(rel(two.den_df, one.den_df) < 1e-12);
+    assert_exact(&[two.f, two.den_df], &[one.f, one.den_df], 1.0, "F, DenDF");
 }
 
 /// The aliased column in the middle (`1, x1, 2·x1, x2`): the state covers
@@ -289,8 +274,12 @@ fn rank_deficient_middle_column_maps_through_retained() {
 
     let t3 = full.contrast_t(&unit(4, 3)).unwrap();
     assert_eq!(t3.estimate, full.beta[3]);
-    assert!(rel(t3.se, full.se[3]) < 1e-12);
-    assert!(rel(t3.df, full.coef_df[3]) < 1e-12);
+    assert_exact(
+        &[t3.se, t3.df],
+        &[full.se[3], full.coef_df[3]],
+        1.0,
+        "se, df",
+    );
     assert_eq!(
         full.contrast_t(&[0.0, 1.0, 0.0, -1.0]).unwrap(),
         reduced.contrast_t(&[0.0, 1.0, -1.0]).unwrap()
@@ -411,7 +400,7 @@ fn ols_contrast_f_is_classical_f() {
     );
     let det = a * d - b * b;
     let want = (d * lb[0] * lb[0] - 2.0 * b * lb[0] * lb[1] + a * lb[1] * lb[1]) / det / 2.0;
-    assert!(rel(got.f, want) < 1e-12, "F {} against {want}", got.f);
+    assert_exact(&[got.f], &[want], 1.0, "F");
     assert_eq!(
         got.p_value,
         crate::inference::tails::f_upper_p(got.f, 2.0, nu)
@@ -431,21 +420,21 @@ fn contrast_is_invariant_to_scaling_l() {
     for c in [1e160, 1e-160] {
         let lc: Vec<f64> = l.iter().map(|v| v * c).collect();
         let got = fit.contrast_f(&lc, 2).unwrap();
-        assert!(
-            rel(got.f, want.f) < 1e-12,
-            "F at {c}: {got:?} against {want:?}"
+        assert_exact(
+            &[got.f, got.p_value],
+            &[want.f, want.p_value],
+            1.0,
+            &format!("F, p at {c}"),
         );
-        assert!(rel(got.p_value, want.p_value) < 1e-10, "p at {c}: {got:?}");
         assert_eq!((got.num_df, got.den_df), (want.num_df, want.den_df), "{c}");
         let t = fit.contrast_t(&lc[..4]).unwrap();
-        assert!(
-            rel(t.t, want_t.t) < 1e-12,
-            "t at {c}: {t:?} against {want_t:?}"
-        );
         assert_eq!(t.df, want_t.df, "{c}");
-        assert!(rel(t.p_value, want_t.p_value) < 1e-10, "{c}");
-        assert!(rel(t.estimate, c * want_t.estimate) < 1e-12, "{c}");
-        assert!(rel(t.se, c * want_t.se) < 1e-12, "{c}");
+        assert_exact(
+            &[t.t, t.p_value, t.estimate, t.se],
+            &[want_t.t, want_t.p_value, c * want_t.estimate, c * want_t.se],
+            1.0,
+            &format!("t, p, estimate, se at {c}"),
+        );
     }
 }
 

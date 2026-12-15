@@ -9,13 +9,9 @@ use std::collections::BTreeSet;
 use serde_json::Value;
 
 use super::{chibar_upper_p, lr_p_value, lr_statistic, LrNote, NEGATIVE_LR_ROUNDOFF};
+use crate::fit::common_tests::{assert_exact_on_scale, EXACT_REL};
 use crate::inference::test_refs::{self, Kind};
 use crate::inference::{DenDf, Reference};
-
-/// Statistics, relative to the frozen value.
-const STAT_REL: f64 = 1e-12;
-/// p-values, relative in log space: `|ln p − ln p_ref| ≤ P_LOG_REL·max(1, |ln p_ref|)`.
-const P_LOG_REL: f64 = 1e-10;
 
 /// Half a unit in the 15th significant digit of `x`: how far the JSON's
 /// 15-digit rounding may have moved a stored value.
@@ -27,30 +23,32 @@ fn stored_rounding(x: f64) -> f64 {
     }
 }
 
-/// The statistic recomputed from the two stored log-likelihoods carries
-/// their rounding too, which on a small statistic is more than `STAT_REL` of
-/// it, so that rounding widens the band.
+/// The statistic recomputed from the two stored log-likelihoods, EXACT
+/// against the frozen one plus the reference's own error: the JSON rounding of
+/// both log-likelihoods and of the statistic, which on a small statistic is
+/// more than `EXACT_REL` of it. The band `EXACT_REL·|want| + rounding` is
+/// written as `EXACT_REL` on the scale `|want| + rounding / EXACT_REL`.
 fn assert_stat(got: f64, want: f64, ll0: f64, ll1: f64, what: &str) {
-    let band = STAT_REL * want.abs()
-        + 2.0 * (stored_rounding(ll0) + stored_rounding(ll1))
-        + stored_rounding(want);
-    assert!(
-        (got - want).abs() <= band,
-        "{what}: statistic {got} vs frozen {want} (band {band:e})"
-    );
+    let rounding = 2.0 * (stored_rounding(ll0) + stored_rounding(ll1)) + stored_rounding(want);
+    let scale = want.abs() + rounding / EXACT_REL;
+    assert_exact_on_scale(&[got], &[want], &[scale], &format!("{what}: statistic"));
 }
 
+/// A p-value in log space, `|ln p − ln p_ref| ≤ EXACT_REL·max(1, |ln p_ref|)`:
+/// the statistic's EXACT band carried through the tail. At large T, ln p ≈
+/// −T/2, so a relative error δ in T moves ln p by about δ·|ln p|; near p = 1
+/// the scale is 1.
 fn assert_p(got: f64, want: f64, what: &str) {
     assert!(
         (f64::MIN_POSITIVE..=1.0).contains(&want),
         "{what}: frozen p {want} is outside the gated range"
     );
-    let (lg, lw) = (got.ln(), want.ln());
-    let band = P_LOG_REL * lw.abs().max(1.0);
-    assert!(
-        (lg - lw).abs() <= band,
-        "{what}: p {got:e} vs frozen {want:e} (ln diff {:e}, band {band:e})",
-        (lg - lw).abs()
+    let lw = want.ln();
+    assert_exact_on_scale(
+        &[got.ln()],
+        &[lw],
+        &[lw.abs().max(1.0)],
+        &format!("{what}: ln p"),
     );
 }
 

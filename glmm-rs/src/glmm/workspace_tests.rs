@@ -1,5 +1,6 @@
 use super::*;
 use crate::dual::Dual;
+use crate::fit::common_tests::assert_no_se_on_scale;
 use crate::fit::SizedSpec;
 
 /// `packed_m_theta_deriv`'s primary-vech selection — including the
@@ -101,10 +102,11 @@ fn packed_m_theta_deriv_matches_central_diff_primary_vech() {
             );
             for c in 0..qc {
                 let want = (m_plus[i * qc + c] - m_minus[i * qc + c]) / (2.0 * eps);
-                assert!(
-                    (m_core_d[c] - want).abs() < 1e-8,
-                    "a={a} i={i} c={c}: deriv {} vs central diff {want}",
-                    m_core_d[c]
+                assert_no_se_on_scale(
+                    &[m_core_d[c]],
+                    &[want],
+                    &[want.abs().max(1.0)],
+                    &format!("a={a} i={i} c={c}: deriv vs central diff"),
                 );
             }
         }
@@ -186,10 +188,11 @@ fn packed_m_theta_deriv_matches_central_diff_extras() {
             );
             for c in 0..qc {
                 let want = (m_plus[i * qc + c] - m_minus[i * qc + c]) / (2.0 * eps);
-                assert!(
-                    (m_core_d[c] - want).abs() < 1e-8,
-                    "a={a} i={i} c={c}: deriv {} vs central diff {want}",
-                    m_core_d[c]
+                assert_no_se_on_scale(
+                    &[m_core_d[c]],
+                    &[want],
+                    &[want.abs().max(1.0)],
+                    &format!("a={a} i={i} c={c}: deriv vs central diff"),
                 );
             }
             assert_eq!(
@@ -199,10 +202,11 @@ fn packed_m_theta_deriv_matches_central_diff_extras() {
             );
             for z in 0..g.crossed.len() {
                 let want = (cv_plus[z] - cv_minus[z]) / (2.0 * eps);
-                assert!(
-                    (cross_val_d[z] - want).abs() < 1e-8,
-                    "a={a} i={i} z={z}: deriv {} vs central diff {want}",
-                    cross_val_d[z]
+                assert_no_se_on_scale(
+                    &[cross_val_d[z]],
+                    &[want],
+                    &[want.abs().max(1.0)],
+                    &format!("a={a} i={i} z={z}: deriv vs central diff"),
                 );
             }
         }
@@ -354,10 +358,11 @@ fn packed_m_theta_deriv_pairs_with_pinned_crossed_packing() {
             &mut m_core_d,
             &mut active_d,
         );
-        assert!(
-            (active_d[0] - want).abs() < 1e-8,
-            "i={i}: deriv {} vs central diff {want}",
-            active_d[0]
+        assert_no_se_on_scale(
+            &[active_d[0]],
+            &[want],
+            &[want.abs().max(1.0)],
+            &format!("i={i}: deriv vs central diff"),
         );
         // The pinned grouping's θ never claims a slot: differentiating
         // wrt an unrelated (primary) θ must leave the one active

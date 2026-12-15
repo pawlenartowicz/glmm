@@ -99,7 +99,8 @@ Points worth knowing at this layer:
   see the family table in [`supported_families.md`](supported_families.md).
 - `ReStructure::extra_groupings` is a `Vec<Grouping>` — add one entry per
   *additional* grouping factor (crossed or nested) beyond the primary. This is
-  how you fit **multiple/crossed/nested grouping factors**: give each grouping
+  how you fit **multiple/crossed/nested grouping factors** (in a formula, see
+  [Three-level models](formula.md#three-level-models)): give each grouping
   its own `GroupIds::extra[g]` vector aligned 1:1, declaration order.
 - `FitOptions::se_for` controls which columns get a standard error (default
   `SeFor::All`) — SE computation has a cost, so `SeFor::Only` asks for only
@@ -195,6 +196,29 @@ println!(
   inverse-Gaussian model give `FitError::Unsupported`. A fit that did not
   converge gives NaN fields. A random-effect variance of 0 gives an ICC of 0
   and a conditional R² equal to the marginal one.
+
+**Survey weights.** `Data::survey_weights(&w)` gives each row its sampling weight at every level. `w` holds one `Vec<f64>` per level, lowest first, each with one entry per row: `w[0]` is the row's unconditional weight, `w[1]` its level-2 unit's weight, and so on to the top level. Each level's weight is the same on every row of a unit of that level. There is one vector per grouping factor, plus one for the rows. The grouping factors must be nested, and which one is which level comes from the group ids. The fit then maximizes the pseudo-likelihood of Rabe-Hesketh and Skrondal (2006), the one WeMix uses. It is ML only, and its standard errors come from one sandwich covariance of all parameters.
+
+```rust
+// A level-1 weight per row, and a level-2 weight per group (group = i % 6).
+let w1: Vec<f64> = (0..n).map(|i| 1.0 + (i % 3) as f64).collect();
+let w2: Vec<f64> = (0..n).map(|i| 2.0 + (i % 6) as f64).collect();
+let w = [w1, w2]; // bound before the call: a temporary would not outlive `data`
+let data = Data::new(&x, &y, n, p).ids(&ids).survey_weights(&w);
+let svy = glmm::fit(&data, &model, &opts)?;
+let info = svy.survey().expect("a survey fit");
+println!("{:?} units per grouping, levels {:?}", info.n_groups(), info.levels());
+println!("{:?}", info.names()); // labels the rows and columns of info.vcov(): beta[k], cov[g][r,c], sigma2
+println!("{:?} {:?}", info.estimate(), info.variance()); // each parameter's estimate, and whether it is a variance
+```
+
+- It takes a Gaussian model at any number of levels, and a binomial logit (0/1 response) or Poisson log model at two or three levels. On binomial and Poisson, the default `nagq = 0` (automatic) runs 25 nodes with at most 3 random effects over all levels, and the Laplace approximation with `Note::SurveyAgqNotUsed` above that; an explicit `nagq > 1` takes at most 3 random effects over all levels. A Gaussian survey fit does not read `nagq`. See [`troubleshooting.md`](troubleshooting.md#a-survey-binomial-or-poisson-fit-with-large-random-effect-sds) for when the number of nodes matters. Grouping factors that are not nested, or that group the rows the same way, are refused. `Data::weights`, `reml = Some(true)`, a `weight_power`, `se_type = Some(SeType::Model)`, `fit_with_start` and `loop_advanced`'s `fit_on` are refused. An aliased column is refused, not dropped.
+- `n_groups()` has the number of units of each grouping factor, in declaration order. `levels()` has the grouping of each level above the rows, lowest first: `[1, 0]` when grouping 1 is nested in grouping 0. The sandwich is clustered at the top level.
+- `se()` and `vcov()` are the coefficients' block of the sandwich. `contrast_t` is a z test, and `contrast_f` is a Wald χ² over its `r` independent rows, reported as `F = χ²/r` with infinite denominator df. `coef_df` is NaN.
+- `r2`, `profile_intervals` and `Simulator::new` are refused. `icc` is refused with random slopes or on Poisson.
+- `Data::survey_scaling(SurveyScaling::Size)` (or `SurveyScaling::Effective`) rescales the row weights within each unit of the lowest grouping before the fit, as Stata's `pwscale()` does. The default, `SurveyScaling::None`, uses them as given, as WeMix does.
+- With a formula, set `lowered.survey = Some(vec![w1, w2])` (one `Vec<f64>` per level, lowest first) before `formula::fit_lowered`.
+- [`coming-from-wemix.md`](coming-from-wemix.md) has the details.
 
 ## 2. Warm fit — reusing a previous solution
 

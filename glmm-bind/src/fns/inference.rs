@@ -14,7 +14,7 @@ use crate::port::spell;
 use glmm::inference::LinearNote;
 
 use crate::records::{
-    pairwise_record, read_model_vcov, read_parts, read_robust, read_satterthwaite,
+    pairwise_record, read_model_vcov, read_parts, read_robust, read_satterthwaite, read_survey,
     term_table_record, text,
 };
 use crate::value::{Record, Value};
@@ -99,13 +99,16 @@ fn robust_warnings<'a>(
     )
 }
 
-/// `orchestrate::contrast_test`, `l` the row-major `rows x p` matrix: the
-/// one-row table as a stored per-term result.
+/// `orchestrate::contrast_test`, `l` the row-major `rows x p` matrix (or, on
+/// a survey fit, one column per survey parameter), `rhs` its optional
+/// right-hand side and `survey` the fit's stored survey record: the one-row
+/// table as a stored per-term result.
 pub(crate) fn contrast_test(inp: &mut Inputs) -> Result<Value, BindError> {
     let df_method = inp.string("df_method")?;
     let beta = inp.vec("beta")?;
     let s = stored_test(inp, beta.len())?;
     let names = inp.strs("names")?;
+    let survey = inp.opt_record("survey")?.map(read_survey).transpose()?;
     let table = orchestrate::contrast_test(
         DfMethod::parse(&df_method)?,
         &beta,
@@ -119,6 +122,8 @@ pub(crate) fn contrast_test(inp: &mut Inputs) -> Result<Value, BindError> {
         &names,
         &inp.vec("l")?,
         inp.usize("rows")?,
+        inp.opt_vec("rhs")?.as_deref(),
+        survey.as_ref(),
     )?;
     let c = orchestrate::term_columns(&table);
     let warnings = robust_warnings(
@@ -418,6 +423,9 @@ pub(crate) fn term_test_refusal(inp: &mut Inputs) -> Result<Value, BindError> {
 
 /// `orchestrate::effect_sizes`: `marginal`, `conditional`, `adjusted` and
 /// `unadjusted`, or `Null` where they need the null refit `null_refit` skips.
+/// On a survey fit a refused pair is `Null` and `r2_refusal` or
+/// `icc_refusal` holds the message (`Null` where the pair is given), which
+/// the ports' `r2()` and `icc()` raise.
 pub(crate) fn effect_sizes(inp: &mut Inputs) -> Result<Value, BindError> {
     let d = ModelData::read(inp)?;
     let parts = read_parts(inp.record("parts")?)?;
@@ -429,16 +437,30 @@ pub(crate) fn effect_sizes(inp: &mut Inputs) -> Result<Value, BindError> {
     let objective = orchestrate::objective_from_parts(&objective, nodes)?;
     let family = d.family()?;
     let sizes = orchestrate::effect_sizes(
-        &d.formula, d.numeric, d.factors, family, d.weights, d.offset, &parts, &aliased, converged,
-        objective, null_refit,
+        &d.formula,
+        d.numeric,
+        d.factors,
+        family,
+        d.weights,
+        d.offset,
+        &parts,
+        &aliased,
+        converged,
+        objective,
+        d.survey.is_some(),
+        null_refit,
     )?;
+    let value = |v: Result<f64, &str>| v.map_or(Value::Null, Value::F64);
+    let refusal = |e: Option<&str>| e.map_or(Value::Null, text);
     Ok(sizes.map_or(Value::Null, |(r2, icc)| {
         Value::Record(
             Record::new()
-                .with("marginal", Value::F64(r2.marginal))
-                .with("conditional", Value::F64(r2.conditional))
-                .with("adjusted", Value::F64(icc.adjusted))
-                .with("unadjusted", Value::F64(icc.unadjusted)),
+                .with("marginal", value(r2.map(|r| r.marginal)))
+                .with("conditional", value(r2.map(|r| r.conditional)))
+                .with("adjusted", value(icc.map(|i| i.adjusted)))
+                .with("unadjusted", value(icc.map(|i| i.unadjusted)))
+                .with("r2_refusal", refusal(r2.err()))
+                .with("icc_refusal", refusal(icc.err())),
         )
     }))
 }
@@ -462,6 +484,7 @@ pub(crate) fn profile_intervals(inp: &mut Inputs) -> Result<Value, BindError> {
         family,
         d.weights,
         d.offset,
+        d.survey,
         reml,
         weight_power,
         weight_power_estimated,

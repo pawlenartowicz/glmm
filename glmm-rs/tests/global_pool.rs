@@ -1,8 +1,8 @@
 #![cfg(all(feature = "formula", target_os = "linux"))]
 //! A fit, its likelihood-ratio term table and a vector AGQ fit start no
 //! threads while in-fit parallelism is off. faer reads its global parallelism
-//! wherever a call does not pass `Par` itself, and on a native build that
-//! starts rayon's global pool; in a `parallel` build the AGQ kernels run on
+//! wherever a call does not pass `Par` itself, and when another crate in the
+//! build turns on faer's `rayon` feature that starts rayon's global pool; in a `parallel` build the AGQ kernels run on
 //! rayon whenever they are handed a cluster index. The test is the only one in
 //! its binary, so no other test can start the pool first.
 

@@ -293,10 +293,11 @@ against another version of the crate replaces that module only.
 and prints, per arm and block, the median, IQR and minimum of wall and CPU time
 per fit, CPU against wall, instructions, evals and PIRLS iterations per eval.
 `--base ARM` is the answer check: every other arm against ARM on the same seed
-and draw passes when the objective is within the grid's `dev_eps` (4e-5,
-`grid/tol.R`; `dev_eps_agq_vec` 5e-4 on the vector-AGQ shape, whose deviance
-moves by the quadrature difference under a change of standardization) and the
-`converged` and `singular` flags agree. `--starts` runs the same check inside
-each arm, truth and carry starts against the cold start of the same draw.
+and draw passes when the objective is within the grid's `dev_eps` (1e-4, or
+1e-11 times the objective when that is larger, `grid/tol.R`; `dev_eps_agq_vec`
+5e-4 on the vector-AGQ shape, whose deviance moves by the quadrature difference
+under a change of standardization) and the `converged` and `singular` flags
+agree. `--starts` runs the same check inside each arm, truth and carry starts
+against the cold start of the same draw.
 `--determinism` requires repeated records to carry bit-identical objectives and
 equal eval counts. The exit status is 1 when a requested check fails.

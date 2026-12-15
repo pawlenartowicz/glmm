@@ -7,9 +7,13 @@
 //! or whose `|ζ|` falls is undetermined.
 
 use super::profile::{
-    bound, path, ProfileError, ProfileInterval, ProfileIntervals, ProfileNote, ProfileParam, Toward,
+    bound, path, ProfileError, ProfileInterval, ProfileIntervals, ProfileNote, ProfileParam,
+    Toward, ZETA_TOL,
 };
-use crate::fit::common_tests::{lcg, nested_slope_case, nested_slope_spellings};
+use crate::fit::common_tests::{
+    assert_abs, assert_exact, assert_exact_on_scale, assert_within_se_own, lcg, nested_slope_case,
+    nested_slope_spellings, SE_FRAC_OWN,
+};
 use crate::fit::fit_keep_workspace;
 use crate::lmm::profile_tests::{
     design, kernel, levels, ml_opts, num, primary, sleepstudy_ml, slope_model, table, Case,
@@ -73,7 +77,9 @@ fn zeta_at(case: &Case, param: ProfileParam, value: f64) -> f64 {
 }
 
 /// Checks `|ζ| = z` at every bound of `rows` that is off its limit (finite,
-/// not 0 on an SD, not ±1 on a correlation); returns how many it checked.
+/// not 0 on an SD, not ±1 on a correlation); returns how many it checked. `ζ`
+/// is in SE units and comes from a fresh held search on top of the root's,
+/// so the band is glmm against glmm, [`SE_FRAC_OWN`].
 fn check_bounds(case: &Case, rows: &[ProfileInterval], z: f64) -> usize {
     let mut checked = 0;
     for r in rows {
@@ -87,10 +93,11 @@ fn check_bounds(case: &Case, rows: &[ProfileInterval], z: f64) -> usize {
                 continue;
             }
             let zeta = zeta_at(case, r.param, b);
-            assert!(
-                (zeta - z).abs() <= 1e-5,
-                "{:?} at {b}: |ζ| {zeta} against {z}",
-                r.param
+            assert_abs(
+                &[zeta],
+                &[z],
+                SE_FRAC_OWN,
+                &format!("{:?} at {b}: |ζ|", r.param),
             );
             checked += 1;
         }
@@ -124,21 +131,16 @@ fn assert_two_sided(r: &ProfileInterval) {
     }
 }
 
-/// Asserts `got`'s bounds finite and each within `1e-6` of `want`'s width of
-/// `want`'s: a bound is found to `||ζ| − z| ≤ 1e-6`, which moves it by less.
+/// Asserts `got`'s 95% bounds against `want`'s, two searches of one model, in
+/// SE units: `want`'s half width over `Z95` stands in for the parameter's SE.
 fn assert_same_interval(got: &ProfileInterval, want: &ProfileInterval) {
-    let tol = 1e-6 * (want.upper - want.lower);
-    for (g, w) in [(got.lower, want.lower), (got.upper, want.upper)] {
-        assert!(
-            g.is_finite() && w.is_finite() && (g - w).abs() <= tol,
-            "{:?}: [{}, {}] against [{}, {}]",
-            want.param,
-            got.lower,
-            got.upper,
-            want.lower,
-            want.upper
-        );
-    }
+    let se = (want.upper - want.lower) / (2.0 * Z95);
+    assert_within_se_own(
+        &[got.lower, got.upper],
+        &[want.lower, want.upper],
+        &[se, se],
+        &format!("{:?}: bounds", want.param),
+    );
 }
 
 fn sd(group: usize, term: usize) -> ProfileParam {
@@ -563,7 +565,7 @@ fn split_and_slope_only_terms_report_their_own_columns() {
         assert_eq!(params, want);
         let (stddev, _) = fit_case(&case, false).stddev_corr(0);
         for (r, s) in out.rows.iter().zip(&stddev) {
-            assert!(((r.estimate - s) / s).abs() <= 1e-12, "{r:?} {s}");
+            assert_exact(&[r.estimate], &[*s], 1.0, &format!("{:?}", r.param));
             assert_two_sided(r);
             checked += 1;
         }
@@ -583,7 +585,9 @@ fn a_held_minimum_below_the_fit_is_a_better_optimum() {
     match side(2e-6) {
         Err(ProfileError::BetterOptimum { param: q, drop }) => {
             assert_eq!(q, param);
-            assert!((drop - 2e-6).abs() < 1e-12, "drop {drop}");
+            // The drop is a difference of deviances near `base`, which
+            // sets its round-off.
+            assert_exact_on_scale(&[drop], &[2e-6], &[base], "drop");
         }
         other => panic!("expected BetterOptimum, got {other:?}"),
     }
@@ -610,10 +614,7 @@ fn a_second_start_from_the_estimate_keeps_the_lower_minimum() {
     });
     assert_eq!(zeta(1.0).expect("no error"), Some(1.0));
     let r = zeta(2.0).expect("no error").expect("converged");
-    assert!(
-        (r - 2.0).abs() < 1e-12,
-        "|ζ| {r}, not √8 from the path's start"
-    );
+    assert_exact(&[r], &[2.0], 1.0, "|ζ|, not √8 from the path's start");
 }
 
 /// The message names the parameter in words, not as the Rust enum.
@@ -668,9 +669,13 @@ fn a_falling_zeta_makes_the_side_nan() {
     };
     assert!(side(2e-5).is_nan());
     let kept = side(5e-7);
-    assert!(
-        (kept - (2.0 + (Z95 - 1.0 + 5e-7) / 2.0)).abs() < 1e-6,
-        "the root past the small fall, got {kept}"
+    // |ζ| climbs at slope 2 past v = 2, so the stop at |g| ≤ ZETA_TOL puts
+    // the root within ZETA_TOL / 2 in v.
+    assert_abs(
+        &[kept],
+        &[2.0 + (Z95 - 1.0 + 5e-7) / 2.0],
+        ZETA_TOL / 2.0,
+        "the root past the small fall",
     );
 }
 
@@ -699,7 +704,8 @@ fn an_undetermined_side_says_why() {
     assert!(b.is_nan(), "{b}");
     assert_eq!(got, Some(ProfileNote::RootNotFound));
     let (b, got) = expand(&|v| Some(v));
-    assert!((b - Z95).abs() <= 1e-6, "{b}");
+    // |ζ| = v: the stop at |g| ≤ ZETA_TOL puts the root within ZETA_TOL in v.
+    assert_abs(&[b], &[Z95], ZETA_TOL, "root of |ζ| = v");
     assert_eq!(got, None);
 }
 
@@ -795,11 +801,7 @@ fn grouping_reorder_keeps_each_interval_on_its_grouping() {
     assert_eq!(vals(&ab.rows[1]), vals(&ba.rows[0]), "b's row");
     assert_eq!(ab.rows[2..], ba.rows[2..]);
     let sd_a = fit_case(&ab_case, false).varcorr(0)[0].sqrt();
-    assert!(
-        (ab.rows[0].estimate - sd_a).abs() <= 1e-8 * sd_a.abs(),
-        "{} vs {sd_a}",
-        ab.rows[0].estimate
-    );
+    assert_exact(&[ab.rows[0].estimate], &[sd_a], 1.0, "a's SD vs the fit's");
     let only_a = profile(&ab_case, false, 0.95, Some(&[sd(0, 0)])).rows;
     assert_eq!(only_a.len(), 1);
     assert_eq!(vals(&only_a[0]), vals(&ab.rows[0]), "which picks a's row");

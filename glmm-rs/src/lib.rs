@@ -5,11 +5,12 @@
 //!
 //! The public surface, by tier:
 //! - The matrix door, covered by semver: [`fit`]/[`fit_with_start`] on a
-//!   [`Data`] and [`predict()`] on a [`Design`], with its types
+//!   [`Data`] (with its [`SurveyScaling`]) and [`predict()`] on a [`Design`], with its types
 //!   ([`PredictOptions`], [`Prediction`], [`Scale`]), [`ModelSpec`] and the
 //!   spec types, [`GroupIds`], [`FitOptions`] and its enums ([`SeFor`], [`WaldSe`],
 //!   [`Dispersion`], [`WeightPower`], [`SeType`]), [`StartValues`],
-//!   [`Fit`] and its methods (the accessors and the inference methods
+//!   [`Fit`] and its methods (the accessors, among them [`Fit::survey`]
+//!   with its [`SurveyInfo`], and the inference methods
 //!   `contrast_t`, `contrast_f`, `r2`, `icc`, `profile_intervals`),
 //!   [`Diagnostics`], [`Note`], [`Boundary`], [`OuterStop`], [`FitError`],
 //!   [`ErrorMessage`] and [`limits`]. A `limits` constant may grow in a minor
@@ -133,6 +134,7 @@ mod sparse;
 mod spec;
 mod standardize;
 mod start;
+mod survey;
 #[cfg(feature = "counters")]
 pub use counters::{EvalCounters, Stage};
 pub use data::{Data, Design};
@@ -145,6 +147,7 @@ pub use inference::{Icc, R2};
 pub use predict::{predict, PredictOptions, Prediction, Scale};
 pub use simulate::Simulator;
 pub use spec::*;
+pub use survey::{SurveyInfo, SurveyScaling};
 
 #[cfg(feature = "loop_advanced")]
 pub mod loop_advanced;

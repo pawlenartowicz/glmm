@@ -1,0 +1,30 @@
+{
+  "dataset": "svy_gau_int",
+  "engine": "WeMix",
+  "engine_version": "4.0.3",
+  "family": "gaussian",
+  "converged": true,
+  "coef_names": ["(Intercept)", "x"],
+  "estimates": {
+    "beta": [0.556193457996735, 0.790412366247937],
+    "se": [0.069946731969372, 0.0243817357092291],
+    "varcomp": [
+      {
+        "group": "g",
+        "terms": ["(Intercept)"],
+        "stddev": [0.64960922897026],
+        "corr": [
+          [1]
+        ]
+      }
+    ],
+    "sigma": 0.998383016008485
+  },
+  "lnl": -28967.3649694226,
+  "se_vars": {
+    "g.(Intercept)": 0.0627203882920178,
+    "Residual": 0.0322404478025352
+  },
+  "nquad": null,
+  "lnl_constants": "full"
+}

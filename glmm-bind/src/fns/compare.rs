@@ -42,7 +42,13 @@ pub(crate) fn compare(inp: &mut Inputs) -> Result<Value, BindError> {
         nsim,
         seed,
     )
-    .map_err(|e| rows.error(e))?;
+    .map_err(|e| {
+        if e.agq_extra_groupings {
+            options::agq_refusal(inp.port(), args.options.nagq)
+        } else {
+            rows.error(e)
+        }
+    })?;
     // Each side's record echoes no weight power: `compare` resolves one for
     // both fits, and a side raises no `weight_power` note of its own.
     args.options.weight_power = None;

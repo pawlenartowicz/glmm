@@ -35,6 +35,9 @@ model and a fit that did not converge give \code{NaN}. A fit saved by a
 fastglmm version that did not keep its training data is an error: refit
 it.
 
+A survey-weighted fit (\code{survey_weights}) is an error: its variances count
+every sampled row once, so they do not describe the population.
+
 \code{r2()} is not a method of \code{performance::r2}: whichever package is
 attached last masks the other's \code{r2()}. Call \code{fastglmm::r2()} to be sure.
 The name is provisional until 1.0.0.

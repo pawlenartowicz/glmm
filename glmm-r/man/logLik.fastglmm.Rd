@@ -12,8 +12,9 @@
 \item{...}{unused.}
 }
 \value{
-A \code{"logLik"} object with \code{df}, \code{nobs} and \code{REML} attributes. \code{NaN}
-wherever the fit failed, matching \verb{$loglik}.
+A \code{"logLik"} object with \code{df}, \code{nobs} and \code{REML} attributes (also of
+class \code{"fastglmm_pseudo_logLik"} on a survey fit). \code{NaN} wherever the fit
+failed, matching \verb{$loglik}.
 }
 \description{
 On \code{stats::logLik}'s scale, which \link[=AIC.fastglmm]{AIC()} and \code{BIC()} read.
@@ -34,4 +35,7 @@ identical fixed effects: \code{AIC()}, \code{BIC()} and \code{anova(m0, m1)} ref
 fits with different fixed effects. To compare fixed effects, use
 \code{\link[=compare]{compare()}}, which fits both models by ML, or fit both models with
 \code{REML = FALSE}; an ML fit returns the ML log-likelihood, with \code{REML = FALSE}.
+
+A survey fit (\code{survey_weights}) returns its pseudo-log-likelihood, which
+prints as \code{'pseudo log Lik.'}.
 }

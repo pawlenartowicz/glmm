@@ -1,5 +1,6 @@
 use super::bfgs::{bfgs_minimize, BfgsConfig, BfgsState, BfgsStop};
 use super::{bobyqa_minimize, GradObjective, Objective};
+use crate::fit::common_tests::{assert_abs, assert_exact};
 use bobyqa::{Bobyqa, Config};
 
 /// A closure pair as a [`GradObjective`]: the gradient is recomputed at the
@@ -69,11 +70,11 @@ fn bfgs_solves_a_quadratic_and_certifies() {
         None,
         &[],
     );
-    // Converged in f to the `Fdelta` floor (1e-9), so x to about
-    // √(1e-9 / curvature).
-    for i in 0..3 {
-        assert!((x[i] - xs[i]).abs() < 1e-4, "x={x:?}");
-    }
+    // The search stops once a decrease falls below the LMM floor 1e-9, and a
+    // superlinear search leaves less than its last decrease; so x lies within
+    // √(2·1e-9/λ_min(A)) = 3.4e-5 (λ_min = 1.708), rounded up.
+    const BAND: f64 = 5e-5;
+    assert_abs(&x, &xs, BAND, "endpoint");
     assert!(out.converged(), "{out:?}");
     assert!(out.certified(&x, &[0, 2]), "{out:?}");
 }
@@ -197,18 +198,9 @@ fn bfgs_start_curvature_seeds_one_coordinate() {
     };
     let (x, out, asked, points) = run(None);
     assert_eq!(asked, 1, "the seed is asked for once");
-    let first = &points[1];
-    assert!(
-        (first[0] - 0.5).abs() < 1e-15
-            && (first[1] + 1.0 / 3.0).abs() < 1e-15
-            && (first[2] - 0.5).abs() < 1e-15,
-        "first trial {first:?}"
-    );
-    let second = &points[2];
-    for i in 0..3 {
-        assert!((second[i] - xs[i]).abs() < 1e-12, "second trial {second:?}");
-        assert!((x[i] - xs[i]).abs() < 1e-12, "endpoint {x:?}");
-    }
+    assert_exact(&points[1], &[0.5, -1.0 / 3.0, 0.5], 1.0, "first trial");
+    assert_exact(&points[2], &xs, 1.0, "second trial");
+    assert_exact(&x, &xs, 1.0, "endpoint");
     assert_eq!(out.stop, BfgsStop::Pgrad, "{out:?}");
     let eye = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0];
     let (_, _, asked, points) = run(Some(&eye));
@@ -248,15 +240,13 @@ fn bfgs_start_curvature_rescales_each_unseeded_run_alone() {
         None,
         &[],
     );
-    let first = &obj.points[1];
-    let want = [0.015, -0.01, 0.5, 0.5];
-    for i in 0..4 {
-        assert!((first[i] - want[i]).abs() < 1e-15, "first trial {first:?}");
-    }
-    let second = &obj.points[2];
-    for i in 0..4 {
-        assert!((second[i] - xs[i]).abs() < 1e-12, "second trial {second:?}");
-    }
+    assert_exact(
+        &obj.points[1],
+        &[0.015, -0.01, 0.5, 0.5],
+        1.0,
+        "first trial",
+    );
+    assert_exact(&obj.points[2], &xs, 1.0, "second trial");
     assert_eq!(out.stop, BfgsStop::Pgrad, "{out:?}");
 }
 
@@ -296,10 +286,11 @@ fn bfgs_skips_the_first_update_on_a_concave_unseeded_step() {
     assert_eq!(obj.points[2], vec![1.0, 0.5], "second trial");
     assert_eq!(out.stop, BfgsStop::Pgrad, "{out:?}");
     let golden = (1.0 + 5f64.sqrt()) / 2.0;
-    assert!(
-        (x[0] - golden).abs() < 1e-6 && (x[1] - 0.5).abs() < 1e-9,
-        "endpoint {x:?}"
-    );
+    // The `Pgrad` stop leaves |g| below 1e-6, so each coordinate within
+    // 1e-6 over its curvature: f₀''(golden) = 5.85 gives 1.7e-7, rounded up;
+    // coordinate 1's 1e4 gives 1e-10.
+    assert_abs(&x[..1], &[golden], 2e-7, "endpoint x₀");
+    assert_abs(&x[1..], &[0.5], 1e-10, "endpoint x₁");
 }
 
 #[test]
@@ -322,11 +313,11 @@ fn bfgs_reaches_the_rosenbrock_minimum() {
         None,
         &[],
     );
-    assert!(
-        (x[0] - 1.0).abs() < 1e-4 && (x[1] - 1.0).abs() < 1e-4,
-        "{x:?} {out:?}"
-    );
-    assert!(out.f < 1e-8, "{out:?}");
+    // f* = 0. The search stops once a decrease falls below the LMM floor
+    // 1e-9, and a superlinear search leaves less than its last decrease; so
+    // x lies within √(2·1e-9/λ_min) = 7.1e-5 (λ_min = 0.399), rounded up.
+    assert_abs(&[out.f], &[0.0], 1e-9, "f at the endpoint");
+    assert_abs(&x, &[1.0, 1.0], 1e-4, "endpoint");
 }
 
 /// The inverse update keeps `H` bitwise symmetric: the curvature callers read
@@ -580,10 +571,7 @@ fn bfgs_with_the_exact_inverse_hessian_steps_to_the_optimum() {
         Some(h.inv_hessian()),
         &[],
     );
-    assert!(
-        (x[0] - 1.0).abs() < 1e-9 && (x[1] + 3.0).abs() < 1e-9,
-        "{x:?} {out:?}"
-    );
+    assert_exact(&x, &[1.0, -3.0], 1.0, "endpoint");
     assert!(out.iters <= 2, "{out:?}");
 }
 
@@ -608,7 +596,16 @@ fn bfgs_does_not_land_on_an_exact_zero_of_an_even_objective() {
             None,
             &[],
         );
-        assert!((x[0].abs() - 0.1).abs() < 1e-6, "{start}: {x:?} {out:?}");
+        // The search stops once a decrease falls below the GLMM floor 1e-10,
+        // and a superlinear search leaves less than its last decrease; so |x|
+        // lies within √(2·1e-10/f'') = 5e-7 of 0.1 (f'' = 800); `Pgrad` within
+        // 1.25e-9.
+        assert_abs(
+            &[x[0].abs()],
+            &[0.1],
+            5e-7,
+            &format!("from {start}: {out:?}"),
+        );
     }
 }
 
@@ -630,8 +627,10 @@ fn bfgs_restarts_from_the_start_matrix_after_a_failed_line_search() {
         Some(&[1e12]),
         &[],
     );
-    assert_ne!(out.stop, BfgsStop::LineSearch, "{out:?}");
-    assert!((x[0] - 1.0).abs() < 1e-6, "{x:?} {out:?}");
+    assert_eq!(out.stop, BfgsStop::Pgrad, "{out:?}");
+    // The restart's unit-curvature step lands on the minimum and stops on
+    // `Pgrad`: |g| = |x − 1| below 1e-6.
+    assert_abs(&x, &[1.0], 1e-6, &format!("{out:?}"));
 }
 
 #[test]

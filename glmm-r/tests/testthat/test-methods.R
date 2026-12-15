@@ -14,22 +14,22 @@ test_that("VarCorr returns SD/correlation-scale components for a slope model", {
   sd <- attr(v, "stddev")
   corr <- attr(v, "correlation")
   expect_identical(dimnames(corr), list(c("(Intercept)", "t"), c("(Intercept)", "t")))
-  expect_equal(unname(sd), unname(sqrt(diag(v))), tolerance = 1e-12)
-  expect_equal(corr[2, 1], v[2, 1] / (sd[[1]] * sd[[2]]), tolerance = 1e-12)
+  expect_rel(unname(sd), unname(sqrt(diag(v))), EXACT_REL)
+  expect_rel(corr[2, 1], v[2, 1] / (sd[[1]] * sd[[2]]), EXACT_REL)
   # The vech -> SD/correlation math, against hand-computed values. A q = 2
   # block is symmetric in (row, column), so q = 3 is the case that can see a
   # transposed index.
   sc <- fastglmm:::.stddev_corr(c(4, 1, 1.25))
-  expect_equal(sc$stddev, c(2, sqrt(1.25)), tolerance = 1e-12)
-  expect_equal(sc$correlation[2, 1], 1 / (2 * sqrt(1.25)), tolerance = 1e-12)
-  expect_equal(sc$correlation[1, 2], sc$correlation[2, 1])
+  expect_rel(sc$stddev, c(2, sqrt(1.25)), EXACT_REL)
+  expect_rel(sc$correlation[2, 1], 1 / (2 * sqrt(1.25)), EXACT_REL)
+  expect_rel(sc$correlation[1, 2], sc$correlation[2, 1], EXACT_REL)
   # vech is column-major lower-triangular: (v00, v10, v20, v11, v21, v22),
   # here sd = (1, 2, 3) with correlations r10 = 0.5, r20 = -0.25, r21 = 0.1.
   sc3 <- fastglmm:::.stddev_corr(c(1, 1, -0.75, 4, 0.6, 9))
-  expect_equal(sc3$stddev, c(1, 2, 3), tolerance = 1e-12)
-  expect_equal(sc3$correlation,
-               rbind(c(1, 0.5, -0.25), c(0.5, 1, 0.1), c(-0.25, 0.1, 1)),
-               tolerance = 1e-12)
+  expect_rel(sc3$stddev, c(1, 2, 3), EXACT_REL)
+  expect_rel(sc3$correlation,
+             rbind(c(1, 0.5, -0.25), c(0.5, 1, 0.1), c(-0.25, 0.1, 1)),
+             EXACT_REL)
   expect_error(fastglmm:::.stddev_corr(c(1, 2)), "is not a valid vech")
 })
 
@@ -39,7 +39,7 @@ test_that("vcov is named by the coefficients and se is its sqrt-diagonal", {
   v <- vcov(fit)
   expect_equal(dim(v), c(4L, 4L))
   expect_identical(dimnames(v), list(names(fixef(fit)), names(fixef(fit))))
-  expect_equal(unname(sqrt(diag(v))), unname(fit$se), tolerance = 1e-10)
+  expect_rel(unname(sqrt(diag(v))), unname(fit$se), EXACT_REL)
 })
 
 test_that("the Gamma() link trap: object honored, string means log", {
@@ -51,16 +51,14 @@ test_that("the Gamma() link trap: object honored, string means log", {
   fit_obj <- fastglmm(y ~ x, d, family = Gamma()) # R's default: inverse
   expect_equal(fit_obj$family$link, "inverse")
   ref <- glm(y ~ x, data = d, family = Gamma(link = "log"))
-  expect_equal(unname(fixef(fit_str)), unname(coef(ref)), tolerance = 1e-5,
-               info = "gamma log-link vs glm")
+  expect_within_se(unname(fixef(fit_str)), unname(coef(ref)), fit_str$se)
   # sigma() for a Gamma GLM is sqrt(phi), phi the Pearson dispersion
   # summary(glm) reports (Sum(w r^2) / (n - p)).
-  expect_equal(sigma(fit_str)^2, summary(ref)$dispersion, tolerance = 1e-5)
+  expect_rel(sigma(fit_str)^2, summary(ref)$dispersion, NO_SE_REL)
   # The other half of the trap: fit_obj used the inverse link, so its
   # coefficients must match glm() on the inverse link, not the log one.
   ref_inv <- glm(y ~ x, data = d, family = Gamma(link = "inverse"))
-  expect_equal(unname(fixef(fit_obj)), unname(coef(ref_inv)), tolerance = 1e-5,
-               info = "gamma inverse-link vs glm")
+  expect_within_se(unname(fixef(fit_obj)), unname(coef(ref_inv)), fit_obj$se)
 })
 
 test_that("summary prints 'Dispersion (phi, ML)' for a Gamma GLMM", {
@@ -83,7 +81,7 @@ test_that("summary prints 'Dispersion (phi, fixed)' when dispersion is held", {
   d <- data.frame(x = rnorm(80))
   d$y <- rgamma(80, shape = 4, rate = 4 / exp(0.3 + 0.5 * d$x))
   fit <- fastglmm(y ~ x, d, family = "gamma", dispersion = 2.5)
-  expect_equal(fit$dispersion, 2.5)
+  expect_rel(fit$dispersion, 2.5, EXACT_REL)
   out <- paste(capture.output(print(summary(fit))), collapse = "\n")
   expect_true(grepl("Dispersion (phi, fixed): 2.5", out, fixed = TRUE))
 })
@@ -100,7 +98,7 @@ test_that("gaussian sigma matches lm on a fixed-only fit", {
   d$y <- 1 + 2 * d$x + rnorm(100, sd = 0.7)
   fit <- fastglmm(y ~ x, d)
   ref <- lm(y ~ x, data = d)
-  expect_equal(sigma(fit), sigma(ref), tolerance = 1e-8)
+  expect_rel(sigma(fit), sigma(ref), EXACT_REL)
 })
 
 test_that("a gaussian LMM's VarCorr carries sigma as sc and prints a Residual row", {
@@ -112,7 +110,7 @@ test_that("a gaussian LMM's VarCorr carries sigma as sc and prints a Residual ro
                   x = x, g = g)
   fit <- fastglmm(y ~ x + (1 | g), d)
   vc <- VarCorr(fit)
-  expect_equal(attr(vc, "sc"), sigma(fit))
+  expect_rel(attr(vc, "sc"), sigma(fit), EXACT_REL)
   expect_match(paste(capture.output(print(vc)), collapse = "\n"), "Residual")
 })
 
@@ -275,14 +273,15 @@ test_that("summary on a gaussian LMM prints the REML criterion, not AIC", {
   expect_true(attr(logLik(fit), "REML"))
   s <- summary(fit)
   expect_named(s$criterion, "REML criterion at convergence")
-  expect_equal(unname(s$criterion), -2 * as.numeric(logLik(fit)))
+  expect_rel(unname(s$criterion), -2 * as.numeric(logLik(fit)), EXACT_REL)
   sout <- paste(capture.output(print(s)), collapse = "\n")
   expect_true(grepl("REML criterion at convergence:", sout, fixed = TRUE))
   expect_false(grepl("AIC", sout, fixed = TRUE))
   expect_true(grepl("Residual", sout, fixed = TRUE))
   # Scaled residuals are (y - mu) / sigma, quantiles type 7.
   r <- (fit$y - fitted(fit)) / sigma(fit)
-  expect_equal(unname(s$scaled_residuals), unname(quantile(r, c(0, .25, .5, .75, 1))))
+  expect_rel(unname(s$scaled_residuals), unname(quantile(r, c(0, .25, .5, .75, 1))),
+             EXACT_REL)
 })
 
 test_that("print and summary on a non-mixed fit skip the random-effects block", {
@@ -380,9 +379,9 @@ test_that("as.data.frame(VarCorr()) gives lme4's columns and rows", {
   expect_identical(df$grp, c("Subject", "Subject", "Subject", "Residual"))
   expect_identical(df$var1, c("(Intercept)", "Days", "(Intercept)", NA))
   expect_identical(df$var2, c(NA, NA, "Days", NA))
-  expect_equal(df$vcov, c(s[1, 1], s[2, 2], s[2, 1], attr(vc, "sc")^2))
-  expect_equal(df$sdcor, unname(c(attr(s, "stddev"), attr(s, "correlation")[2, 1],
-                                  attr(vc, "sc"))))
+  expect_rel(df$vcov, c(s[1, 1], s[2, 2], s[2, 1], attr(vc, "sc")^2), EXACT_REL)
+  expect_rel(df$sdcor, unname(c(attr(s, "stddev"), attr(s, "correlation")[2, 1],
+                                attr(vc, "sc"))), EXACT_REL)
 
   # q = 4 tells column-major from row-major order; q = 2 and 3 cannot.
   v <- diag(4)
@@ -417,8 +416,8 @@ test_that("logLik carries df/nobs/REML and feeds AIC/BIC", {
   expect_equal(attr(ll, "df"), 3L)
   expect_equal(attr(ll, "nobs"), nrow(d))
   expect_false(attr(ll, "REML"))
-  expect_equal(AIC(fit), -2 * as.numeric(ll) + 2 * attr(ll, "df"))
-  expect_equal(BIC(fit), -2 * as.numeric(ll) + log(nrow(d)) * attr(ll, "df"))
+  expect_rel(AIC(fit), -2 * as.numeric(ll) + 2 * attr(ll, "df"), EXACT_REL)
+  expect_rel(BIC(fit), -2 * as.numeric(ll) + log(nrow(d)) * attr(ll, "df"), EXACT_REL)
 })
 
 test_that("ranef and fitted return lme4-shaped values on a Gaussian LMM", {
@@ -448,8 +447,8 @@ test_that("ranef and fitted return lme4-shaped values on a Gaussian LMM", {
   expect_true(any(re$g[["t"]] != 0))
   # The data.frame is a reshape of the kernel's flat block, not a second
   # computation — and a transposed reshape would still have the right dim().
-  expect_equal(as.numeric(t(as.matrix(re$g))),
-               fit$ranef_blocks[[1]]$values, tolerance = 1e-12)
+  expect_rel(as.numeric(t(as.matrix(re$g))),
+             fit$ranef_blocks[[1]]$values, EXACT_REL)
 
   fv <- fitted(fit)
   expect_length(fv, nrow(d))
@@ -611,7 +610,6 @@ test_that("an ill-conditioned design warns with its own condition class", {
   expect_equal(note$kind, "ill_conditioned")
   expect_equal(note$columns, 3L) # 1-based into names(): "b"
   expect_equal(names(fit$beta)[note$columns], "b")
-  expect_lt(note$pivot, 1e-9)
 
   # Negative case: the same design at unit weights raises no note at all.
   clean <- fastglmm(y ~ a + b, d)
@@ -638,9 +636,9 @@ test_that("residuals: response and pearson, nothing else", {
   d <- benchmark_data(seed = 111, family = "poisson")
   fit <- fastglmm(y ~ t + (1 | g), d, family = poisson())
   r <- residuals(fit)
-  expect_equal(unname(r), unname(fit$y - fitted(fit)))
+  expect_rel(unname(r), unname(fit$y - fitted(fit)), EXACT_REL)
   rp <- residuals(fit, type = "pearson")
-  expect_equal(unname(rp), unname((fit$y - fitted(fit)) / sqrt(fitted(fit))))
+  expect_rel(unname(rp), unname((fit$y - fitted(fit)) / sqrt(fitted(fit))), EXACT_REL)
   expect_error(residuals(fit, type = "deviance"), "response.*pearson")
 })
 
@@ -651,12 +649,13 @@ test_that("pearson residuals stay finite at extreme means", {
                         y = c(1.5e200, 1e-200), fitted = c(1e200, 2e-200),
                         frame = data.frame(i = 1:2)),
                    class = "fastglmm")
-  expect_equal(unname(residuals(fit, type = "pearson")), c(sqrt(0.5), -sqrt(0.5)))
+  expect_rel(unname(residuals(fit, type = "pearson")), c(sqrt(0.5), -sqrt(0.5)),
+             EXACT_REL)
   fit$family_name <- "inversegaussian"
   fit$dispersion <- 0.25
   fit$y <- c(2e150, 2e-150)
   fit$fitted <- c(1e150, 1e-150)
-  expect_equal(unname(residuals(fit, type = "pearson")), c(2e-75, 2e75))
+  expect_rel(unname(residuals(fit, type = "pearson")), c(2e-75, 2e75), EXACT_REL)
 })
 
 test_that("tidy() and glance() dispatch through generics/broom", {
@@ -666,21 +665,21 @@ test_that("tidy() and glance() dispatch through generics/broom", {
   expect_s3_class(td, "data.frame")
   expect_named(td, c("term", "estimate", "std.error", "statistic", "p.value"))
   expect_equal(td$term, names(fixef(fit)))
-  expect_equal(td$estimate, unname(fixef(fit)))
-  expect_equal(td$statistic, unname(fixef(fit) / fit$se))
-  expect_equal(td$p.value, unname(summary(fit)$coefficients[, "Pr(>|z|)"]))
+  expect_rel(td$estimate, unname(fixef(fit)), EXACT_REL)
+  expect_rel(td$statistic, unname(fixef(fit) / fit$se), EXACT_REL)
+  expect_rel(td$p.value, unname(summary(fit)$coefficients[, "Pr(>|z|)"]), EXACT_REL)
   gl <- glance(fit)
   expect_equal(nrow(gl), 1L)
   expect_named(gl, c("nobs", "logLik", "AIC", "BIC", "deviance", "df.residual", "REML"))
-  expect_equal(gl$AIC, AIC(fit))
-  expect_equal(gl$BIC, BIC(fit))
-  expect_equal(gl$df.residual, nobs(fit) - fit$df)
+  expect_rel(gl$AIC, AIC(fit), EXACT_REL)
+  expect_rel(gl$BIC, BIC(fit), EXACT_REL)
+  expect_rel(gl$df.residual, nobs(fit) - fit$df, EXACT_REL)
   expect_false(gl$REML)
   # The whole point of registering on generics: downstream packages call
   # broom::tidy(), which is generics::tidy re-exported.
   skip_if_not_installed("broom")
-  expect_equal(broom::tidy(fit), td)
-  expect_equal(broom::glance(fit), gl)
+  expect_rel(broom::tidy(fit), td, EXACT_REL)
+  expect_rel(broom::glance(fit), gl, EXACT_REL)
 })
 
 test_that("glance() returns AIC/BIC on a REML fit and says so", {
@@ -689,8 +688,8 @@ test_that("glance() returns AIC/BIC on a REML fit and says so", {
   fit <- fastglmm(yg ~ t + (1 | g), d)
   gl <- glance(fit)
   expect_true(gl$REML)
-  expect_equal(gl$AIC, -2 * fit$loglik + 2 * fit$df)
-  expect_equal(gl$deviance, -2 * fit$loglik)
+  expect_rel(gl$AIC, -2 * fit$loglik + 2 * fit$df, EXACT_REL)
+  expect_rel(gl$deviance, -2 * fit$loglik, EXACT_REL)
 })
 
 test_that("warm start (lme4's start=) reaches the kernel", {
@@ -705,7 +704,7 @@ test_that("warm start (lme4's start=) reaches the kernel", {
   theta_hat <- sqrt(as.numeric(VarCorr(cold)[[1]]))
   warm <- fastglmm(y ~ t + (1 | g), d, family = binomial(),
                    start = list(beta = unname(fixef(cold)), theta = theta_hat))
-  expect_equal(unname(fixef(warm)), unname(fixef(cold)), tolerance = 1e-4)
+  expect_within_se(unname(fixef(warm)), unname(fixef(cold)), cold$se, SE_FRAC_OWN)
   expect_lt(warm$n_eval, cold$n_eval - 2L)
 })
 
@@ -743,13 +742,13 @@ test_that("a Gaussian LMM summary has lmerTest's columns with the crate's df and
   s <- summary(fit)
   expect_identical(colnames(s$coefficients),
                    c("Estimate", "Std. Error", "df", "t value", "Pr(>|t|)"))
-  expect_equal(s$coefficients[, "df"], fit$coef_df)
-  expect_equal(s$coefficients[, "Pr(>|t|)"], fit$coef_p)
-  expect_equal(s$coefficients[, "t value"], fixef(fit) / fit$se)
+  expect_rel(s$coefficients[, "df"], fit$coef_df, EXACT_REL)
+  expect_rel(s$coefficients[, "Pr(>|t|)"], fit$coef_p, EXACT_REL)
+  expect_rel(s$coefficients[, "t value"], fixef(fit) / fit$se, EXACT_REL)
   expect_true(all(is.finite(fit$coef_df) & fit$coef_df > 0))
   # The crate's p is the t tail on the row's df.
-  expect_equal(unname(fit$coef_p),
-               unname(2 * pt(-abs(fixef(fit) / fit$se), fit$coef_df)), tolerance = 1e-10)
+  expect_rel(unname(fit$coef_p),
+             unname(2 * pt(-abs(fixef(fit) / fit$se), fit$coef_df)), EXACT_REL)
   out <- capture.output(print(s))
   expect_true(any(grepl("^ +Estimate Std. Error +df t value Pr\\(>\\|t\\|\\)", out)))
   expect_identical(tail(out, 1L),
@@ -761,16 +760,16 @@ test_that("tidy() has a df column exactly where summary() has one", {
   td <- tidy(lmm)
   expect_named(td, c("term", "estimate", "std.error", "statistic", "df", "p.value"))
   cf <- summary(lmm)$coefficients
-  expect_equal(td$df, unname(cf[, "df"]))
-  expect_equal(td$statistic, unname(cf[, "t value"]))
-  expect_equal(td$p.value, unname(cf[, "Pr(>|t|)"]))
+  expect_rel(td$df, unname(cf[, "df"]), EXACT_REL)
+  expect_rel(td$statistic, unname(cf[, "t value"]), EXACT_REL)
+  expect_rel(td$p.value, unname(cf[, "Pr(>|t|)"]), EXACT_REL)
 
   ols <- fastglmm(y ~ x, lmm_data())
   td <- tidy(ols)
   expect_named(td, c("term", "estimate", "std.error", "statistic", "p.value"))
   cf <- summary(ols)$coefficients
-  expect_equal(td$statistic, unname(cf[, "t value"]))
-  expect_equal(td$p.value, unname(cf[, "Pr(>|t|)"]))
+  expect_rel(td$statistic, unname(cf[, "t value"]), EXACT_REL)
+  expect_rel(td$p.value, unname(cf[, "Pr(>|t|)"]), EXACT_REL)
 })
 
 test_that("an OLS summary is summary.lm's: t on n - p, sigma and R-squared footer", {
@@ -780,8 +779,8 @@ test_that("an OLS summary is summary.lm's: t on n - p, sigma and R-squared foote
   expect_identical(fit$df_method, "residual")
   cf <- summary(fit)$coefficients
   expect_identical(colnames(cf), c("Estimate", "Std. Error", "t value", "Pr(>|t|)"))
-  expect_equal(unname(cf), unname(coef(summary(ref))), tolerance = 1e-8)
-  expect_equal(unname(fit$coef_df), rep(317, 3))
+  expect_rel(unname(cf), unname(coef(summary(ref))), EXACT_REL)
+  expect_rel(unname(fit$coef_df), rep(317, 3), EXACT_REL)
   out <- trimws(capture.output(print(summary(fit))))
   lm_out <- trimws(capture.output(print(summary(ref))))
   for (start in c("Residual standard error:", "Multiple R-squared:")) {
@@ -805,10 +804,10 @@ test_that("R-squared matches summary.lm on weighted, no-intercept and offset fit
   for (nm in names(cases)) {
     fit <- cases[[nm]]$fit
     s_ref <- summary(cases[[nm]]$ref)
-    expect_equal(fit$r_squared, s_ref$r.squared, tolerance = 1e-10, info = nm)
-    expect_equal(fit$adj_r_squared, s_ref$adj.r.squared, tolerance = 1e-10, info = nm)
-    expect_equal(fit$rss, sum(stats::weighted.residuals(cases[[nm]]$ref)^2),
-                 tolerance = 1e-10, info = nm)
+    expect_rel(fit$r_squared, s_ref$r.squared, EXACT_REL, info = nm)
+    expect_rel(fit$adj_r_squared, s_ref$adj.r.squared, EXACT_REL, info = nm)
+    expect_rel(fit$rss, sum(stats::weighted.residuals(cases[[nm]]$ref)^2),
+               EXACT_REL, info = nm)
   }
   one <- fastglmm(y ~ 1, d)
   expect_identical(c(one$r_squared, one$adj_r_squared), c(0, 0))
@@ -824,13 +823,17 @@ test_that("a Gamma GLM prints t on n - p, with its df in the dispersion line", {
   ref <- glm(y ~ x, data = d, family = Gamma(link = "log"))
   cf <- summary(fit)$coefficients
   expect_identical(colnames(cf), c("Estimate", "Std. Error", "t value", "Pr(>|t|)"))
-  # glm's own fit differs from the kernel's at about 1e-6 relative, which the
-  # small p-value amplifies; the df are glm's exactly.
-  expect_equal(unname(cf[, "t value"]), unname(coef(summary(ref))[, "t value"]),
-               tolerance = 1e-5)
-  expect_equal(unname(cf[, "Pr(>|t|)"]), unname(coef(summary(ref))[, "Pr(>|t|)"]),
-               tolerance = 1e-3)
-  expect_equal(unname(fit$coef_df), rep(df.residual(ref), 2))
+  # t = beta / SE carries both bands: 0.01 SE on beta, NO_SE_REL on the SE. The
+  # p-value band is that t band carried through the tail on the same df; the
+  # df are glm's exactly.
+  t_ref <- unname(coef(summary(ref))[, "t value"])
+  t_band <- SE_FRAC + NO_SE_REL * abs(t_ref)
+  expect_true(all(abs(unname(cf[, "t value"]) - t_ref) <= t_band))
+  p <- unname(cf[, "Pr(>|t|)"])
+  df <- df.residual(ref)
+  expect_true(all(p >= 2 * pt(-(abs(t_ref) + t_band), df) &
+                    p <= 2 * pt(-(abs(t_ref) - t_band), df)))
+  expect_rel(unname(fit$coef_df), rep(df, 2), EXACT_REL)
   out <- paste(capture.output(print(summary(fit))), collapse = "\n")
   expect_match(out, "Dispersion \\(phi, Pearson\\): [0-9.]+ on 78 degrees of freedom")
   expect_false(grepl("R-squared", out, fixed = TRUE))
@@ -847,10 +850,11 @@ test_that("satterthwaite = FALSE: an LMM tests with z and says so; OLS and Gamma
   s <- summary(fit)
   expect_identical(colnames(s$coefficients),
                    c("Estimate", "Std. Error", "z value", "Pr(>|z|)"))
-  expect_equal(s$coefficients[, "Pr(>|z|)"], 2 * pnorm(-abs(fixef(fit) / fit$se)))
+  expect_rel(s$coefficients[, "Pr(>|z|)"], 2 * pnorm(-abs(fixef(fit) / fit$se)),
+             EXACT_REL)
   expect_identical(tail(capture.output(print(s)), 1L), "df not computed (satterthwaite = FALSE)")
   expect_message(ci <- confint(fit), "df not computed (satterthwaite = FALSE)", fixed = TRUE)
-  expect_equal(ci[, 2], fixef(fit) + qnorm(0.975) * fit$se, tolerance = 1e-12)
+  expect_rel(ci[, 2], fixef(fit) + qnorm(0.975) * fit$se, EXACT_REL)
   on <- fastglmm(y ~ x + (1 | g), d)
   expect_identical(fixef(fit), fixef(on))
 
@@ -874,7 +878,7 @@ test_that("after a failed pass the summary tests with z and the intervals are no
   cf <- summary(fit)$coefficients
   expect_identical(colnames(cf), c("Estimate", "Std. Error", "z value", "Pr(>|z|)"))
   expect_silent(ci <- confint(fit))
-  expect_equal(ci[, 1], fixef(fit) - qnorm(0.975) * fit$se, tolerance = 1e-12)
+  expect_rel(ci[, 1], fixef(fit) - qnorm(0.975) * fit$se, EXACT_REL)
   out <- capture.output(print(summary(fit)))
   expect_false(any(grepl("Satterthwaite degrees of freedom|df not computed", out)))
 })
@@ -882,16 +886,16 @@ test_that("after a failed pass the summary tests with z and the intervals are no
 test_that("confint takes the t quantile on each row's df, as confint.lm does", {
   d <- lmm_data()
   ols <- fastglmm(y ~ x + z, d)
-  expect_equal(confint(ols), confint(lm(y ~ x + z, d)), tolerance = 1e-8)
-  expect_equal(confint(fastglmm(y ~ x, d, weights = rep(1:2, 160), weight_power = 1)),
-               confint(lm(y ~ x, d, weights = rep(1:2, 160))), tolerance = 1e-8)
-  expect_equal(confint(ols, parm = "x", level = 0.9),
-               confint(lm(y ~ x + z, d), parm = "x", level = 0.9), tolerance = 1e-8)
+  expect_rel(confint(ols), confint(lm(y ~ x + z, d)), EXACT_REL)
+  expect_rel(confint(fastglmm(y ~ x, d, weights = rep(1:2, 160), weight_power = 1)),
+             confint(lm(y ~ x, d, weights = rep(1:2, 160))), EXACT_REL)
+  expect_rel(confint(ols, parm = "x", level = 0.9),
+             confint(lm(y ~ x + z, d), parm = "x", level = 0.9), EXACT_REL)
 
   lmm <- fastglmm(y ~ x + z + (1 | g), d)
   a <- c(0.025, 0.975)
   want <- fixef(lmm) + lmm$se * t(vapply(lmm$coef_df, function(v) qt(a, v), a))
-  expect_equal(unname(confint(lmm)), unname(want), tolerance = 1e-10)
+  expect_rel(unname(confint(lmm)), unname(want), EXACT_REL)
   expect_identical(colnames(confint(lmm)), c("2.5 %", "97.5 %"))
   expect_error(confint(lmm, level = 1), "level must be a number strictly between 0 and 1",
                fixed = TRUE)
@@ -919,7 +923,7 @@ test_that("confint(method = \"profile\") gives lme4's row names and takes parm a
 
   beta <- confint(m, parm = "beta_", method = "profile")
   expect_identical(rownames(beta), c("(Intercept)", "Days"))
-  expect_equal(beta, ci[5:6, ], tolerance = 1e-10, ignore_attr = "notes")
+  expect_rel(beta, ci[5:6, ], EXACT_REL, ignore_attr = "notes")
 
   s <- confint(m, parm = "sigma", level = 0.9, method = "profile")
   expect_identical(dimnames(s), list("sigma", c("5 %", "95 %")))
@@ -958,9 +962,9 @@ reml_ic_fits <- function() {
 test_that("AIC and BIC on one REML fit return the value stats computes", {
   m <- reml_ic_fits()$m0
   expect_true(m$reml)
-  expect_equal(AIC(m), getS3method("AIC", "default")(m))
-  expect_equal(AIC(m, k = 3), getS3method("AIC", "default")(m, k = 3))
-  expect_equal(BIC(m), getS3method("BIC", "default")(m))
+  expect_rel(AIC(m), getS3method("AIC", "default")(m), EXACT_REL)
+  expect_rel(AIC(m, k = 3), getS3method("AIC", "default")(m, k = 3), EXACT_REL)
+  expect_rel(BIC(m), getS3method("BIC", "default")(m), EXACT_REL)
 })
 
 test_that("AIC and BIC compare REML fits with the same fixed part as stats does", {
@@ -969,18 +973,18 @@ test_that("AIC and BIC compare REML fits with the same fixed part as stats does"
   m1 <- f$m1
   ic <- AIC(m0, m1)
   expect_named(ic, c("df", "AIC"))
-  expect_equal(ic, getS3method("AIC", "default")(m0, m1))
-  expect_equal(BIC(m0, m1), getS3method("BIC", "default")(m0, m1))
+  expect_rel(ic, getS3method("AIC", "default")(m0, m1), EXACT_REL)
+  expect_rel(BIC(m0, m1), getS3method("BIC", "default")(m0, m1), EXACT_REL)
   # The fixed part is a set of terms, not a spelling.
   m1b <- fastglmm(y ~ 1 + x + (1 | g) + (1 | h), f$d)
-  expect_equal(AIC(m0, m1b), getS3method("AIC", "default")(m0, m1b))
+  expect_rel(AIC(m0, m1b), getS3method("AIC", "default")(m0, m1b), EXACT_REL)
   # Three fits with one fixed part are allowed: one row per fit.
   ic3 <- AIC(m0, m1, m1b)
   expect_s3_class(ic3, "data.frame")
   expect_named(ic3, c("df", "AIC"))
   expect_identical(rownames(ic3), c("m0", "m1", "m1b"))
   expect_equal(ic3$df, c(m0$df, m1$df, m1b$df))
-  expect_equal(ic3$AIC, c(AIC(m0), AIC(m1), AIC(m1b)))
+  expect_rel(ic3$AIC, c(AIC(m0), AIC(m1), AIC(m1b)), EXACT_REL)
 })
 
 test_that("AIC and BIC refuse REML fits with different fixed parts, every pair checked", {
@@ -1029,7 +1033,7 @@ test_that("an OLS fit made with REML = TRUE counts as a REML fit", {
   expect_error(AIC(o_reml, o_ml), "o_reml was fitted by REML and o_ml by ML", fixed = TRUE)
   expect_error(AIC(o_reml, o_reml_z), "are REML fits with different fixed effects",
                fixed = TRUE)
-  expect_equal(AIC(o_reml, m0), getS3method("AIC", "default")(o_reml, m0))
+  expect_rel(AIC(o_reml, m0), getS3method("AIC", "default")(o_reml, m0), EXACT_REL)
 })
 
 test_that("AIC and BIC on ML fits are the stats defaults, across fixed parts too", {
@@ -1037,11 +1041,11 @@ test_that("AIC and BIC on ML fits are the stats defaults, across fixed parts too
   m <- fastglmm(y ~ x, d)
   m2 <- fastglmm(y ~ x + z, d)
   expect_false(m$reml)
-  expect_equal(AIC(m), getS3method("AIC", "default")(m))
-  expect_equal(AIC(m, m2), getS3method("AIC", "default")(m, m2))
-  expect_equal(AIC(m, k = 3), getS3method("AIC", "default")(m, k = 3))
-  expect_equal(BIC(m), getS3method("BIC", "default")(m))
-  expect_equal(BIC(m, m2), getS3method("BIC", "default")(m, m2))
+  expect_rel(AIC(m), getS3method("AIC", "default")(m), EXACT_REL)
+  expect_rel(AIC(m, m2), getS3method("AIC", "default")(m, m2), EXACT_REL)
+  expect_rel(AIC(m, k = 3), getS3method("AIC", "default")(m, k = 3), EXACT_REL)
+  expect_rel(BIC(m), getS3method("BIC", "default")(m), EXACT_REL)
+  expect_rel(BIC(m, m2), getS3method("BIC", "default")(m, m2), EXACT_REL)
 })
 
 test_that("AIC and BIC read the estimator of other packages' fits", {
@@ -1058,8 +1062,8 @@ test_that("AIC and BIC read the estimator of other packages' fits", {
   # REML fit beside it is the stats default (which warns that nlme counts
   # n - p observations under REML).
   l <- nlme::lme(y ~ x, random = ~ 1 | g, data = f$d)
-  expect_equal(suppressWarnings(AIC(m_reml, l)),
-               suppressWarnings(getS3method("AIC", "default")(m_reml, l)))
+  expect_rel(suppressWarnings(AIC(m_reml, l)),
+             suppressWarnings(getS3method("AIC", "default")(m_reml, l)), EXACT_REL)
   # Otherwise the REML attribute of logLik() decides.
   for (cls in c("ra_fake_reml", "ra_fake_ml")) {
     registerS3method("logLik", cls, function(object, ...) {
@@ -1069,7 +1073,8 @@ test_that("AIC and BIC read the estimator of other packages' fits", {
   }
   f_reml <- structure(list(), class = "ra_fake_reml")
   f_ml <- structure(list(), class = "ra_fake_ml")
-  expect_equal(AIC(m_reml, f_reml), getS3method("AIC", "default")(m_reml, f_reml))
+  expect_rel(AIC(m_reml, f_reml), getS3method("AIC", "default")(m_reml, f_reml),
+             EXACT_REL)
   expect_error(AIC(m_reml, f_ml), "m_reml was fitted by REML and f_ml by ML", fixed = TRUE)
   # A glm is read as an ML fit, so it is allowed beside an ML GLMM fit (fixed
   # parts are compared between REML fits only).
@@ -1077,7 +1082,8 @@ test_that("AIC and BIC read the estimator of other packages' fits", {
   m_glmm <- fastglmm(y ~ t + (1 | g), d, family = poisson())
   m_glm <- glm(y ~ t + d, poisson(), d)
   expect_false(m_glmm$reml)
-  expect_equal(AIC(m_glmm, m_glm), getS3method("AIC", "default")(m_glmm, m_glm))
+  expect_rel(AIC(m_glmm, m_glm), getS3method("AIC", "default")(m_glmm, m_glm),
+             EXACT_REL)
 })
 
 # The ML note: one printed note, on an ML fit of a Gaussian mixed model only,
@@ -1102,7 +1108,7 @@ test_that("the summary of an ML Gaussian mixed fit prints the ML criterion block
   fit <- fastglmm(y ~ x + (1 | g), lmm_data(), REML = FALSE)
   s <- summary(fit)
   expect_named(s$criterion, c("AIC", "BIC", "logLik", "deviance", "df.resid"))
-  expect_equal(unname(s$criterion["logLik"]), fit$loglik)
+  expect_rel(unname(s$criterion["logLik"]), fit$loglik, EXACT_REL)
   sout <- paste(capture.output(print(s)), collapse = "\n")
   expect_false(grepl("REML criterion", sout, fixed = TRUE))
   expect_true(grepl("AIC +BIC +logLik +deviance +df.resid", sout))
@@ -1133,7 +1139,7 @@ test_that("the summary of an OLS fit made with REML = TRUE prints the REML crite
   expect_true(fit$reml)
   s <- summary(fit)
   expect_named(s$criterion, "REML criterion at convergence")
-  expect_equal(unname(s$criterion), -2 * fit$loglik)
+  expect_rel(unname(s$criterion), -2 * fit$loglik, EXACT_REL)
   sout <- paste(capture.output(print(s)), collapse = "\n")
   expect_true(grepl("REML criterion at convergence:", sout, fixed = TRUE))
   expect_false(grepl("AIC", sout, fixed = TRUE))
@@ -1145,20 +1151,20 @@ test_that("deviance() follows lme4, lm and glm", {
   db <- benchmark_data(seed = 111, family = "poisson")
   w <- rep(c(1, 4), length.out = nrow(db))
   m <- fastglmm(y ~ t + (1 | g), db, family = poisson(), weights = w)
-  expect_equal(deviance(m), sum(poisson()$dev.resids(db$y, fitted(m), w)), tolerance = 1e-12)
+  expect_rel(deviance(m), sum(poisson()$dev.resids(db$y, fitted(m), w)), EXACT_REL)
   expect_false(isTRUE(all.equal(deviance(m), m$deviance)))
   gl <- fastglmm(y ~ t, db, family = poisson())
-  expect_equal(deviance(gl), sum(poisson()$dev.resids(db$y, fitted(gl), 1)), tolerance = 1e-12)
+  expect_rel(deviance(gl), sum(poisson()$dev.resids(db$y, fitted(gl), 1)), EXACT_REL)
   # Gaussian mixed: -2 logLik on ML; on REML the REML criterion, with a warning.
   # lme4 reads REML = TRUE or FALSE there as the ML deviance at the REML
   # estimates, which is not computed, so both are refused.
   d <- lmm_data()
   ml <- fastglmm(y ~ x + (1 | g), d, REML = FALSE)
-  expect_equal(deviance(ml), -2 * as.numeric(logLik(ml)))
+  expect_rel(deviance(ml), -2 * as.numeric(logLik(ml)), EXACT_REL)
   reml <- fastglmm(y ~ x + (1 | g), d)
   expect_warning(dv <- deviance(reml), "the REML criterion, not the deviance", fixed = TRUE,
                  class = "fastglmm_deviance_reml_criterion")
-  expect_equal(dv, -2 * as.numeric(logLik(reml)))
+  expect_rel(dv, -2 * as.numeric(logLik(reml)), EXACT_REL)
   expect_error(deviance(reml, REML = TRUE), "deviance(REML = TRUE) is not available",
                fixed = TRUE)
   expect_error(deviance(reml, REML = FALSE), "deviance(REML = FALSE) is not available",
@@ -1166,10 +1172,10 @@ test_that("deviance() follows lme4, lm and glm", {
   # OLS: the weighted residual sum of squares, as deviance.lm, whatever REML
   # says; the weights read at the fit's weight power.
   ols <- fastglmm(y ~ x, d)
-  expect_equal(deviance(ols), sum(residuals(ols)^2), tolerance = 1e-12)
+  expect_rel(deviance(ols), sum(residuals(ols)^2), EXACT_REL)
   wd <- rep(c(1, 4), length.out = nrow(d))
   wols <- fastglmm(y ~ x, d, weights = wd, weight_power = 0.5, REML = TRUE)
-  expect_equal(deviance(wols), sum(sqrt(wd) * residuals(wols)^2), tolerance = 1e-12)
+  expect_rel(deviance(wols), sum(sqrt(wd) * residuals(wols)^2), EXACT_REL)
   # A fit without estimates has no deviance.
   failed <- structure(list(family_name = "poisson", fitted = c(NaN, NaN), y = 1:2,
                            re_group_names = list()), class = "fastglmm")

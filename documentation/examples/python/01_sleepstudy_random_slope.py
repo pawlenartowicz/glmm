@@ -11,7 +11,7 @@ import csv
 from pathlib import Path
 
 import glmm
-from _oracle import TOL_BETA_REL, TOL_LOGLIK_ABS_LMM, TOL_SE_REL, TOL_STDDEV_REL, check_abs, check_rel, load_golden
+from _oracle import TOL_SE_REL, TOL_STDDEV_REL, check_loglik, check_rel, check_se, load_golden
 
 DATA_PATH = Path(__file__).resolve().parents[3] / "validation" / "data" / "empirical" / "sleepstudy.csv"
 
@@ -38,10 +38,10 @@ print("dispersion (residual sigma^2):", fit.dispersion)
 print("\noracle cross-check vs goldens/sleepstudy_lmm.json (manifest rung 2):")
 g = load_golden("sleepstudy_lmm")
 est = g["estimates"]
-check_rel("beta[Intercept]", fit.beta[0], est["beta"][0], TOL_BETA_REL)
-check_rel("beta[Days]", fit.beta[1], est["beta"][1], TOL_BETA_REL)
+check_se("beta[Intercept]", fit.beta[0], est["beta"][0], fit.se[0])
+check_se("beta[Days]", fit.beta[1], est["beta"][1], fit.se[1])
 check_rel("se[Intercept]", fit.se[0], est["se"][0], TOL_SE_REL)
 check_rel("se[Days]", fit.se[1], est["se"][1], TOL_SE_REL)
 check_rel("Subject sd[Intercept]", sd[0], est["varcomp"][0]["stddev"][0], TOL_STDDEV_REL)
 check_rel("Subject sd[Days]", sd[1], est["varcomp"][0]["stddev"][1], TOL_STDDEV_REL)
-check_abs("loglik (REML crit)", fit.loglik, est["loglik"], TOL_LOGLIK_ABS_LMM)
+check_loglik("loglik (REML crit)", fit.loglik, est["loglik"])

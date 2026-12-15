@@ -51,8 +51,8 @@ test_that("CR2 matches clubSandwich on an nlme fit (G5)", {
   m <- quiet_fit(RI, cr2_data("cr2_ri_s10"), weight_power = g$delta,
                  se_type = "robust", REML = TRUE)
   expect_identical(m$se_type, "robust")
-  expect_lt(rel(m$se, g$se), 1e-7)
-  expect_lt(rel(m$coef_df, g$df), 1e-7)
+  expect_lt(rel(m$se, g$se), NO_SE_REL)
+  expect_lt(rel(m$coef_df, g$df), NO_SE_REL)
 })
 
 test_that("claimed weights with a robust SE are HC2 (G4)", {
@@ -60,9 +60,9 @@ test_that("claimed weights with a robust SE are HC2 (G4)", {
   g <- golden("hc2_n20")
   m <- quiet_fit(WLS, cr2_data("hc2_n20"), weight_power = 1, se_type = "robust")
   expect_identical(c(m$se_type, m$df_method), c("robust", "bell_mccaffrey"))
-  expect_lt(rel(m$se, g$se), 1e-10)
-  expect_lt(rel(m$coef_df, g$df), 1e-10)
-  expect_lt(max(abs(unname(vcov(m)) - g$vcov)), 1e-10 * max(abs(g$vcov)))
+  expect_lt(rel(m$se, g$se), EXACT_REL)
+  expect_lt(rel(m$coef_df, g$df), EXACT_REL)
+  expect_lt(max(abs(unname(vcov(m)) - g$vcov)), EXACT_REL * max(abs(g$vcov)))
 })
 
 test_that("the default se_type is robust on a REML weight-power fit without a random slope", {
@@ -238,25 +238,25 @@ test_that("contrast_test() and pairwise() read the robust pieces", {
   dimnames(e) <- list(names(robust$beta), names(robust$beta))
   for (m in list(robust, off, readRDS(path))) {
     expect_no_warning(t <- contrast_test(m, e["x1", ]))
-    expect_equal(t$`F value`, unname((m$beta[["x1"]] / m$se[["x1"]])^2), tolerance = 1e-12)
-    expect_equal(t$DenDF, unname(m$coef_df[["x1"]]), tolerance = 1e-12)
+    expect_rel(t$`F value`, unname((m$beta[["x1"]] / m$se[["x1"]])^2), EXACT_REL)
+    expect_rel(t$DenDF, unname(m$coef_df[["x1"]]), EXACT_REL)
     expect_warning(t <- contrast_test(m, e["x2", ]), "robust degrees of freedom are below 4",
                    class = "fastglmm_robust_df_small")
     expect_lt(m$coef_df[["x2"]], 4)
-    expect_equal(t$DenDF, unname(m$coef_df[["x2"]]), tolerance = 1e-12)
+    expect_rel(t$DenDF, unname(m$coef_df[["x2"]]), EXACT_REL)
     pw <- suppressWarnings(pairwise(m, "f", adjust = "none"))
     ls <- list(-e["ff1", ], -e["ff2", ], e["ff1", ] - e["ff2", ])
     for (i in seq_along(ls)) {
       t <- suppressWarnings(contrast_test(m, ls[[i]]))
-      expect_equal(pw$t.ratio[[i]]^2, t$`F value`, tolerance = 1e-12)
-      expect_equal(pw$df[[i]], t$DenDF, tolerance = 1e-12)
+      expect_rel(pw$t.ratio[[i]]^2, t$`F value`, EXACT_REL)
+      expect_rel(pw$df[[i]], t$DenDF, EXACT_REL)
     }
   }
   expect_warning(joint <- contrast_test(robust, e[c("x1", "x2"), ]),
                  "model-based standard errors", class = "fastglmm_model_based_joint_test")
   want <- contrast_test(model, e[c("x1", "x2"), ])
-  expect_equal(joint$`F value`, want$`F value`, tolerance = 1e-12)
-  expect_equal(joint$DenDF, want$DenDF, tolerance = 1e-12)
+  expect_rel(joint$`F value`, want$`F value`, EXACT_REL)
+  expect_rel(joint$DenDF, want$DenDF, EXACT_REL)
   # anova() heading: the one-df rows on the robust df, f's row model-based;
   # on WLS every row is one df.
   wls <- quiet_fit(WLS, cr2_data("hc2_n20"), weight_power = 1, se_type = "robust")
@@ -282,7 +282,7 @@ test_that("robust comparisons and predictions warn", {
   expect_true(all(is.nan(pw$SE[c(1, 3)])) && is.finite(pw$SE[[2]]))
   expect_warning(got <- predict(m, se.fit = TRUE), "model-based, not robust",
                  class = "fastglmm_predict_se_model_based")
-  expect_equal(got$se.fit, predict(model, se.fit = TRUE)$se.fit, tolerance = 1e-12)
+  expect_rel(got$se.fit, predict(model, se.fit = TRUE)$se.fit, EXACT_REL)
   expect_no_warning(predict(m))
 })
 

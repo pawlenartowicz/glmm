@@ -8,6 +8,11 @@ use super::se::*;
 use super::workspace::*;
 use super::*;
 use crate::counters::EvalCounters;
+use crate::fit::common_tests::{
+    assert_abs, assert_dev_close, assert_dev_not_worse, assert_exact, assert_exact_abs,
+    assert_exact_on_scale, assert_no_se, assert_no_se_on_scale, assert_no_se_with_ref_error,
+    assert_pin, assert_within_se, assert_within_se_own,
+};
 use crate::fit::SizedSpec;
 use crate::lmm::{THETA0, THETA_TRUTH_FLOOR};
 use crate::test_support::{intercept_only_spec, TestWs};
@@ -384,9 +389,9 @@ fn brute_force_intercept_laplace(
 /// u-independent, so it cancels in every `ℓ_c(u_cj) − ℓ_c(ũ_c)` and survives only
 /// in the `−2·ℓ_c(ũ_c)` center term. This is the decisive check that `prior_w` is
 /// folded into the per-row dev_resid sums exactly as the aggregated≡expanded
-/// identity demands. Two independent PIRLS runs converge the shared mode, so the
-/// residual is bounded by PIRLS tol, not machine ε (hence 1e-8, not bit-equal).
-/// Held at nAGQ ∈ {1, 7}.
+/// identity demands. Two independent PIRLS runs converge the shared mode; its
+/// error enters the deviance only at second order, so the two agree to
+/// round-off and the check is EXACT. Held at nAGQ ∈ {1, 7}.
 #[test]
 fn agq_weighted_aggregated_equals_expanded_plus_saturated_const() {
     // 6 clusters, round-robin ids (FixedClusters layout). Each aggregated row is
@@ -459,11 +464,11 @@ fn agq_weighted_aggregated_equals_expanded_plus_saturated_const() {
         let pe = ws_e.params.clone();
         let de = glmm_agq_deviance(&pe, &mut ws_e, xe_mat.as_ref(), &ye, &ids_e, n_e, nagq);
 
-        let got = da - de;
-        assert!(
-            (got - sat).abs() <= 1e-8 * (1.0 + sat.abs()),
-            "nagq={nagq}: dev_agg−dev_exp = {got}, saturated const = {sat} (Δ {})",
-            (got - sat).abs()
+        assert_exact(
+            &[da],
+            &[de + sat],
+            1.0,
+            &format!("nagq={nagq}: aggregated vs expanded plus the saturated constant"),
         );
     }
 }
@@ -631,7 +636,7 @@ fn glmm_slope2_noextra_dataset() -> (Mat<f64>, Vec<f64>, Vec<u32>) {
     (x, y, ids)
 }
 
-/// Vector AGQ k=1 ≡ Laplace at q=2 (rel<1e-12): the single z=0 node collapses the
+/// Vector AGQ k=1 ≡ Laplace at q=2, to round-off: the single z=0 node collapses the
 /// multivariate Liu–Pierce bracket to `q·ln√π`, leaving `−2ℓ_c(ũ_c)+log|A_c|` —
 /// the Laplace term exactly. Mirrors the scalar k = 1 check in
 /// `agq_nb_ladder_converges_and_one_node_is_laplace` one dimension up;
@@ -651,13 +656,10 @@ fn agq_vec_k1_reduces_to_laplace_q2() {
     let p = ws.params.clone();
     let lap = glmm_laplace_deviance(&p, &mut ws, xf64.as_ref(), &y, &ids, &[], n);
     let agq1 = glmm_agq_deviance(&p, &mut ws, xf64.as_ref(), &y, &ids, n, 1);
-    assert!(
-        (agq1 - lap).abs() <= 1e-12 * lap.abs().max(1.0),
-        "agq_vec(k=1) q2 {agq1} vs laplace {lap}"
-    );
+    assert_exact(&[agq1], &[lap], 1.0, "agq_vec(k=1) q2 vs laplace");
 }
 
-/// Vector AGQ k=1 ≡ Laplace at q=3 (rel<1e-12) — the same reduction on the cap
+/// Vector AGQ k=1 ≡ Laplace at q=3 — the same reduction on the cap
 /// surface (full 3×3 Λ_p, q²=9 transform), proving dimensional generality.
 #[test]
 fn agq_vec_k1_reduces_to_laplace_q3() {
@@ -674,10 +676,7 @@ fn agq_vec_k1_reduces_to_laplace_q3() {
     let p = ws.params.clone();
     let lap = glmm_laplace_deviance(&p, &mut ws, xf64.as_ref(), &y, &ids, &[], n);
     let agq1 = glmm_agq_deviance(&p, &mut ws, xf64.as_ref(), &y, &ids, n, 1);
-    assert!(
-        (agq1 - lap).abs() <= 1e-12 * lap.abs().max(1.0),
-        "agq_vec(k=1) q3 {agq1} vs laplace {lap}"
-    );
+    assert_exact(&[agq1], &[lap], 1.0, "agq_vec(k=1) q3 vs laplace");
 }
 
 /// Vector AGQ parallel cluster loop ≡ serial bitwise (q=2): disjoint `sum[c]`
@@ -725,6 +724,11 @@ fn agq_vec_k_convergence_self_consistent_q2() {
         let p = ws.params.clone();
         glmm_agq_deviance(&p, &mut ws, xf64.as_ref(), &y, &ids, n, nagq)
     };
+    // Quadrature truncation, relative to the deviance: adaptive GHQ's error per
+    // cluster integral is O(m^-⌊(k+2)/3⌋) (Jin & Andersson 2020), m = 12 rows
+    // per cluster here, so m^-3 ≤ 1e-3 at k = 9 and m^-5 ≤ 1e-5 at k = 15.
+    const K9_REL: f64 = 1e-3;
+    const K15_REL: f64 = 1e-5;
     let d9 = dev_at(9);
     let d15 = dev_at(15);
     let d21 = dev_at(21);
@@ -734,14 +738,8 @@ fn agq_vec_k_convergence_self_consistent_q2() {
     // Already at k=9 the value is close; k=15 is essentially converged against k=21; and the gap
     // must not grow with refinement (slack for the noise floor when all three
     // sit within a few ULP of the converged value).
-    assert!(
-        gap_9_21 < 1e-4 * scale,
-        "k=9 vs k=21 gap {gap_9_21} too large"
-    );
-    assert!(
-        gap_15_21 < 1e-7 * scale,
-        "k=15 vs k=21 gap {gap_15_21} not converged"
-    );
+    assert_abs(&[d9], &[d21], K9_REL * scale, "k=9 vs k=21");
+    assert_abs(&[d15], &[d21], K15_REL * scale, "k=15 vs k=21");
     assert!(
         gap_15_21 <= gap_9_21 + 1e-12 * scale,
         "gap not tightening: |d15-d21|={gap_15_21} > |d9-d21|={gap_9_21}"
@@ -781,10 +779,7 @@ fn laplace_deviance_collapses_to_glm_at_theta_zero() {
         } - y[i] * eta;
     }
     let want = 2.0 * d;
-    assert!(
-        (got - want).abs() < 1e-9,
-        "collapse: got {got}, want {want}"
-    );
+    assert_exact(&[got], &[want], 1.0, "collapse to the GLM deviance");
 }
 
 #[test]
@@ -911,20 +906,22 @@ fn packed_m_vals_scale_each_extra_by_its_own_theta() {
             coff + crossed[i] as usize,
             "row {i} crossed column"
         );
-        assert!(
-            (ws.packed.m_vals[base + 1] - theta_crossed).abs() < 1e-12,
-            "row {i} crossed value = {}, want {theta_crossed}",
-            ws.packed.m_vals[base + 1]
+        assert_exact(
+            &[ws.packed.m_vals[base + 1]],
+            &[theta_crossed],
+            1.0,
+            &format!("row {i} crossed value"),
         );
         assert_eq!(
             ws.packed.m_cols[base + 2] as usize,
             noff + nested[i] as usize,
             "row {i} nested column"
         );
-        assert!(
-            (ws.packed.m_vals[base + 2] - theta_nested).abs() < 1e-12,
-            "row {i} nested value = {}, want {theta_nested}",
-            ws.packed.m_vals[base + 2]
+        assert_exact(
+            &[ws.packed.m_vals[base + 2]],
+            &[theta_nested],
+            1.0,
+            &format!("row {i} nested value"),
         );
     }
 }
@@ -1019,16 +1016,17 @@ fn joint_hessian_cov_matches_glmer_use_hessian_true() {
         n,
         &mut rx
     ));
-    for i in 0..p {
-        for j in 0..p {
-            let (got, want) = (rx[(i, j)], fx.vcov_rx[i][j]);
-            assert!(
-                (got - want).abs() < 1e-5,
-                "rx[{i}][{j}] got {got} want {want} (gap {})",
-                (got - want).abs()
-            );
-        }
-    }
+    // Covariance entries, each on the scale `√(V_ii·V_jj)` of the reference.
+    let entries = |m: &dyn Fn(usize, usize) -> f64| -> Vec<f64> {
+        (0..p * p).map(|t| m(t / p, t % p)).collect()
+    };
+    let scale = |v: &[Vec<f64>]| entries(&|i, j| (v[i][i] * v[j][j]).sqrt());
+    assert_no_se_on_scale(
+        &entries(&|i, j| rx[(i, j)]),
+        &entries(&|i, j| fx.vcov_rx[i][j]),
+        &scale(&fx.vcov_rx),
+        "Rx covariance vs lme4 at lme4's θ̂, β̂",
+    );
 
     // Production path: converge OUR fit (params overwritten with our θ̂/β̂).
     let fit = fit_glmm(
@@ -1046,27 +1044,12 @@ fn joint_hessian_cov_matches_glmer_use_hessian_true() {
         ColumnScaling::IDENTITY,
     );
     assert!(fit.converged, "fit_glmm must converge on the fixture");
-    // Our solver vs lme4: θ̂ to ~0.07%, β̂ to ~0.1% (measured). Proves the two
-    // optimisers land on the same stationary point, so the joint Hessian below is
-    // taken at a genuine θ-stationary point — the residual vcov gap is NOT an
-    // off-stationarity artifact. Tol = a few % (well above the achieved band);
-    // a MATERIAL divergence here would be a real engine finding, not noise.
-    assert!(
-        (ws.params[0] - fx.theta).abs() / fx.theta < 0.01,
-        "our θ̂ {} vs lme4 θ̂ {} ({}% rel)",
-        ws.params[0],
-        fx.theta,
-        100.0 * (ws.params[0] - fx.theta).abs() / fx.theta
-    );
-    for j in 0..p {
-        assert!(
-            (ws.params[1 + j] - fx.beta[j]).abs() < 5e-3,
-            "our β̂[{j}] {} vs lme4 β̂[{j}] {} (gap {})",
-            ws.params[1 + j],
-            fx.beta[j],
-            (ws.params[1 + j] - fx.beta[j]).abs()
-        );
-    }
+    // Our solver vs lme4: the two optimisers land on the same stationary point,
+    // so the joint Hessian below is taken at a genuine θ-stationary point — the
+    // residual vcov gap is NOT an off-stationarity artifact.
+    assert_no_se(&[ws.params[0]], &[fx.theta], "our θ̂ vs lme4");
+    let lme4_se: Vec<f64> = (0..p).map(|j| fx.vcov_hessian[j][j].sqrt()).collect();
+    assert_within_se(&ws.params[1..1 + p], &fx.beta, &lme4_se, "our β̂ vs lme4");
     let our_theta = ws.params[0];
 
     let mut cov = Mat::<f64>::zeros(p, p);
@@ -1083,30 +1066,21 @@ fn joint_hessian_cov_matches_glmer_use_hessian_true() {
     );
     assert_eq!(status, FdHessianStatus::Ok);
     // ws.params restored to OUR converged snapshot on return.
-    assert!((ws.params[0] - our_theta).abs() < 1e-15);
-    // Achieved FD-vs-lme4(use.hessian=TRUE) band at OUR converged fit: worst
-    // entry gap ~3.4e-7. The fixture is generated artifact-free
-    // (gen_glmm_hessian_vcov.R, glmer tolPwrss = 1e-13 — at lme4's default
-    // 1e-7 its ldL2 uses working weights one PIRLS iteration behind the mode
-    // and vcov(use.hessian=TRUE) carried ~1.7e-3 of spurious θ/θβ curvature,
-    // which this band absorbs; see joint_hessian_cov's doc comment) and
-    // our FD runs PIRLS at `pirls_tol_fd` — never looser than the fit's own exit
-    // tolerance and capped at PIRLS_TOL_REL_FD — so what remains is the
-    // two solvers' θ̂ offset plus FD truncation. tol = achieved band + ~30×
-    // margin (cross-platform FP headroom); it pins the convention + the
-    // load-bearing factor of 2. Mirrors hessian_mode_t_sq_uses_joint_hessian_cov's
-    // band — change together.
-    let tol = 1e-5;
-    for i in 0..p {
-        for j in 0..p {
-            let (got, want) = (cov[(i, j)], fx.vcov_hessian[i][j]);
-            assert!(
-                (got - want).abs() < tol,
-                "vcov[{i}][{j}] got {got} want {want} (gap {})",
-                (got - want).abs()
-            );
-        }
-    }
+    assert_eq!(ws.params[0], our_theta, "θ restored");
+    // The fixture is generated artifact-free (gen_glmm_hessian_vcov.R, glmer
+    // tolPwrss = 1e-13 — at lme4's default 1e-7 its ldL2 uses working weights
+    // one PIRLS iteration behind the mode and vcov(use.hessian=TRUE) carries
+    // spurious θ/θβ curvature; see joint_hessian_cov's doc comment) and our FD
+    // runs PIRLS at `pirls_tol_fd` — never looser than the fit's own exit
+    // tolerance and capped at PIRLS_TOL_REL_FD — so what remains is the two
+    // solvers' θ̂ offset plus FD truncation. The check pins the convention and
+    // the load-bearing factor of 2.
+    assert_no_se_on_scale(
+        &entries(&|i, j| cov[(i, j)]),
+        &entries(&|i, j| fx.vcov_hessian[i][j]),
+        &scale(&fx.vcov_hessian),
+        "joint-Hessian covariance vs lme4 vcov(use.hessian = TRUE)",
+    );
 }
 
 /// The exact joint Hessian and the FD stencil agree on the committed
@@ -1114,10 +1088,8 @@ fn joint_hessian_cov_matches_glmer_use_hessian_true() {
 /// The two sides are the SAME function's second derivative computed two ways,
 /// so the gap is the FD stencil's own truncation-plus-noise error and nothing
 /// else — this is the test that says the exact arm did not change the meaning
-/// of the quantity, only its accuracy. Bands: the `validation/grid/tol.R`
-/// `se_hessian_rel` default (1e-3) at Laplace and `AGQ_SE_HESSIAN_REL` (2e-2,
-/// `tests/oracle_support/mod.rs`) at nAGQ = 7, the order rungs 44/45 carry in
-/// `validation/manifest.json`. The AGQ gate (`deviance.rs`: no extras,
+/// of the quantity, only its accuracy. nAGQ = 7 is the order rungs 44/45
+/// carry in `validation/manifest.json`. The AGQ gate (`deviance.rs`: no extras,
 /// `q_p ≤ 3`, binomial/Poisson) sits entirely inside the blocked branch, so at
 /// nAGQ = 7 the exact Hessian differentiates the AGQ deviance rather than the
 /// Laplace one.
@@ -1142,7 +1114,7 @@ fn exact_hessian_matches_fd_on_fixture() {
     let y = fx.y.clone();
     let ids = fx.cluster_ids.clone();
 
-    for (nagq, band) in [(1u8, 1e-3), (7, 2e-2)] {
+    for nagq in [1u8, 7] {
         let mut cov_exact = Mat::<f64>::zeros(p, p);
         let mut ws = GlmmWorkspace::for_cluster_spec(p, &cluster, n, &[], nagq);
         // Rx: the fit itself runs no joint Hessian; the explicit
@@ -1210,28 +1182,15 @@ fn exact_hessian_matches_fd_on_fixture() {
         assert_eq!(st, FdHessianStatus::Ok, "nagq={nagq}");
         let tse_fd = theta_se(&ws);
 
-        // The band applies to the SEs the caller sees, not to the raw
-        // covariance entries.
-        for j in 0..p {
-            let (a, b) = (cov_exact[(j, j)].sqrt(), cov_fd[(j, j)].sqrt());
-            assert!(
-                (a - b).abs() <= band * b.abs(),
-                "nagq={nagq} se[{j}]: exact {a} vs fd {b}"
-            );
-        }
-        for k in 0..ws.n_theta {
-            assert!(
-                (tse_exact[k] - tse_fd[k]).abs() <= band * tse_fd[k].abs(),
-                "nagq={nagq} theta_se[{k}]: exact {} vs fd {}",
-                tse_exact[k],
-                tse_fd[k]
-            );
-        }
+        // On the SEs the caller sees, not on the raw covariance entries.
+        let se = |c: &Mat<f64>| -> Vec<f64> { (0..p).map(|j| c[(j, j)].sqrt()).collect() };
+        assert_no_se(&se(&cov_exact), &se(&cov_fd), &format!("nagq={nagq} se"));
+        assert_no_se(&tse_exact, &tse_fd, &format!("nagq={nagq} theta_se"));
     }
 }
 
 /// The exact hyper-dual Hessian and the FD stencil agree on the structured
-/// extras path, to `validation/grid/tol.R`'s `se_hessian_rel` default band (1e-3).
+/// extras path.
 /// Three regimes, because they take three different tails: nested-only
 /// (`e = 0`, no tail), crossed with a scalar rank-1 downdate (`qc == 1`), and
 /// nested+crossed (`qc > 1`, whose f64 route is the panel downdate and whose
@@ -1246,8 +1205,7 @@ fn exact_hessian_matches_fd_on_fixture() {
 /// gap runs 2e-5 at θ̂ = 0.41, 1.1e-3 at θ̂ = 0.13 and 3.3e-3 at θ̂ = 0.08 — the
 /// stencil moving, not the exact side. The β SEs, which are what the
 /// validation dump's `se_hessian` reports, stay under 1e-4 across all of them.
-/// `pinned_crossed_theta_gets_the_exact_hessian` covers θ̂ = 0 exactly, with
-/// its own measured θ band.
+/// `pinned_crossed_theta_gets_the_exact_hessian` covers θ̂ = 0 exactly.
 #[test]
 fn exact_hessian_matches_fd_on_structured_fixture() {
     for (np, ncr, n_prim, n_rows, label) in [
@@ -1335,23 +1293,10 @@ fn exact_hessian_matches_fd_on_structured_fixture() {
         let tse_fd = theta_se(&ws);
         ws.fd.force_fd_hessian = false;
 
-        // Band = grid/tol.R's `se_hessian_rel` default (1e-3), applied to the SEs the
-        // caller sees, not to the raw covariance entries.
-        for j in 0..p {
-            let (a, b) = (cov_exact[(j, j)].sqrt(), cov_fd[(j, j)].sqrt());
-            assert!(
-                (a - b).abs() <= 1e-3 * b.abs(),
-                "{label} se[{j}]: exact {a} vs fd {b}"
-            );
-        }
-        for k in 0..ws.n_theta {
-            assert!(
-                (tse_exact[k] - tse_fd[k]).abs() <= 1e-3 * tse_fd[k].abs(),
-                "{label} theta_se[{k}]: exact {} vs fd {}",
-                tse_exact[k],
-                tse_fd[k]
-            );
-        }
+        // On the SEs the caller sees, not on the raw covariance entries.
+        let se = |c: &Mat<f64>| -> Vec<f64> { (0..p).map(|j| c[(j, j)].sqrt()).collect() };
+        assert_no_se(&se(&cov_exact), &se(&cov_fd), &format!("{label} se"));
+        assert_no_se(&tse_exact, &tse_fd, &format!("{label} theta_se"));
     }
 }
 
@@ -1441,12 +1386,13 @@ fn pinned_crossed_theta_gets_the_exact_hessian() {
         "crossed Hessian row is identically zero"
     );
     // The deviance is even in θ, so the true gradient entry at θ = 0 is 0; what
-    // is left is the PIRLS solve's own noise, measured at ~1.8e-6 on this
-    // fixture.
-    assert!(
-        grad[ti].abs() <= 1e-6,
-        "crossed gradient entry {} above the PIRLS noise floor",
-        grad[ti]
+    // is left is the PIRLS solve's own noise. Scale 1, a unit floor, since the
+    // reference is 0.
+    assert_no_se_on_scale(
+        &[grad[ti]],
+        &[0.0],
+        &[1.0],
+        "crossed gradient entry at θ = 0",
     );
 
     // Each exact arm sizes its own dual scratch — the assembled pass
@@ -1491,27 +1437,12 @@ fn pinned_crossed_theta_gets_the_exact_hessian() {
     let hess_fd_tt = ws.inference.hess_scratch[(ti, ti)];
     ws.fd.force_fd_hessian = false;
 
-    // β band = grid/tol.R's `se_hessian_rel` default (1e-3), on the SEs the caller
-    // sees rather than the raw covariance entries.
-    for j in 0..p {
-        let (a, b) = (cov_exact[(j, j)].sqrt(), cov_fd[(j, j)].sqrt());
-        assert!(
-            (a - b).abs() <= 1e-3 * b.abs(),
-            "se[{j}]: exact {a} vs fd {b}"
-        );
-    }
-    // The θ diagonal gets its OWN band, measured here rather than borrowed from
-    // `se_hessian_rel`: the stencil's θ step is absolute (`FD_STEP_BASE`), so
-    // its θ-block truncation error is at its worst at θ̂ = 0. Measured on this
-    // fixture 2026-09-05: exact 33.342022283730216, FD 33.33806766931957, a
-    // relative gap of 1.19e-4. Banded at 5e-4 — about four times the measured
-    // gap, and the whole computation is deterministic on a fixed fixture, so
-    // the margin is for a different microarchitecture, not for run-to-run
-    // noise.
-    assert!(
-        (hess_exact_tt - hess_fd_tt).abs() <= 5e-4 * hess_fd_tt.abs(),
-        "crossed hessian diagonal: exact {hess_exact_tt} vs fd {hess_fd_tt}"
-    );
+    // On the SEs the caller sees rather than the raw covariance entries.
+    let se = |c: &Mat<f64>| -> Vec<f64> { (0..p).map(|j| c[(j, j)].sqrt()).collect() };
+    assert_no_se(&se(&cov_exact), &se(&cov_fd), "se");
+    // The stencil's θ step is absolute (`FD_STEP_BASE`), so its θ-block
+    // truncation error is at its worst at θ̂ = 0: the FD side carries the gap.
+    assert_no_se(&[hess_exact_tt], &[hess_fd_tt], "crossed hessian diagonal");
 }
 
 /// Run `joint_hessian_cov` twice on the same converged workspace — serial
@@ -1769,15 +1700,13 @@ fn hessian_mode_t_sq_uses_joint_hessian_cov() {
     let se_rx = ws_rx.inference.var_diag[t1].sqrt();
 
     assert!(se_h > se_rx, "hessian SE {se_h} must exceed rx SE {se_rx}");
-    // Match the joint-Hessian kernel band (1e-5 ABSOLUTE on the covariance entries,
-    // achieved ~3.4e-7 against the artifact-free fixture) on the variance the
-    // dispatch wrote into ws.inference.var_diag — the band source is
-    // `joint_hessian_cov_matches_glmer_use_hessian_true`: change together.
-    let want_var = fx.vcov_hessian[t1][t1];
-    assert!(
-        (ws_h.inference.var_diag[t1] - want_var).abs() < 1e-5,
-        "hessian var {} must match fixture vcov_hessian diag {want_var}",
-        ws_h.inference.var_diag[t1]
+    // The variance the dispatch wrote into ws.inference.var_diag, against the
+    // fixture's `vcov_hessian` diagonal, as in
+    // `joint_hessian_cov_matches_glmer_use_hessian_true`.
+    assert_no_se(
+        &[ws_h.inference.var_diag[t1]],
+        &[fx.vcov_hessian[t1][t1]],
+        "hessian var vs fixture vcov_hessian diag",
     );
 }
 
@@ -1925,16 +1854,8 @@ fn fd_hessian_non_pd_falls_back_to_rx() {
         ),
         "β-only Schur must stay PD (well-conditioned β design)"
     );
-    for i in 0..p {
-        for j in 0..p {
-            assert!(
-                (cov[(i, j)] - rx[(i, j)]).abs() < 1e-10,
-                "cov[{i}][{j}] {} vs rx {}",
-                cov[(i, j)],
-                rx[(i, j)]
-            );
-        }
-    }
+    let entries = |m: &Mat<f64>| -> Vec<f64> { (0..p * p).map(|t| m[(t / p, t % p)]).collect() };
+    assert_exact(&entries(&cov), &entries(&rx), 1.0, "fallback cov vs rx");
 }
 
 /// τ²→0: the fit collapses to the plain IRLS fit (`glm.rs`).
@@ -2019,20 +1940,13 @@ fn fit_glmm_collapses_to_plain_irls_when_tau_negligible() {
         ColumnScaling::IDENTITY,
     );
     assert!(fit.converged);
-    assert!(
-        (ws.betas[1] - irls.0[1]).abs() < 1e-2,
-        "β̂₁ glmm {} vs irls {}",
-        ws.betas[1],
-        irls.0[1]
-    );
+    let se1 = ws.inference.var_diag[1].sqrt();
+    assert_within_se_own(&[ws.betas[1]], &[irls.0[1]], &[se1], "β̂₁ glmm vs irls");
     // GLMM z² is indexed by coefficient (ws.inference.t_sq[1] = slope = target 1); IRLS
-    // z² is indexed by target position (irls.1[0] = first target = slope).
-    assert!(
-        (ws.inference.t_sq[1].sqrt() - irls.1[0].sqrt()).abs() < 5e-2,
-        "z glmm {} vs irls {}",
-        ws.inference.t_sq[1].sqrt(),
-        irls.1[0].sqrt()
-    );
+    // z² is indexed by target position (irls.1[0] = first target = slope). The SE
+    // behind z = β̂/SE: z is gated through its two inputs.
+    let irls_se1 = irls.0[1].abs() / irls.1[0].sqrt();
+    assert_no_se(&[se1], &[irls_se1], "SE₁ glmm vs irls");
 }
 
 /// fit_glmm on the q_p=2 slope + crossed fixture, then the structured and the
@@ -2079,9 +1993,7 @@ fn fit_glmm_width_general_slope_and_crossed() {
     // does nothing. Five crossed levels (coprime to the eight primary ones, so
     // the groupings cross instead of nesting) and RE scales ×5 keep all four θ̂
     // off the boundary. The layouts take different outer routes (ExactProfile
-    // vs not), so agreement is carried through BOBYQA. Bands as in
-    // `fit::glmm_tests::fit_glmm_nb_random_slope_seed_lands_in_convergent_basin`:
-    // 1e-5 absolute on the deviance, 1e-3 relative on β̂ and the SEs.
+    // vs not), so this is a twin fit: two searches on one objective.
     let (xf64, y, ids, crossed_ids, cluster) = glmm_slope_crossed_dataset_sized(5, 5.0);
     let mut ws = GlmmWorkspace::for_cluster_spec(2, &cluster, n, &[1], 1);
     let fit = fit_glmm(
@@ -2120,27 +2032,16 @@ fn fit_glmm_width_general_slope_and_crossed() {
         ColumnScaling::IDENTITY,
     );
     assert!(fitp.converged, "packed layout must converge");
-    assert!(
-        (fit.deviance - fitp.deviance).abs() <= 1e-5,
-        "deviance structured {} vs packed {}",
-        fit.deviance,
-        fitp.deviance
+    assert_dev_close(fitp.deviance, fit.deviance, "deviance packed vs structured");
+    let se: Vec<f64> = (0..2).map(|j| ws.inference.var_diag[j].sqrt()).collect();
+    let sep: Vec<f64> = (0..2).map(|j| wsp.inference.var_diag[j].sqrt()).collect();
+    assert_within_se_own(
+        &wsp.betas[..2],
+        &ws.betas[..2],
+        &se,
+        "β packed vs structured",
     );
-    for j in 0..2 {
-        let (a, b) = (ws.betas[j], wsp.betas[j]);
-        assert!(
-            (a - b).abs() <= 1e-3 * a.abs().max(1.0),
-            "β[{j}] structured {a} vs packed {b}"
-        );
-        let (a, b) = (
-            ws.inference.var_diag[j].sqrt(),
-            wsp.inference.var_diag[j].sqrt(),
-        );
-        assert!(
-            (a - b).abs() <= 1e-3 * a,
-            "se[{j}] structured {a} vs packed {b}"
-        );
-    }
+    assert_no_se(&sep, &se, "se packed vs structured");
 }
 
 /// Warm-path zero-alloc lock — `#[ignore]` because `dhat::Profiler` measures
@@ -2416,18 +2317,12 @@ fn block_chol_and_solve_match_faer() {
     assert!(super::glmm_block_chol(&mut blk, q), "block should be PD");
     let mut x = b;
     super::glmm_block_solve(&blk, q, &mut x);
-    for r in 0..q {
-        assert!(
-            (x[r] - rhs[(r, 0)]).abs() < 1e-12,
-            "x[{r}] = {}, faer {}",
-            x[r],
-            rhs[(r, 0)]
-        );
-    }
+    let want: Vec<f64> = (0..q).map(|r| rhs[(r, 0)]).collect();
+    assert_exact(&x, &want, 1.0, "block solve vs faer");
     // log|A| from pivots = 2·Σ ln L[r,r] should match faer's.
     let logdet_helper: f64 = (0..q).map(|r| blk[r * q + r].ln()).sum::<f64>() * 2.0;
     let logdet_faer: f64 = (0..q).map(|r| ac.L()[(r, r)].ln()).sum::<f64>() * 2.0;
-    assert!((logdet_helper - logdet_faer).abs() < 1e-12);
+    assert_exact(&[logdet_helper], &[logdet_faer], 1.0, "log|A| vs faer");
 }
 
 /// Non-PD block ⇒ `glmm_block_chol` returns false (the module's failure surface).
@@ -2514,10 +2409,7 @@ fn blocked_laplace_matches_brute_force_intercept() {
             &[],
             80,
         );
-        assert!(
-            (got - want).abs() < 1e-6,
-            "blocked laplace ({layout}): got {got}, want {want}"
-        );
+        assert_exact(&[got], &[want], 1.0, &format!("blocked laplace ({layout})"));
     }
 }
 
@@ -2641,38 +2533,28 @@ fn blocked_pirls_matches_packed_slope_noextra() {
         );
 
         // Dense and blocked share the same lme4 step-halving backtrack and mixed
-        // stopping rule, so the paths agree to FP error: dev/pen/logdet 1e-9, u 1e-7.
+        // stopping rule, so the paths agree to FP error.
         assert_eq!(oracle.3, blocked.3, "{layout}: convergence flag");
-        assert!(
-            (oracle.0 - blocked.0).abs() < 1e-9,
-            "{layout} dev: packed {} blocked {}",
-            oracle.0,
-            blocked.0
-        );
-        assert!(
-            (oracle.1 - blocked.1).abs() < 1e-9,
-            "{layout} pen: packed {} blocked {}",
-            oracle.1,
-            blocked.1
-        );
-        assert!(
-            (oracle.2 - blocked.2).abs() < 1e-9,
-            "{layout} logdet: packed {} blocked {}",
-            oracle.2,
-            blocked.2
+        assert_exact(
+            &[blocked.0, blocked.1, blocked.2],
+            &[oracle.0, oracle.1, oracle.2],
+            1.0,
+            &format!("{layout} dev, pen, logdet: blocked vs packed"),
         );
         // `ws` is the packed layout, `ws2` the blocked one: index the packed `u`
         // through the primary block's component-major order.
         let (qq, ss) = (ws2.groupings.primary_q, ws2.groupings.n_primary);
-        for (c, &u2) in ws2.pirls.u[..k].iter().enumerate() {
-            let pc = packed_u_index(qq, ss, c);
-            assert!(
-                (ws.pirls.u[pc] - u2).abs() < 1e-7,
-                "{layout} u[{c}]: packed {} blocked {}",
-                ws.pirls.u[pc],
-                u2
-            );
-        }
+        let u_packed: Vec<f64> = (0..k)
+            .map(|c| ws.pirls.u[packed_u_index(qq, ss, c)])
+            .collect();
+        // The modes on the scale `max(1, max|û|)`: an entry can sit at 0.
+        let u_scale = vec![u_packed.iter().fold(1.0f64, |a, v| a.max(v.abs())); k];
+        assert_exact_on_scale(
+            &ws2.pirls.u[..k],
+            &u_packed,
+            &u_scale,
+            &format!("{layout} u: blocked vs packed"),
+        );
     }
 }
 
@@ -2789,14 +2671,12 @@ fn blocked_inference_matches_packed_slope_noextra() {
         fwd[i] = acc / sc.L()[(i, i)];
     }
     let var_packed: f64 = fwd.iter().map(|v| v * v).sum();
-    assert!(
-        (var_blocked - var_packed).abs() < 1e-8,
-        "var: blocked {var_blocked} packed {var_packed}"
-    );
     let tsq_packed = beta_blocked[1] * beta_blocked[1] / var_packed;
-    assert!(
-        (tsq_blocked - tsq_packed).abs() < 1e-6,
-        "z²: blocked {tsq_blocked} packed {tsq_packed}"
+    assert_exact(
+        &[var_blocked, tsq_blocked],
+        &[var_packed, tsq_packed],
+        1.0,
+        "var, z²: blocked vs packed",
     );
 }
 
@@ -2812,9 +2692,9 @@ fn blocked_inference_matches_packed_slope_noextra() {
 ///
 /// The fixture converges on a negative primary intercept diagonal, so the flip
 /// fires, and `k = 16` with `q_p = 2` makes the two orders disagree on 8 of the
-/// 16 entries — a gap of order 1 in û. The band is 1e-4 because it also has to
-/// absorb the honest displacement from the slope diagonal pinning to 0 between
-/// the seed and the re-eval, measured at 4.7e-7 here. `WaldSe::Rx` matters: the
+/// 16 entries — a gap of order 1 in û. The check is a SEARCH one because the
+/// slope diagonal pins to 0 between the seed and the re-eval, which moves û
+/// honestly. `WaldSe::Rx` matters: the
 /// Hessian arm's `joint_hessian_cov` reseeds `u_seed` from `ws.pirls.u` itself,
 /// which would make the comparison vacuous.
 #[test]
@@ -2853,15 +2733,14 @@ fn packed_fit_mode_seed_survives_sign_canonicalization() {
         ColumnScaling::IDENTITY,
     );
     assert!(fit.converged, "fixture must converge");
-    let (worst, at) = (0..ws.k)
-        .map(|i| ((ws.u_seed[i] - ws.pirls.u[i]).abs(), i))
-        .fold(
-            (0.0_f64, 0usize),
-            |acc, d| if d.0 > acc.0 { d } else { acc },
-        );
-    assert!(
-        worst < 1e-4,
-        "u_seed vs û(γ̂): worst |diff| {worst:.6e} at RE column {at}"
+    let k = ws.k;
+    // The modes on the scale `max(1, max|û|)`: an entry can sit at 0.
+    let u_scale = vec![ws.pirls.u[..k].iter().fold(1.0f64, |a, v| a.max(v.abs())); k];
+    assert_no_se_on_scale(
+        &ws.u_seed[..k],
+        &ws.pirls.u[..k],
+        &u_scale,
+        "u_seed vs û(γ̂)",
     );
 }
 
@@ -2979,10 +2858,7 @@ fn warm_start_objective_is_seed_independent() {
         80,
     );
     ws.fd.warm_seed_active = false;
-    assert!(
-        (cold - warm).abs() < 1e-6,
-        "objective seed-dependent: cold {cold} warm {warm}"
-    );
+    assert_dev_close(warm, cold, "objective, warm vs cold seed");
 }
 
 // -- Group G structured-solve armor (crossed/nested/crossed_nested, q_p=1) ----
@@ -3277,10 +3153,7 @@ fn structured_extras_laplace_matches_brute_force() {
         let want = brute_force_extras_laplace(
             theta_p, theta_n, theta_c, &beta, &xf64, &y, &ids, nested, crossed, 8, np, ncr,
         );
-        assert!(
-            (got - want).abs() < 1e-6,
-            "{label} dense laplace: got {got}, want {want}"
-        );
+        assert_exact(&[got], &[want], 1.0, &format!("{label} dense laplace"));
     }
 }
 
@@ -3315,10 +3188,7 @@ fn structured_slope_crossed_laplace_matches_brute_force() {
         m[(i, 2 * n_prim + crossed[i] as usize)] = theta[3];
     }
     let want = laplace_from_dense_m(&m, &beta, &xf64, &y);
-    assert!(
-        (got - want).abs() < 1e-6,
-        "slope_q2_crossed laplace: got {got}, want {want}"
-    );
+    assert_exact(&[got], &[want], 1.0, "slope_q2_crossed laplace");
 }
 
 /// A pin is a regression lock on a return no independent oracle reaches. A band
@@ -3328,23 +3198,18 @@ fn structured_slope_crossed_laplace_matches_brute_force() {
 /// as the two Profile-mode pins below record.
 ///
 /// A structured PIRLS return `(dev, pen, logdet, converged)` against its pin:
-/// the flag exactly, each float to 4ε relative. Not `==`: the same build gives
-/// the same bits, but libm's `exp`/`ln` and the SIMD backend differ across
-/// platforms, and on wasm32 (plain and `+simd128`) these returns land 1-2 ULP
-/// from the x86_64 pins.
-fn assert_pinned_return(got: (f64, f64, f64, bool), pin: (f64, f64, f64, bool), ctx: &str) {
-    let close = |a: f64, b: f64| (a - b).abs() <= 4.0 * f64::EPSILON * b.abs();
-    assert!(
-        got.3 == pin.3 && close(got.0, pin.0) && close(got.1, pin.1) && close(got.2, pin.2),
-        "{ctx}: structured return moved: got {got:?}, pin {pin:?}"
-    );
+/// the flag exactly, the floats through [`assert_pin`] (an iterative solve).
+#[track_caller]
+fn assert_pin_return(got: (f64, f64, f64, bool), pin: (f64, f64, f64, bool), ctx: &str) {
+    assert_eq!(got.3, pin.3, "{ctx}: converged flag");
+    assert_pin(&[got.0, got.1, got.2], &[pin.0, pin.1, pin.2], None, ctx);
 }
 
 /// Structured == packed on all three Group-G shapes, to FP error: drives
 /// `pirls_solve_packed` and `pirls_solve_blocked_extras` on the same design at
 /// the same θ / β from fresh scratch. The Schur reassociation is the same
-/// estimator. Bands mirror the no-extras blocked parity
-/// (`blocked_pirls_matches_packed_slope_noextra`): dev/pen/logdet 1e-9, u 1e-7.
+/// estimator, as in the no-extras blocked parity
+/// (`blocked_pirls_matches_packed_slope_noextra`).
 ///
 /// Parity only: what moves both sides is caught by the brute-force oracles at
 /// the same θ/β (`structured_extras_laplace_matches_brute_force` for the three
@@ -3491,41 +3356,30 @@ fn structured_extras_matches_packed() {
             )
         };
 
-        // 1e-9 on the three objective terms and 1e-7 on `u`: the structured
-        // path (`pirls_solve_blocked_extras`) shares the packed loop's
+        // The structured path (`pirls_solve_blocked_extras`) shares the packed loop's
         // step-halving backtrack, and when no halving fires both walk the same
         // iterate path, so they agree to FP error.
         assert_eq!(oracle.3, structured.3, "{label}: convergence flag");
-        assert!(
-            (oracle.0 - structured.0).abs() < 1e-9,
-            "{label} dev: packed {} structured {}",
-            oracle.0,
-            structured.0
-        );
-        assert!(
-            (oracle.1 - structured.1).abs() < 1e-9,
-            "{label} pen: packed {} structured {}",
-            oracle.1,
-            structured.1
-        );
-        assert!(
-            (oracle.2 - structured.2).abs() < 1e-9,
-            "{label} logdet: packed {} structured {}",
-            oracle.2,
-            structured.2
+        assert_exact(
+            &[structured.0, structured.1, structured.2],
+            &[oracle.0, oracle.1, oracle.2],
+            1.0,
+            &format!("{label} dev, pen, logdet: structured vs packed"),
         );
         // `ws` is the packed layout, `ws2` the structured one: index the packed
         // `u` through the primary block's component-major order.
         let (qq, ss) = (ws2.groupings.primary_q, ws2.groupings.n_primary);
-        for (c, &u2) in ws2.pirls.u[..k].iter().enumerate() {
-            let pc = packed_u_index(qq, ss, c);
-            assert!(
-                (ws.pirls.u[pc] - u2).abs() < 1e-7,
-                "{label} u[{c}]: packed {} structured {}",
-                ws.pirls.u[pc],
-                u2
-            );
-        }
+        let u_packed: Vec<f64> = (0..k)
+            .map(|c| ws.pirls.u[packed_u_index(qq, ss, c)])
+            .collect();
+        // The modes on the scale `max(1, max|û|)`: an entry can sit at 0.
+        let u_scale = vec![u_packed.iter().fold(1.0f64, |a, v| a.max(v.abs())); k];
+        assert_exact_on_scale(
+            &ws2.pirls.u[..k],
+            &u_packed,
+            &u_scale,
+            &format!("{label} u: structured vs packed"),
+        );
     }
 
     // q_p=2 case: every shape above is q_p=1 (intercept-only primary), so none
@@ -3679,36 +3533,26 @@ fn structured_extras_matches_packed() {
         };
 
         assert_eq!(oracle.3, structured.3, "{label}: convergence flag");
-        assert!(
-            (oracle.0 - structured.0).abs() < 1e-9,
-            "{label} dev: packed {} structured {}",
-            oracle.0,
-            structured.0
-        );
-        assert!(
-            (oracle.1 - structured.1).abs() < 1e-9,
-            "{label} pen: packed {} structured {}",
-            oracle.1,
-            structured.1
-        );
-        assert!(
-            (oracle.2 - structured.2).abs() < 1e-9,
-            "{label} logdet: packed {} structured {}",
-            oracle.2,
-            structured.2
+        assert_exact(
+            &[structured.0, structured.1, structured.2],
+            &[oracle.0, oracle.1, oracle.2],
+            1.0,
+            &format!("{label} dev, pen, logdet: structured vs packed"),
         );
         // `ws` is the packed layout, `ws2` the structured one: index the packed
         // `u` through the primary block's component-major order.
         let (qq, ss) = (ws2.groupings.primary_q, ws2.groupings.n_primary);
-        for (c, &u2) in ws2.pirls.u[..k].iter().enumerate() {
-            let pc = packed_u_index(qq, ss, c);
-            assert!(
-                (ws.pirls.u[pc] - u2).abs() < 1e-7,
-                "{label} u[{c}]: packed {} structured {}",
-                ws.pirls.u[pc],
-                u2
-            );
-        }
+        let u_packed: Vec<f64> = (0..k)
+            .map(|c| ws.pirls.u[packed_u_index(qq, ss, c)])
+            .collect();
+        // The modes on the scale `max(1, max|û|)`: an entry can sit at 0.
+        let u_scale = vec![u_packed.iter().fold(1.0f64, |a, v| a.max(v.abs())); k];
+        assert_exact_on_scale(
+            &ws2.pirls.u[..k],
+            &u_packed,
+            &u_scale,
+            &format!("{label} u: structured vs packed"),
+        );
     }
 }
 
@@ -3720,18 +3564,14 @@ fn structured_extras_matches_packed() {
 /// the factor to the same dense Crout, so any disagreement is the downdate alone.
 ///
 /// - `crossed_nested` (np=2 ⇒ qc=3): the real panel-vs-scalar oracle. `use_panel`
-///   actually exercises the panel path; bands mirror
-///   `structured_extras_matches_packed` (dev/pen/logdet 1e-9, u 1e-7) to absorb the
-///   panel's downdate reassociation.
+///   actually exercises the panel path; the panel's downdate reassociation
+///   leaves round-off, as in `structured_extras_matches_packed`.
 /// - `crossed` (np=0 ⇒ qc=1): a routing smoke check. Both runs take the scalar
 ///   arm (qc==1 routes there regardless of `ss`), so they run identical code and
-///   agree bit-exact — the band tightens to `== 0.0`.
+///   agree bit-exact.
 #[test]
 fn structured_panel_downdate_matches_scalar() {
     for (np, ncr, label) in [(0usize, 6usize, "crossed"), (2, 6, "crossed_nested")] {
-        // qc == 1 (np == 0) ⇒ both runs are the same scalar arm ⇒ bit-exact.
-        let tol = if np == 0 { 0.0 } else { 1e-9 };
-        let u_tol = if np == 0 { 0.0 } else { 1e-7 };
         let (xf64, y, ids, extra_ids, cluster) = glmm_extras_q1_dataset(np, ncr);
         let n = y.len();
         let mut theta = vec![0.5_f64];
@@ -3820,29 +3660,16 @@ fn structured_panel_downdate_matches_scalar() {
         let (scalar, u_scalar) = run(false);
         let (panel, u_panel) = run(true);
         assert_eq!(scalar.3, panel.3, "{label}: convergence flag");
-        assert!(
-            (scalar.0 - panel.0).abs() <= tol,
-            "{label} dev: scalar {} panel {}",
-            scalar.0,
-            panel.0
-        );
-        assert!(
-            (scalar.1 - panel.1).abs() <= tol,
-            "{label} pen: scalar {} panel {}",
-            scalar.1,
-            panel.1
-        );
-        assert!(
-            (scalar.2 - panel.2).abs() <= tol,
-            "{label} logdet: scalar {} panel {}",
-            scalar.2,
-            panel.2
-        );
-        for (c, (a, b)) in u_scalar.iter().zip(u_panel.iter()).enumerate() {
-            assert!(
-                (a - b).abs() <= u_tol,
-                "{label} u[{c}]: scalar {a} panel {b}"
-            );
+        let (sv, pv) = ([scalar.0, scalar.1, scalar.2], [panel.0, panel.1, panel.2]);
+        if np == 0 {
+            // qc == 1: both runs are the same scalar arm, so the same bits.
+            assert_eq!(pv, sv, "{label} dev, pen, logdet");
+            assert_eq!(u_panel, u_scalar, "{label} u");
+        } else {
+            assert_exact(&pv, &sv, 1.0, &format!("{label} dev, pen, logdet"));
+            // The modes on the scale `max(1, max|û|)`: an entry can sit at 0.
+            let u_scale = vec![u_scalar.iter().fold(1.0f64, |a, v| a.max(v.abs())); u_scalar.len()];
+            assert_exact_on_scale(&u_panel, &u_scalar, &u_scale, &format!("{label} u"));
         }
     }
 }
@@ -3992,8 +3819,8 @@ fn structured_cold_start_overshoot_is_finite() {
 
 /// Runs one GLMM shape through `fit_glmm` both ways — single-stage
 /// (`outer_search = OuterSearch::Joint`) and the shape's default route — and
-/// asserts the two optimizer paths land on the same optimum within the ORACLE
-/// tolerances (β̂: beta_rel 1e-3; θ̂: abs+rel 1e-3 band; τ̂²: stddev_rel 1e-3).
+/// asserts the two optimizer paths land on the same optimum: a twin fit, so β̂
+/// within the own-SE band and θ̂, τ̂² within the no-SE band.
 /// Returns `(n_eval_single, n_eval_two)` for the baseline-doc print (the
 /// eval-count win is a separate, measured concern; it is NOT gated here). Both
 /// workspaces are built fresh from the same spec/data; only `outer_search`
@@ -4050,29 +3877,24 @@ fn assert_two_stage_matches_single(
     assert!(fit2.converged, "{label}: two-stage fit must converge");
 
     let nt = ws1.n_theta;
-    for j in 0..p {
-        let (a, b) = (ws1.betas[j], ws2.betas[j]);
-        let rel = (a - b).abs() / a.abs().max(1e-6);
-        assert!(
-            rel < 1e-3,
-            "{label}: β[{j}] single {a} vs two-stage {b} (rel {rel})"
-        );
-    }
-    for t in 0..nt {
-        let (a, b) = (ws1.params[t], ws2.params[t]);
-        // abs+rel band: θ can pin at 0 or sit near the boundary where a pure
-        // relative test is ill-conditioned.
-        assert!(
-            (a - b).abs() < 1e-3 * (1.0 + a.abs()),
-            "{label}: θ[{t}] single {a} vs two-stage {b}"
-        );
-    }
-    let (ta, tb) = (ws1.params[0].powi(2), ws2.params[0].powi(2));
-    let trel = (ta - tb).abs() / ta.abs().max(1e-6);
-    assert!(
-        trel < 1e-3,
-        "{label}: τ² single {ta} vs two-stage {tb} (rel {trel})"
+    let se: Vec<f64> = (0..p).map(|j| ws1.inference.vcov[(j, j)].sqrt()).collect();
+    assert_within_se_own(
+        &ws2.betas[..p],
+        &ws1.betas[..p],
+        &se,
+        &format!("{label}: β"),
     );
+    // θ on the scale `1 + |θ|`: θ can pin at 0 or sit near the boundary where a
+    // pure relative test is ill-conditioned.
+    let theta_scale: Vec<f64> = ws1.params[..nt].iter().map(|a| 1.0 + a.abs()).collect();
+    assert_no_se_on_scale(
+        &ws2.params[..nt],
+        &ws1.params[..nt],
+        &theta_scale,
+        &format!("{label}: θ"),
+    );
+    let (ta, tb) = (ws1.params[0].powi(2), ws2.params[0].powi(2));
+    assert_no_se_on_scale(&[tb], &[ta], &[ta.abs().max(1e-6)], &format!("{label}: τ²"));
     (fit1.n_eval, fit2.n_eval)
 }
 
@@ -4229,10 +4051,7 @@ fn exact_profile_value_equals_fixed_mode_value_at_profiled_beta() {
         BetaMode::Fixed,
         &mut ctrs,
     );
-    assert!(
-        (prof - fixed).abs() < 1e-6 * (1.0 + fixed.abs()),
-        "profile {prof} vs fixed {fixed}"
-    );
+    assert_dev_close(prof, fixed, "profile vs fixed");
 }
 
 /// Builds the fixture's workspace (blocked on the no-extras cells, structured
@@ -4293,18 +4112,33 @@ fn assert_exact_profile_is_beta_minimum_ws(
         "{label}: β-only BOBYQA"
     );
     let joint_min = out.f;
-    assert!(
-        prof - joint_min < 1e-7 * (1.0 + joint_min.abs()),
-        "{label}: profile {prof} above β-minimum {joint_min}"
+    assert_dev_close(prof, joint_min, &format!("{label}: profile vs β-minimum"));
+    // β's SE at this θ from the curvature of the Fixed-mode deviance,
+    // `SE_j = √(2 / ∂²D/∂β_j²)`: the conditional SE, no larger than the
+    // marginal one, so the band is no looser than SEARCH_SE_OWN.
+    let mut dev_at = |ws: &mut GlmmWorkspace, b: &[f64]| {
+        ws.params[n_theta..n_theta + p].copy_from_slice(b);
+        ws.pirls.u.fill(0.0);
+        laplace_deviance_ws(ws, x, y, ids, extra, n, BetaMode::Fixed, &mut ctrs)
+    };
+    let d0 = dev_at(ws, &b0);
+    let se: Vec<f64> = (0..p)
+        .map(|j| {
+            let h = 1e-3 * b0[j].abs().max(1.0);
+            let mut b = b0.clone();
+            b[j] = b0[j] + h;
+            let up = dev_at(ws, &b);
+            b[j] = b0[j] - h;
+            let dn = dev_at(ws, &b);
+            (2.0 * h * h / (up - 2.0 * d0 + dn)).sqrt()
+        })
+        .collect();
+    assert_within_se_own(
+        &beta_hat,
+        &b0,
+        &se,
+        &format!("{label}: β̂ profile vs bobyqa"),
     );
-    for j in 0..p {
-        assert!(
-            (beta_hat[j] - b0[j]).abs() < 1e-4,
-            "{label}: β̂[{j}] profile {} vs bobyqa {}",
-            beta_hat[j],
-            b0[j]
-        );
-    }
 }
 
 /// The structured-extras twin of `assert_exact_profile_is_beta_minimum`:
@@ -4431,11 +4265,17 @@ fn assert_border_curvature_matches_fd(
         .flat_map(|j| (0..p).map(move |k| (j, k)))
         .map(|(j, k)| fd[(j, k)].abs())
         .fold(0.0_f64, f64::max);
+    // A named band relative to the largest entry: `S_β` alone misses by 2.1e-4
+    // or more, which the no-SE class band would not see. The central mixed
+    // difference at h = 3e-4 of a profile solved at τ = 1e-13 carries noise of
+    // about τ·|f|/h² ≈ 1.1e-6·|f|, with |f|/max|f''| ≤ 11 on these fixtures,
+    // plus a truncation of h² ≈ 9e-8: 1.2e-5, rounded up.
+    const BORDER_FD_REL: f64 = 2e-5;
     if structured && e > 0 {
         // Smallest eigenvalue of bound − FD at least −band ⇔ bound − FD +
         // band·I is positive definite.
         let d = Mat::<f64>::from_fn(p, p, |j, k| {
-            curv[(j, k)] - fd[(j, k)] + if j == k { 1e-5 * scale } else { 0.0 }
+            curv[(j, k)] - fd[(j, k)] + if j == k { BORDER_FD_REL * scale } else { 0.0 }
         });
         assert!(
             d.as_ref().llt(faer::Side::Lower).is_ok(),
@@ -4444,16 +4284,13 @@ fn assert_border_curvature_matches_fd(
         );
         return;
     }
-    for j in 0..p {
-        for k in 0..p {
-            assert!(
-                (curv[(j, k)] - fd[(j, k)]).abs() <= 1e-5 * scale,
-                "{label}: border curvature [{j},{k}] {} vs FD of the profile {} (scale {scale})",
-                curv[(j, k)],
-                fd[(j, k)]
-            );
-        }
-    }
+    let entries = |m: &Mat<f64>| -> Vec<f64> { (0..p * p).map(|t| m[(t / p, t % p)]).collect() };
+    assert_abs(
+        &entries(&curv),
+        &entries(&fd),
+        BORDER_FD_REL * scale,
+        &format!("{label}: border curvature vs FD of the profile"),
+    );
 }
 
 #[test]
@@ -4607,9 +4444,10 @@ fn assert_exact_profile_warm_start(
             hi_warm.is_finite(),
             "{label}: warm start {theta_lo} -> {theta_hi}: got {hi_warm}, cold gives {hi_cold}"
         );
-        assert!(
-            (hi_warm - hi_cold).abs() < 1e-6 * (1.0 + hi_cold.abs()),
-            "{label}: warm start {theta_lo} -> {theta_hi}: warm {hi_warm} vs cold {hi_cold}"
+        assert_dev_close(
+            hi_warm,
+            hi_cold,
+            &format!("{label}: warm start {theta_lo} -> {theta_hi}, warm vs cold"),
         );
     }
 }
@@ -4777,14 +4615,12 @@ fn structured_inference_matches_packed() {
             fwd[i] = acc / sc.L()[(i, i)];
         }
         let var_packed: f64 = fwd.iter().map(|v| v * v).sum();
-        assert!(
-            (var_structured - var_packed).abs() < 1e-8,
-            "{label} var: structured {var_structured} packed {var_packed}"
-        );
         let tsq_packed = beta1 * beta1 / var_packed;
-        assert!(
-            (tsq_structured - tsq_packed).abs() < 1e-6,
-            "{label} z²: structured {tsq_structured} packed {tsq_packed}"
+        assert_exact(
+            &[var_structured, tsq_structured],
+            &[var_packed, tsq_packed],
+            1.0,
+            &format!("{label} var, z²: structured vs packed"),
         );
     }
 }
@@ -5226,12 +5062,12 @@ fn pirls_structured_profile_beta_reaches_pql_stationarity() {
         )
     };
     assert!(out.3, "Profile-mode structured solve must converge");
-    // Pinned (`assert_pinned_return` states the contract); the
+    // Pinned (`assert_pin_return` states the contract); the
     // stationarity bound below is a 1e-6·n band and cannot see a small move.
     // Re-pinned 2026-11-18: `log|A|` summed as `ln_1p` of each pivot's excess
     // moved the first float by 4 ULP (259.10917864477506 before; the same new
     // bits on x86_64 and aarch64, wasm32 within 1 ULP), `converged` unchanged.
-    assert_pinned_return(
+    assert_pin_return(
         out,
         (
             259.1091786447753,
@@ -5465,23 +5301,21 @@ fn structured_profile_beta_matches_packed_profile() {
         )
     };
     assert!(structured.3, "structured Profile solve must converge");
-    // Pinned (`assert_pinned_return` states the contract); the
+    // Pinned (`assert_pin_return` states the contract); the
     // β comparison below is a 1e-8 relative band and cannot see a small move.
-    assert_pinned_return(
+    assert_pin_return(
         structured,
         (124.6931434447742, 2.7692222052497986, 3.7225226795925, true),
         "Profile structured vs packed",
     );
 
-    for j in 0..p {
-        let rel = (beta_packed[j] - beta_str[j]).abs() / beta_packed[j].abs().max(1.0);
-        assert!(
-            rel < 1e-8,
-            "Profile β[{j}] cross-variant: packed {} structured {} (rel {rel:.2e})",
-            beta_packed[j],
-            beta_str[j]
-        );
-    }
+    let beta_scale: Vec<f64> = beta_packed.iter().map(|b| b.abs().max(1.0)).collect();
+    assert_exact_on_scale(
+        &beta_str,
+        &beta_packed,
+        &beta_scale,
+        "Profile β structured vs packed",
+    );
 }
 
 /// The structured layout keeps one crossed value per slot
@@ -5538,9 +5372,11 @@ fn structured_first_pinned_crossed_theta_matches_packed() {
             d_str.is_finite() && d_pk.is_finite(),
             "{label}: {d_str} {d_pk}"
         );
-        assert!(
-            (d_str - d_pk).abs() <= 1e-9 * d_pk.abs().max(1.0),
-            "{label}: structured {d_str} vs packed {d_pk}"
+        assert_exact(
+            &[d_str],
+            &[d_pk],
+            1.0,
+            &format!("{label}: structured vs packed"),
         );
         assert_eq!(
             d_str,
@@ -5770,19 +5606,20 @@ fn fit_glmm_se_failure_keeps_the_estimates() {
                 );
             }
         }
-        assert!(
-            (fit.deviance - reference.deviance).abs() < 1e-8 * reference.deviance,
-            "{wald:?}: deviance {} against {}",
+        assert_dev_close(
             fit.deviance,
-            reference.deviance
+            reference.deviance,
+            &format!("{wald:?}: deviance"),
         );
-        for j in 0..2 {
-            let (a, b) = (ws.betas[j], ref_ws.betas[j]);
-            assert!(
-                (a - b).abs() < 1e-3 * b.abs(),
-                "{wald:?}: β[{j}] {a} against {b}"
-            );
-        }
+        let se: Vec<f64> = (0..2)
+            .map(|j| ref_ws.inference.var_diag[j].sqrt())
+            .collect();
+        assert_within_se_own(
+            &ws.betas[..2],
+            &ref_ws.betas[..2],
+            &se,
+            &format!("{wald:?}: β"),
+        );
     }
 }
 
@@ -5822,6 +5659,10 @@ fn entangled_logit_fixture() -> (Mat<f64>, Mat<f64>, Vec<f64>, Vec<u32>, f64, Si
     };
     (x, xr, y, ids, delta, spec)
 }
+
+/// κ = cond(X) of [`entangled_logit_fixture`]'s `X` (numpy, raw and
+/// standardized alike), the condition the EXACT × κ checks below scale by.
+const ENTANGLED_KAPPA: f64 = 2.2e6;
 
 /// The joint Wald over all three coefficients, `β'·Cov⁻¹·β`, does not depend
 /// on the parametrization, so on [`entangled_logit_fixture`] it is computed on
@@ -5882,21 +5723,13 @@ fn rx_schur_on_entangled_columns_keeps_its_digits() {
         &mut cov
     ));
     let reference = cov[(2, 2)] / (delta * delta);
-    assert!(
-        (var - reference).abs() <= 1e-9 * reference,
-        "Var(β₂) {var} against {reference} (rel {:e})",
-        (var - reference).abs() / reference
-    );
+    assert_exact(&[var], &[reference], ENTANGLED_KAPPA, "Var(β₂)");
     let beta = [ws.betas[0], ws.betas[1], ws.betas[2]];
     let w = entangled_wald_reference(&cov, beta, delta);
-    assert!(
-        (fit.joint_t_sq - w).abs() <= 1e-9 * w,
-        "joint Wald {} against {w}",
-        fit.joint_t_sq
-    );
+    assert_exact(&[fit.joint_t_sq], &[w], ENTANGLED_KAPPA, "joint Wald");
     // The Hessian arm's Rx fallback reads its joint Wald off the root
     // `rx_cov_into` leaves in `cov_root`; a Cholesky of the covariance itself
-    // misses by about `cond(X)²·ε` (1e-5 here).
+    // misses by up to about `cond(X)²·ε` (1e-3 here).
     let mut raw = Mat::<f64>::zeros(3, 3);
     assert!(rx_cov_into(
         &mut ws,
@@ -5917,10 +5750,7 @@ fn rx_schur_on_entangled_columns_keeps_its_digits() {
         qr.as_mut(),
         &mut z,
     );
-    assert!(
-        (w_root - w).abs() <= 1e-9 * w,
-        "Rx-fallback joint Wald {w_root} against {w}"
-    );
+    assert_exact(&[w_root], &[w], ENTANGLED_KAPPA, "Rx-fallback joint Wald");
 }
 
 /// The joint-Hessian standard errors on a nearly collinear design keep their
@@ -5928,7 +5758,7 @@ fn rx_schur_on_entangled_columns_keeps_its_digits() {
 /// joint Wald must equal those of the well-conditioned design `[1, a, b]` at
 /// the same point (`joint_hessian_cov` on that design with β mapped to it).
 /// The Hessian's β block is a Gram in `X`, so on `X` itself it misses by
-/// about `cond(X)²·ε` (5e-4 here); `joint_hessian_cov` takes it in the
+/// up to about `cond(X)²·ε` (1e-3 here); `joint_hessian_cov` takes it in the
 /// search's own coordinates `β̃ = Lᵀβ` instead. Twice: on the blocked layout,
 /// and on the packed-row one with a random slope on `a` (column 1 of both
 /// designs), whose kernels must read that slope from `z_buf`, never from the
@@ -5980,19 +5810,18 @@ fn hessian_se_on_entangled_columns_keeps_its_digits() {
             cov[(1, 1)] - 2.0 * cov[(1, 2)] / delta + cov[(2, 2)] / (delta * delta),
             cov[(2, 2)] / (delta * delta),
         ];
-        for (j, &r) in reference.iter().enumerate() {
-            let v = ws.inference.var_diag[j];
-            assert!(
-                (v - r).abs() <= 1e-9 * r,
-                "{layout:?}: Var(β{j}) {v} against {r} (rel {:e})",
-                (v - r).abs() / r
-            );
-        }
+        assert_exact(
+            &ws.inference.var_diag[..3],
+            &reference,
+            ENTANGLED_KAPPA,
+            &format!("{layout:?}: Var(β)"),
+        );
         let w = entangled_wald_reference(&cov, beta, delta);
-        assert!(
-            (fit.joint_t_sq - w).abs() <= 1e-9 * w,
-            "{layout:?}: joint Wald {} against {w}",
-            fit.joint_t_sq
+        assert_exact(
+            &[fit.joint_t_sq],
+            &[w],
+            ENTANGLED_KAPPA,
+            &format!("{layout:?}: joint Wald"),
         );
     }
 }
@@ -6096,28 +5925,23 @@ fn assert_two_stage_adversarial(
     // Finite-but-wrong catch: when single-stage also converged, the two paths must
     // land on the same optimum at oracle tolerances.
     if fit1.converged {
-        for j in 0..p {
-            let (a, b) = (ws1.betas[j], ws2.betas[j]);
-            let rel = (a - b).abs() / a.abs().max(1e-6);
-            assert!(
-                rel < 1e-3,
-                "{label}: β[{j}] single {a} vs two-stage {b} (rel {rel})"
-            );
-        }
-        let nt = ws1.n_theta;
-        for t in 0..nt {
-            let (a, b) = (ws1.params[t], ws2.params[t]);
-            assert!(
-                (a - b).abs() < 1e-3 * (1.0 + a.abs()),
-                "{label}: θ[{t}] single {a} vs two-stage {b}"
-            );
-        }
-        let (ta, tb) = (ws1.params[0].powi(2), ws2.params[0].powi(2));
-        let trel = (ta - tb).abs() / ta.abs().max(1e-6);
-        assert!(
-            trel < 1e-3,
-            "{label}: τ² single {ta} vs two-stage {tb} (rel {trel})"
+        let se: Vec<f64> = (0..p).map(|j| ws1.inference.vcov[(j, j)].sqrt()).collect();
+        assert_within_se_own(
+            &ws2.betas[..p],
+            &ws1.betas[..p],
+            &se,
+            &format!("{label}: β"),
         );
+        let nt = ws1.n_theta;
+        let theta_scale: Vec<f64> = ws1.params[..nt].iter().map(|a| 1.0 + a.abs()).collect();
+        assert_no_se_on_scale(
+            &ws2.params[..nt],
+            &ws1.params[..nt],
+            &theta_scale,
+            &format!("{label}: θ"),
+        );
+        let (ta, tb) = (ws1.params[0].powi(2), ws2.params[0].powi(2));
+        assert_no_se_on_scale(&[tb], &[ta], &[ta.abs().max(1e-6)], &format!("{label}: τ²"));
     }
 }
 
@@ -6153,7 +5977,7 @@ fn two_stage_adversarial_bad_theta_start() {
 /// dense solve must survive. `fit_glmm` runs no rank-deficiency salvage (that lives
 /// in `fit_checked`), so this hits the ill-conditioned kernel directly. The
 /// `ExactProfile` attempt fails and the `PqlThenJoint` fallback's search
-/// converges to the `Joint` optimum (deviance equal to ~1e-11, β₁ ≈ −β₂ ≈
+/// converges to the `Joint` optimum (deviance equal to ~1e-8, β₁ ≈ −β₂ ≈
 /// 1.45e7: the near-duplicate column's own coefficient). The β Schur
 /// complement is singular to rounding there, so whether its Cholesky succeeds
 /// is round-off between points a few 1e-6 apart in β; a failure NaNs the SEs
@@ -6720,8 +6544,8 @@ const MASKED_GATE_CELLS: &[(Family, &str)] = &[
 /// stencil of the SAME blocked Laplace deviance `laplace_gradient`
 /// differentiates. Step: `h = 1e-5` absolute on θ, `1e-5·max(1, |β_k|)` on β
 /// (`FD_STEP_BASE`'s asymmetry is calibrated against the FD-Hessian noise
-/// floor, not a first difference — this uses its own steps). Band: 1e-6
-/// relative. Both run at the CALLER's `ws.fd.pirls_tol_override` (the gate sets
+/// floor, not a first difference — this uses its own steps). SEARCH, no SE (an
+/// FD derivative), on the scale `max(1, |FD|)`. Both run at the CALLER's `ws.fd.pirls_tol_override` (the gate sets
 /// `Some(1e-12)` — see `dual_gradient_matches_central_fd_per_family_and_shape`'s
 /// doc comment for why the tolerance is tightened this far). On a masked
 /// workspace each draw has its structural θ entries zeroed, and only the free
@@ -6773,8 +6597,8 @@ fn assert_dual_gradient_matches_fd(
             // the same `mixed` to 1e-12 while `u` itself, and so the deviance
             // AT A DIFFERENT NEARBY θ, differ by more than that. Measured: on
             // this cell (Binomial-cloglog), an un-reset `u` puts the FD/dual
-            // gap as high as ~1.5e-6 relative (over the 1e-6 band); resetting
-            // to zero here brings every draw back to ~1e-9.
+            // gap as high as ~1.5e-6 relative; resetting to zero here brings
+            // every draw back to ~1e-9.
             for v in ws.pirls.u[..kk].iter_mut() {
                 *v = 0.0;
             }
@@ -6789,10 +6613,11 @@ fn assert_dual_gradient_matches_fd(
             let fm = laplace_deviance_ws(ws, x, y, ids, extra_ids, n, BetaMode::Fixed, &mut ctrs);
             ws.params[k] = saved[k];
             let fd = (fp - fm) / (2.0 * h);
-            assert!(
-                (grad[k] - fd).abs() <= 1e-6 * fd.abs().max(1.0),
-                "{family:?}/{shape} coord {k}: dual {} vs fd {fd}",
-                grad[k]
+            assert_no_se_on_scale(
+                &[grad[k]],
+                &[fd],
+                &[fd.abs().max(1.0)],
+                &format!("{family:?}/{shape} coord {k}: dual vs fd"),
             );
             checks += 1;
         }
@@ -6854,8 +6679,8 @@ fn dual_gradient_matches_central_fd_per_family_and_shape() {
 /// oracle, per coordinate on every blocked and every structured-extras gate
 /// cell. Both differentiate the same Laplace objective at the same `ws.params`
 /// and the same tightened PIRLS tolerance, one through dual lanes and one
-/// through the explicit `F`/`G` adjoint, so they must agree to round-off — the
-/// band is `1e-10` relative, not the FD gates' `1e-6`.
+/// through the explicit `F`/`G` adjoint, so they must agree to round-off: EXACT
+/// on the scale `max(1, |g|)`.
 ///
 /// A gap at the `1e-7` scale rather than at round-off would be the assembly
 /// reading some η-dependent quantity at an iterate the kernel did not leave it
@@ -6863,7 +6688,6 @@ fn dual_gradient_matches_central_fd_per_family_and_shape() {
 /// here.
 #[test]
 fn assembled_gradient_matches_laplace_gradient() {
-    const BAND: f64 = 1e-10;
     let mut cells: Vec<(String, f64)> = Vec::new();
     for &(family, shape) in GRADIENT_GATE_CELLS {
         let (mut ws, x, y, ids, p, n) = fixture(family, shape);
@@ -6881,7 +6705,7 @@ fn assembled_gradient_matches_laplace_gradient() {
             shape,
             10,
             rng,
-            BAND,
+            None,
         );
         cells.push((format!("{family:?}/{shape}"), worst));
         ws.fd.pirls_tol_override = None;
@@ -6902,7 +6726,7 @@ fn assembled_gradient_matches_laplace_gradient() {
             shape,
             10,
             rng,
-            BAND,
+            None,
         );
         cells.push((format!("{family:?}/{shape}"), worst));
         ws.fd.pirls_tol_override = None;
@@ -6926,15 +6750,13 @@ fn assembled_gradient_matches_laplace_gradient() {
 /// Newton step (probit, cloglog, Gamma-log and NB-log cells; canonical logit
 /// and Poisson-log cells sit at 1e-14 either way).
 ///
-/// Band provenance, measured 2026-09-15 over all 30 gate cells: ten times the
-/// worst cell. The five worst are Gamma-Log/int1 7.24e-9,
-/// Binomial-Cloglog/nested2_crossed6 5.43e-9, Gamma-Log/crossed6 3.28e-9,
-/// Gamma-Log/nested2_crossed6 2.37e-9 and Binomial-Cloglog/nested2 2.11e-9;
-/// the rest of the non-canonical set runs 3.25e-13…8.49e-10, and every
-/// canonical cell sits at 1.25e-15…2.84e-14.
+/// The gap follows the PIRLS exit tolerance, so this is a SEARCH comparison,
+/// on the band `PIRLS_TOL_REL_NONCANON` relative to `max(1, |g|)`: PIRLS exits
+/// with its last step about √τ, so Newton leaves a mode error of about τ and
+/// the gradient is first order in it, while a factor lagging one step misses
+/// by about √τ ≈ 1e-4, which the no-SE class band would not see.
 #[test]
 fn assembled_gradient_matches_laplace_gradient_at_shipped_tolerance() {
-    const BAND: f64 = 7.3e-8;
     let mut cells: Vec<(String, f64)> = Vec::new();
     for &(family, shape) in GRADIENT_GATE_CELLS {
         let (mut ws, x, y, ids, p, n) = fixture(family, shape);
@@ -6951,7 +6773,7 @@ fn assembled_gradient_matches_laplace_gradient_at_shipped_tolerance() {
             shape,
             10,
             rng,
-            BAND,
+            Some(PIRLS_TOL_REL_NONCANON),
         );
         cells.push((format!("{family:?}/{shape}"), worst));
     }
@@ -6970,7 +6792,7 @@ fn assembled_gradient_matches_laplace_gradient_at_shipped_tolerance() {
             shape,
             10,
             rng,
-            BAND,
+            Some(PIRLS_TOL_REL_NONCANON),
         );
         cells.push((format!("{family:?}/{shape}"), worst));
     }
@@ -6981,8 +6803,9 @@ fn assembled_gradient_matches_laplace_gradient_at_shipped_tolerance() {
 
 /// Shared per-draw body of the assembled-gradient gate: `n_draws` fixed-seed θ
 /// (+ fixed β) draws, each compared coordinate by coordinate against
-/// `laplace_gradient` on the same parameters. Returns the worst relative gap
-/// seen over the whole cell.
+/// `laplace_gradient` on the same parameters, on the scale `max(1, |g|)`:
+/// EXACT with `band = None`, a named band otherwise. Returns the worst relative
+/// gap seen over the whole cell.
 #[allow(clippy::too_many_arguments)]
 fn assert_assembled_gradient_matches_laplace(
     ws: &mut GlmmWorkspace,
@@ -6996,7 +6819,7 @@ fn assert_assembled_gradient_matches_laplace(
     shape: &str,
     n_draws: usize,
     mut rng: FixedSeedTheta,
-    band: f64,
+    band: Option<f64>,
 ) -> f64 {
     let m = ws.n_theta + p;
     let mut worst = 0.0f64;
@@ -7011,15 +6834,18 @@ fn assert_assembled_gradient_matches_laplace(
         let mut got = vec![0.0; m];
         super::assembled::gradient_f64(ws, x, y, ids, extra_ids, p, n, &mut got)
             .unwrap_or_else(|| panic!("{family:?}/{shape}: the assembled gradient declined"));
+        let scale: Vec<f64> = want.iter().map(|w| w.abs().max(1.0)).collect();
         for c in 0..m {
-            let gap = (got[c] - want[c]).abs() / want[c].abs().max(1.0);
-            worst = worst.max(gap);
-            assert!(
-                gap <= band,
-                "{family:?}/{shape} coord {c}: assembled {} vs laplace_gradient {} (relative gap {gap:e})",
-                got[c],
-                want[c]
-            );
+            worst = worst.max((got[c] - want[c]).abs() / scale[c]);
+        }
+        let what = format!("{family:?}/{shape}: assembled vs laplace_gradient");
+        match band {
+            None => assert_exact_on_scale(&got, &want, &scale, &what),
+            Some(band) => {
+                let rel =
+                    |v: &[f64]| -> Vec<f64> { v.iter().zip(&scale).map(|(a, s)| a / s).collect() };
+                assert_abs(&rel(&got), &rel(&want), band, &what);
+            }
         }
     }
     worst
@@ -7083,11 +6909,10 @@ fn two_crossed_fixture(
 /// hyper-dual Hessian cannot go above that pass's own cap.
 ///
 /// Steps are the ones the gradient gates use — `1e-5` absolute on θ,
-/// `1e-5·max(1,|β_k|)` on β — and the band is the `1e-6` relative band the
-/// existing FD-of-gradient gate uses, at `pirls_tol_override = Some(1e-12)`.
+/// `1e-5·max(1,|β_k|)` on β — and the check is SEARCH, no SE (an FD
+/// derivative) on the scale `max(1, |FD|)`, at `pirls_tol_override = Some(1e-12)`.
 #[test]
 fn assembled_hessian_columns_match_fd_of_f64_gradient() {
-    const BAND: f64 = 1e-6;
     const DRAWS: usize = 3;
     let mut cells: Vec<(String, f64, f64)> = Vec::new();
     for &(family, shape) in GRADIENT_GATE_CELLS {
@@ -7107,7 +6932,6 @@ fn assembled_hessian_columns_match_fd_of_f64_gradient() {
             DRAWS,
             rng,
             &[],
-            BAND,
         );
         cells.push((format!("{family:?}/{shape}"), wt, wb));
         ws.fd.pirls_tol_override = None;
@@ -7129,7 +6953,6 @@ fn assembled_hessian_columns_match_fd_of_f64_gradient() {
             DRAWS,
             rng,
             &[],
-            BAND,
         );
         cells.push((format!("{family:?}/{shape}"), wt, wb));
         ws.fd.pirls_tol_override = None;
@@ -7168,7 +6991,6 @@ fn assembled_hessian_columns_match_fd_of_f64_gradient() {
             DRAWS,
             rng,
             &pinned,
-            BAND,
         );
         cells.push((format!("{family:?}/crossed6x4_pinned"), wt, wb));
         ws.fd.pirls_tol_override = None;
@@ -7200,7 +7022,6 @@ fn assembled_hessian_columns_match_fd_of_f64_gradient() {
             DRAWS,
             rng,
             &[],
-            BAND,
         );
         cells.push((format!("{family:?}/q2s_p14"), wt, wb));
         ws.fd.pirls_tol_override = None;
@@ -7234,7 +7055,6 @@ fn assert_assembled_hessian_columns_match_fd(
     // seeded, and the pinned grouping is what the seeded ones have to pair
     // around.
     pinned: &[usize],
-    band: f64,
 ) -> (f64, f64) {
     let n_theta = ws.n_theta;
     let m = n_theta + p;
@@ -7274,24 +7094,22 @@ fn assert_assembled_hessian_columns_match_fd(
         else {
             panic!("{family:?}/{shape}: the reference gradient declined")
         };
-        assert!(
-            (v_hess - v_grad).abs() <= 1e-9 * (1.0 + v_grad.abs()),
-            "{family:?}/{shape}: the chunked pass reports objective {v_hess}, \
-             the dual gradient reports {v_grad}"
+        assert_exact(
+            &[v_hess],
+            &[v_grad],
+            1.0,
+            &format!("{family:?}/{shape}: chunked-pass objective vs the dual gradient's"),
         );
         // And the gradient the pass writes on its FIRST chunk is the gradient,
         // entry by entry — the value alone would not catch a chunk that filled
         // `grad` from a different point.
-        for a in 0..m {
-            let gap = (hgrad[a] - gref[a]).abs() / gref[a].abs().max(1.0);
-            assert!(
-                gap <= 1e-9,
-                "{family:?}/{shape} coord {a}: the chunked pass's gradient {} vs \
-                 the dual gradient {} (relative gap {gap:e})",
-                hgrad[a],
-                gref[a]
-            );
-        }
+        let gscale: Vec<f64> = gref.iter().map(|g| g.abs().max(1.0)).collect();
+        assert_exact_on_scale(
+            &hgrad,
+            &gref,
+            &gscale,
+            &format!("{family:?}/{shape}: chunked-pass gradient vs the dual gradient"),
+        );
         for coord in 0..m {
             if pinned.contains(&coord) {
                 continue;
@@ -7333,10 +7151,11 @@ fn assert_assembled_hessian_columns_match_fd(
                 } else {
                     worst_beta = worst_beta.max(gap);
                 }
-                assert!(
-                    gap <= band,
-                    "{family:?}/{shape} column {coord} entry {a}: lane {} vs fd {fd} (relative gap {gap:e})",
-                    hess[(a, coord)]
+                assert_no_se_on_scale(
+                    &[hess[(a, coord)]],
+                    &[fd],
+                    &[fd.abs().max(1.0)],
+                    &format!("{family:?}/{shape} column {coord} entry {a}: lane vs fd"),
                 );
             }
         }
@@ -7413,8 +7232,8 @@ fn dual_gradient_matches_central_fd_chunked_above_n12() {
 /// fixed β) draws. `laplace_hessian`'s Hessian is checked against a central
 /// FD stencil of `laplace_gradient`'s ANALYTIC gradient — not a second
 /// difference of the deviance itself — matching how `laplace_hessian` is
-/// built (both objectives come off the same kernel calls). Step and band as
-/// the gradient gate above. Every gradient eval also cold-starts `ws.pirls.u` first
+/// built (both objectives come off the same kernel calls). Step as the
+/// gradient gate above; SEARCH, no SE on the scale `max(1, |FD|)`. Every gradient eval also cold-starts `ws.pirls.u` first
 /// (same reason as `assert_dual_gradient_matches_fd`'s directional evals: the
 /// `f64` mode solve underneath `laplace_gradient` warm-starts from whatever
 /// `ws.pirls.u` currently holds, and the plus/minus evals need to land in the same
@@ -7494,10 +7313,11 @@ fn assert_dual_hessian_matches_fd_of_gradient(
 
             for row in 0..m {
                 let fd = (grad_p[row] - grad_m[row]) / (2.0 * h);
-                assert!(
-                    (hess[(row, k)] - fd).abs() <= 1e-5 * fd.abs().max(1.0),
-                    "{family:?}/{shape} hess[{row}][{k}]: analytic {} vs fd-of-grad {fd}",
-                    hess[(row, k)]
+                assert_no_se_on_scale(
+                    &[hess[(row, k)]],
+                    &[fd],
+                    &[fd.abs().max(1.0)],
+                    &format!("{family:?}/{shape} hess[{row}][{k}]: analytic vs fd-of-grad"),
                 );
                 checks += 1;
             }
@@ -7601,7 +7421,7 @@ fn dual_hessian_matches_central_fd_of_gradient_padded_to_n12() {
 /// reference (`laplace_deviance_ws`) runs the production cached sparse tail
 /// while the dual gradient runs the dense generic one. The gate therefore
 /// covers the tail routing on top of the chain rule: the two are a
-/// reassociation of the same Cholesky, orders of magnitude inside the 1e-6
+/// reassociation of the same Cholesky, orders of magnitude inside the
 /// band. On the nested-only cell `StructuredSchur::new` returns `None`
 /// (`e == 0`) and both sides take the dense arm, which is the whole tail
 /// story there.
@@ -7658,11 +7478,14 @@ fn extras_fixture(
 /// stops short of the mode by about the square root of its band, which leaves
 /// the objective noisy at that level. The Laplace deviance at a fixed
 /// `(θ, β)`, solved from `û = 0` at a loose band (1e-6) and at a tight one
-/// (1e-13), must agree to 1e-12 relative, on the blocked, structured and
-/// packed layouts. Measured: Newton ≤ 2.1e-16 on every cell; Fisher scoring
-/// 3e-11 to 1.4e-9 on these fixtures.
+/// (1e-13), must agree to `NEWTON_REL`, on the blocked, structured and
+/// packed layouts.
 #[test]
 fn newton_pirls_lands_on_the_mode_at_a_loose_band() {
+    // ACCURACY, relative to `1 + |dev|`: Newton lands at round-off, and the
+    // deviance sum over the fixtures' n = 96 rows rounds to about n·ε ≈ 2e-14,
+    // below 1e-13; one decade above that.
+    const NEWTON_REL: f64 = 1e-12;
     let families = [
         Family::Binomial {
             link: BinomialLink::Probit,
@@ -7729,7 +7552,7 @@ fn newton_pirls_lands_on_the_mode_at_a_loose_band() {
             );
             let rel = (loose - tight).abs() / (1.0 + tight.abs());
             assert!(
-                rel < 1e-12,
+                rel < NEWTON_REL,
                 "{family:?} {layout}: the 1e-6 solve is {rel:.3e} relative off the 1e-13 one"
             );
         }
@@ -8086,8 +7909,8 @@ fn agq_dual_hessian_matches_central_fd() {
 /// buffer is `f64`, so the value `laplace_gradient` returns from its `Dual`
 /// evaluation is the generic loop's (compressed route included). Per
 /// `AGQ_GATE_CELLS` cell, at 10 draws and a 1e-12 PIRLS tolerance on both
-/// sides, the two agree to 1e-9 relative; the FD gate above sees the tiles
-/// only through 1e-6 bands. The cluster-outer arm of `scalar_sums` runs only in
+/// sides, the two agree to round-off; the FD gate above sees the tiles only
+/// through the no-SE band. The cluster-outer arm of `scalar_sums` runs only in
 /// a `parallel` build with `parallel_inner` set, so it is not reached here: its
 /// owner is `agq_cluster_outer_bit_identical_to_node_outer`.
 #[test]
@@ -8109,10 +7932,11 @@ fn agq_fast_route_value_matches_the_generic_dual_route() {
                     matches!(st, DerivStatus::NotConverged)
                 );
             };
-            let rel = (fast - generic).abs() / fast.abs().max(1.0);
-            assert!(
-                rel <= 1e-9,
-                "{family:?}/{shape} k={nagq} draw {draw}: fast {fast} generic {generic} (rel {rel:e})"
+            assert_exact_on_scale(
+                &[fast],
+                &[generic],
+                &[fast.abs().max(1.0)],
+                &format!("{family:?}/{shape} k={nagq} draw {draw}: fast vs generic"),
             );
         }
         ws.fd.pirls_tol_override = None;
@@ -8123,8 +7947,7 @@ fn agq_fast_route_value_matches_the_generic_dual_route() {
 /// same design from the same start: a full fit (stage-1 PQL border solves
 /// included) and the Rx SE, which `packed_schur_fill` builds from the dense
 /// `A` the sparse path expands after its final refresh. The two factor
-/// orders differ, so the agreement is round-off carried through BOBYQA: band
-/// 1e-6 relative on β̂ and the SEs, 1e-8 on the deviance.
+/// orders differ, and the round-off is carried through BOBYQA: a twin fit.
 #[test]
 fn packed_sparse_factor_matches_the_dense_one() {
     let (xf64, y, ids, crossed_ids, cluster) = glmm_slope_crossed_dataset();
@@ -8157,20 +7980,10 @@ fn packed_sparse_factor_matches_the_dense_one() {
     };
     let (dd, bd, vd) = run(false);
     let (ds, bs, vs) = run(true);
-    assert!(
-        (dd - ds).abs() <= 1e-8 * dd.abs(),
-        "deviance dense {dd} vs sparse {ds}"
-    );
-    for j in 0..2 {
-        assert!(
-            (bd[j] - bs[j]).abs() <= 1e-6 * bd[j].abs().max(1.0),
-            "β[{j}] {} vs {}",
-            bd[j],
-            bs[j]
-        );
-        let (a, b) = (vd[j].sqrt(), vs[j].sqrt());
-        assert!((a - b).abs() <= 1e-6 * a, "se[{j}] dense {a} vs sparse {b}");
-    }
+    assert_dev_close(ds, dd, "deviance sparse vs dense");
+    let (sd, ss): (Vec<f64>, Vec<f64>) = (0..2).map(|j| (vd[j].sqrt(), vs[j].sqrt())).unzip();
+    assert_within_se_own(&bs[..2], &bd[..2], &sd, "β sparse vs dense");
+    assert_no_se(&ss, &sd, "se sparse vs dense");
 }
 
 /// The Laplace objective's `log|A|` is the EXACT curvature of the conditional
@@ -8181,8 +7994,8 @@ fn packed_sparse_factor_matches_the_dense_one() {
 /// central second difference of the deviance in `u_f` (the clusters decouple),
 /// with no kernel code on the reference side. Probit, cloglog, NB/log and
 /// Gamma/log — the links where the two curvatures differ — plus logit as the
-/// canonical control. Band 1e-6 relative on `log|A|`: the O(h²) truncation of
-/// the stencil at h = 1e-4.
+/// canonical control. The stencil at h = 1e-4 carries an O(h²) truncation, so
+/// the check is SEARCH, no SE on `max(1, |log|A||)`.
 #[test]
 fn laplace_log_det_is_the_exact_curvature_at_the_mode() {
     let (n, s) = (60usize, 6usize);
@@ -8267,9 +8080,11 @@ fn laplace_log_det_is_the_exact_curvature_at_the_mode() {
             })
             .sum();
         let log_det = obj - dev_hat - pen;
-        assert!(
-            (log_det - log_det_ref).abs() <= 1e-6 * log_det_ref.abs().max(1.0),
-            "{family:?}: log|A| = {log_det} vs exact curvature {log_det_ref}"
+        assert_no_se_on_scale(
+            &[log_det],
+            &[log_det_ref],
+            &[log_det_ref.abs().max(1.0)],
+            &format!("{family:?}: log|A| vs exact curvature"),
         );
     }
 }
@@ -8293,10 +8108,11 @@ fn gamma_phi_box_edge_names_the_edge_it_sits_on() {
 /// error), and one adaptive node is the Laplace objective to round-off. On NB
 /// and probit — links where the exact curvature differs from Fisher — the node
 /// scale reads the factor the exit refresh leaves, `A_obs`, so the k = 1
-/// reduction holds with the exact-curvature `log|A|` too. The logit row holds
-/// the reduction on the canonical link at a tighter band; the scalar k = 1 node
-/// sums dev_resid and an `expm1` node term where Laplace sums dev/pen and 2·logdet, so
-/// the two agree to a relative tolerance, not bitwise.
+/// reduction holds with the exact-curvature `log|A|` too; the logit row holds
+/// it on the canonical link. The scalar k = 1 node sums dev_resid and an
+/// `expm1` node term where Laplace sums dev/pen and 2·logdet, so the two agree
+/// to round-off, not bitwise. The ladder gaps are quadrature truncation
+/// between different objectives, so they keep named bands.
 #[test]
 fn agq_nb_ladder_converges_and_one_node_is_laplace() {
     let (n, s) = (60usize, 6usize);
@@ -8307,27 +8123,29 @@ fn agq_nb_ladder_converges_and_one_node_is_laplace() {
         x[(i, 1)] = ((i * 7) % 11) as f64 / 10.0 - 0.5;
     }
     let params = [0.8_f64, 0.1, 0.3];
-    // (family, k = 1 band, run the node ladder)
-    for (family, k1_tol, ladder) in [
+    // Relative to the 25-node deviance: adaptive GHQ's error per cluster
+    // integral is O(m^-⌊(k+2)/3⌋) (Jin & Andersson 2020), m = 10 rows per
+    // cluster here, so m^-5 = 1e-5 at k = 15 and m^-3 = 1e-3 at k = 7.
+    const K15_REL: f64 = 1e-5;
+    const K7_REL: f64 = 1e-3;
+    // (family, run the node ladder)
+    for (family, ladder) in [
         (
             Family::NegativeBinomial {
                 link: crate::NegBinomialLink::Log,
             },
-            1e-10,
             true,
         ),
         (
             Family::Binomial {
                 link: BinomialLink::Probit,
             },
-            1e-10,
             true,
         ),
         (
             Family::Binomial {
                 link: BinomialLink::Logit,
             },
-            1e-12,
             false,
         ),
     ] {
@@ -8357,22 +8175,29 @@ fn agq_nb_ladder_converges_and_one_node_is_laplace() {
             glmm_agq_deviance(&params, ws, x.as_ref(), &y, &ids, n, k)
         };
         let agq1 = agq(&mut ws, 1);
-        assert!(
-            (agq1 - lap).abs() <= k1_tol * lap.abs().max(1.0),
-            "{family:?}: agq(k=1) {agq1} vs laplace {lap}"
+        assert_exact(
+            &[agq1],
+            &[lap],
+            1.0,
+            &format!("{family:?}: agq(k=1) vs laplace"),
         );
         if !ladder {
             continue;
         }
         let (d7, d15, d25) = (agq(&mut ws, 7), agq(&mut ws, 15), agq(&mut ws, 25));
         assert!(d25.is_finite(), "{family:?}: AGQ must evaluate");
-        assert!(
-            (d15 - d25).abs() <= 1e-7 * d25.abs(),
-            "{family:?}: 15 vs 25 nodes: {d15} vs {d25}"
+        let scale = d25.abs();
+        assert_abs(
+            &[d15],
+            &[d25],
+            K15_REL * scale,
+            &format!("{family:?}: 15 vs 25 nodes"),
         );
-        assert!(
-            (d7 - d25).abs() <= 1e-4 * d25.abs(),
-            "{family:?}: 7 vs 25 nodes: {d7} vs {d25}"
+        assert_abs(
+            &[d7],
+            &[d25],
+            K7_REL * scale,
+            &format!("{family:?}: 7 vs 25 nodes"),
         );
     }
 }
@@ -8452,10 +8277,11 @@ fn fit_glmm_vector_agq_keeps_search_lambda_at_pinned_diagonal() {
     );
 
     let at_fit = dev_at(&mut ws_eval, [params[0], params[1], params[2]]);
-    assert!(
-        (fit.deviance - at_fit).abs() <= 1e-9 * at_fit.abs(),
-        "reported deviance {} vs AGQ deviance at the reported θ̂, β̂ {at_fit}",
-        fit.deviance
+    assert_exact(
+        &[fit.deviance],
+        &[at_fit],
+        1.0,
+        "reported deviance vs AGQ deviance at the reported θ̂, β̂",
     );
 }
 
@@ -8492,11 +8318,7 @@ fn any_within_flags_an_optimum_next_to_a_non_finite_eval() {
         &[10.0],
     );
     assert_eq!(out.status, bobyqa::Status::Converged);
-    assert!(
-        (x[0] - 5.5).abs() < 1e-3,
-        "expected the search to reach the true minimum 5.5, got {}",
-        x[0]
-    );
+    assert_no_se(&x, &[5.5], "the search reaches the true minimum");
     assert!(
         !non_finite_points.is_empty(),
         "the search must have crossed the +INFINITY band at least once"
@@ -8682,7 +8504,9 @@ fn rx_cov_keeps_its_digits_for_a_cluster_level_covariate_at_huge_counts() {
 /// `u_new = A⁻¹((A − I)·u + M'ρ)`, the rounding of `(A − I)·u` moved `‖u‖²` by
 /// 3e-3 between iterates along `A`'s unit eigenvector, the solve ran out its
 /// halvings and the deviance came back `inf`. What is left is `log|A|`'s own
-/// rounding on that eigenvalue: the two layouts measured 560.7352 and 560.6791.
+/// rounding on that eigenvalue: EXACT × κ with κ(A) ≈ 3.5e15 (numpy, from this
+/// fixture with `W = y`), where `10·ε·κ` is far above 1e-3, so the layouts are
+/// held to a stated absolute band on the deviance instead.
 #[test]
 fn crossed_pirls_converges_at_huge_counts() {
     let (x, y, g, extra, cells) = huge_count_cells(33.0);
@@ -8697,11 +8521,14 @@ fn crossed_pirls_converges_at_huge_counts() {
         assert!(dev.is_finite(), "{label}: deviance {dev}");
         devs.push(dev);
     }
-    assert!(
-        (devs[0] - devs[1]).abs() < 0.1,
-        "structured {} vs packed {}",
-        devs[0],
-        devs[1]
+    // Rounding A moves log λ_min, so log|A|, by about ε·κ ≈ 0.8 at κ(A) ≈ 3.5e15;
+    // 10·ε·κ ≈ 7.8, rounded up.
+    const HUGE_COUNT_DEV_ABS: f64 = 10.0;
+    assert_exact_abs(
+        &devs[1..2],
+        &devs[..1],
+        HUGE_COUNT_DEV_ABS,
+        "packed vs structured",
     );
 }
 
@@ -8741,8 +8568,8 @@ fn assembled_hessian_at_block(
 /// blocked layout (canonical and observed-information links, scalar and
 /// slope blocks), with prior weights and an offset, and at block sizes from
 /// one that leaves a single cluster per block to one that leaves two blocks.
-/// The difference is per-block PIRLS exit tests and per-block summation, so
-/// the band is relative 1e-10, against movements of order 1e-14 measured.
+/// The difference is per-block PIRLS exit tests and per-block summation:
+/// EXACT on the scale `max(1, |·|)`.
 #[test]
 fn row_blocked_hessian_matches_whole_data_pass() {
     let families = [
@@ -8790,28 +8617,15 @@ fn row_blocked_hessian_matches_whole_data_pass() {
                 for block in [1, 16, 64, n / 2, n - 1] {
                     let (v, g, h) =
                         assembled_hessian_at_block(&mut ws, x.as_ref(), &y, &ids, p, n, block);
-                    let rel = |a: f64, b: f64| (a - b).abs() / b.abs().max(1.0);
-                    assert!(
-                        rel(v, v0) <= 1e-10,
-                        "{family:?}/{shape} w={weighted} block {block}: objective {v} vs {v0}"
-                    );
-                    for r in 0..m {
-                        assert!(
-                            rel(g[r], g0[r]) <= 1e-10,
-                            "{family:?}/{shape} w={weighted} block {block}: grad[{r}] {} vs {}",
-                            g[r],
-                            g0[r]
-                        );
-                        for c in 0..m {
-                            assert!(
-                                rel(h[(r, c)], h0[(r, c)]) <= 1e-10,
-                                "{family:?}/{shape} w={weighted} block {block}: \
-                                 H[{r},{c}] {} vs {}",
-                                h[(r, c)],
-                                h0[(r, c)]
-                            );
-                        }
-                    }
+                    let at = format!("{family:?}/{shape} w={weighted} block {block}");
+                    let floor1 =
+                        |v: &[f64]| -> Vec<f64> { v.iter().map(|b| b.abs().max(1.0)).collect() };
+                    let (hv, h0v): (Vec<f64>, Vec<f64>) = (0..m * m)
+                        .map(|t| (h[(t / m, t % m)], h0[(t / m, t % m)]))
+                        .unzip();
+                    assert_exact_on_scale(&[v], &[v0], &floor1(&[v0]), &format!("{at}: objective"));
+                    assert_exact_on_scale(&g, &g0, &floor1(&g0), &format!("{at}: grad"));
+                    assert_exact_on_scale(&hv, &h0v, &floor1(&h0v), &format!("{at}: H"));
                 }
             }
         }
@@ -8988,9 +8802,11 @@ fn streamed_structured_hessian_matches_whole_data_pass() {
                         _ => panic!("{label}: expected a Dual scratch"),
                     };
                     assert_eq!(rows_kept, 0, "{label}: dual row buffers not streamed");
-                    assert!(
-                        (v - v0).abs() <= 1e-12 * v0.abs().max(1.0),
-                        "{label}: objective {v} vs {v0}"
+                    assert_exact_on_scale(
+                        &[v],
+                        &[v0],
+                        &[v0.abs().max(1.0)],
+                        &format!("{label}: objective"),
                     );
                     for r in 0..m {
                         assert_eq!(g[r].to_bits(), g0[r].to_bits(), "{label}: grad[{r}]");
@@ -9188,7 +9004,7 @@ const AGQ_GD_FAMILIES: &[Family] = &[
 /// The f64 AGQ gradient against `laplace_gradient`'s dual AGQ branch, the
 /// in-tree oracle: both differentiate the same AGQ deviance once, exactly, at
 /// the same `ws.params` and a tightened PIRLS tolerance, so they agree to
-/// round-off (band 1e-9 relative). Clusters of 2, 3 and 5 rows (where AGQ
+/// round-off. Clusters of 2, 3 and 5 rows (where AGQ
 /// matters most and the node terms are least Gaussian) and the default
 /// fixture; draws include `λ = 0`, where `dD/dλ` is 0 by symmetry.
 #[test]
@@ -9250,16 +9066,17 @@ fn agq_f64_gradient_matches_dual_gradient() {
                     &mut gd.sc,
                     &mut g
                 ));
-                for k in 0..m {
-                    assert!(
-                        (g[k] - g_dual[k]).abs() <= 1e-9 * g_dual[k].abs().max(1.0),
-                        "{family:?} n={n} nc={nc} draw {draw} coord {k}: f64 {} vs dual {}",
-                        g[k],
-                        g_dual[k]
-                    );
-                }
+                let at = format!("{family:?} n={n} nc={nc} draw {draw}");
+                let gscale: Vec<f64> = g_dual.iter().map(|v| v.abs().max(1.0)).collect();
+                assert_exact_on_scale(&g, &g_dual, &gscale, &format!("{at}: f64 vs dual"));
                 if draw == 0 {
-                    assert!(g[0].abs() <= 1e-9, "{family:?}: dD/dλ at λ = 0 is {}", g[0]);
+                    // 0 by symmetry; scale 1, the gradient's own size.
+                    assert_exact_on_scale(
+                        &g[..1],
+                        &[0.0],
+                        &[1.0],
+                        &format!("{at}: dD/dλ at λ = 0"),
+                    );
                 }
             }
         }
@@ -9322,7 +9139,7 @@ fn agq_gd_fit(
 /// Rung 2a against rung 2 on the same fit: the gradient-difference Hessian
 /// and the hyper-dual pass differentiate the same AGQ deviance at the same
 /// point, one exactly and one by a central difference of an exact gradient at
-/// a 1e-5 relative step, so the β and θ SEs agree to well inside 1e-7. Also
+/// a 1e-5 relative step: an FD derivative, SEARCH with no SE. Also
 /// pins that rung 2a, not rung 2, takes a covered shape (`ws.agq_gd` built, no
 /// hyper-dual scratch), and that a second call on the same workspace returns
 /// the same covariance bit for bit.
@@ -9389,29 +9206,33 @@ fn agq_gradient_difference_hessian_matches_hyper_dual() {
             assert_eq!(st, FdHessianStatus::Ok, "{family:?}");
             assert!(ws.hyper_scratch.is_some(), "{family:?}: rung 2 did not run");
             let tse_hd = theta_se(&ws);
-            for j in 0..p {
-                let (a, b) = (cov_gd[(j, j)].sqrt(), cov_hd[(j, j)].sqrt());
-                assert!(
-                    (a - b).abs() <= 1e-7 * b,
-                    "{family:?} n={n}: se[{j}] gd {a} vs hyper-dual {b}"
-                );
-            }
-            for k in 0..ws.n_theta {
-                assert!(
-                    (tse_gd[k] - tse_hd[k]).abs() <= 1e-7 * tse_hd[k],
-                    "{family:?} n={n}: theta_se[{k}] gd {} vs hyper-dual {}",
-                    tse_gd[k],
-                    tse_hd[k]
-                );
-            }
+            let se = |c: &Mat<f64>| -> Vec<f64> { (0..p).map(|j| c[(j, j)].sqrt()).collect() };
+            assert_no_se(
+                &se(&cov_gd),
+                &se(&cov_hd),
+                &format!("{family:?} n={n}: se gd vs hyper-dual"),
+            );
+            assert_no_se(
+                &tse_gd,
+                &tse_hd,
+                &format!("{family:?} n={n}: theta_se gd vs hyper-dual"),
+            );
         }
     }
 }
 
+/// The FD stencil's own error on the θ SE of [`agq_gd_fit`]'s lane-cap fits
+/// (`200` rows, `40` clusters, `12` padding columns): the Richardson estimate
+/// `(4/3)·|SE(δ) − SE(δ/2)|` from
+/// `agq_gd_lane_cap_stencil_error_measurement`, worst over the three families
+/// (probit; logit 3.745e-4, Poisson 1.396e-4) on x86_64. The truncation is
+/// O(δ²): each halving of δ quarters the gap, onto rung 2a's value.
+const LANE_CAP_STENCIL_THETA_SE_REL: f64 = 9.307e-4;
+
 /// Past the hyper-dual lane cap (`m = 15 > MAX_DUAL_N`), where rung 2 refuses
 /// and the FD stencil would otherwise take every AGQ fit: rung 2a takes the covered
-/// shapes, and its SEs agree with the stencil's within the stencil's own band
-/// (`AGQ_SE_HESSIAN_REL`, 2e-2; the stencil is the less accurate of the two).
+/// shapes, and its SEs agree with the stencil's (the stencil is the less
+/// accurate of the two, by `LANE_CAP_STENCIL_THETA_SE_REL` on the θ SE).
 #[test]
 fn agq_gradient_difference_hessian_covers_past_the_lane_cap() {
     for &family in AGQ_GD_FAMILIES {
@@ -9449,19 +9270,88 @@ fn agq_gradient_difference_hessian_covers_past_the_lane_cap() {
         ws.fd.force_fd_hessian = false;
         assert_eq!(st, FdHessianStatus::Ok, "{family:?}");
         let tse_fd = theta_se(&ws);
-        for j in 0..p {
-            let (a, b) = (cov_gd[(j, j)].sqrt(), cov_fd[(j, j)].sqrt());
-            assert!(
-                (a - b).abs() <= 2e-2 * b,
-                "{family:?}: se[{j}] gd {a} vs fd {b}"
-            );
-        }
-        for k in 0..ws.n_theta {
-            assert!(
-                (tse_gd[k] - tse_fd[k]).abs() <= 2e-2 * tse_fd[k],
-                "{family:?}: theta_se[{k}] gd {} vs fd {}",
-                tse_gd[k],
-                tse_fd[k]
+        let se = |c: &Mat<f64>| -> Vec<f64> { (0..p).map(|j| c[(j, j)].sqrt()).collect() };
+        assert_no_se(
+            &se(&cov_gd),
+            &se(&cov_fd),
+            &format!("{family:?}: se gd vs fd"),
+        );
+        assert_no_se_with_ref_error(
+            &tse_gd,
+            &tse_fd,
+            LANE_CAP_STENCIL_THETA_SE_REL,
+            &format!("{family:?}: theta_se gd vs fd"),
+        );
+    }
+}
+
+/// Reproduces `LANE_CAP_STENCIL_THETA_SE_REL`: the blocked stencil's FD
+/// Hessian rebuilt at δ, δ/2 and δ/4 (`fd_step`'s steps, PIRLS at 1e-13),
+/// and the θ SE from each against rung 2a's.
+#[test]
+#[ignore]
+fn agq_gd_lane_cap_stencil_error_measurement() {
+    for &family in AGQ_GD_FAMILIES {
+        let (mut ws, x, y, ids, p, n) = agq_gd_fit(family, 200, 40, 12);
+        let nt = ws.n_theta;
+        let m = nt + p;
+        ws.agq_gd = None;
+        let mut cov = Mat::<f64>::zeros(p, p);
+        joint_hessian_cov(
+            &mut ws,
+            x.as_ref(),
+            x.as_ref().subcols(0, 0),
+            &y,
+            &ids,
+            &[],
+            p,
+            n,
+            &mut cov,
+        );
+        let tse_gd = theta_se(&ws);
+        let saved: Vec<f64> = ws.params[..m].to_vec();
+        let kk = ws.k.max(1);
+        let mut theta_se_at = |mult: f64| -> Vec<f64> {
+            let steps: Vec<f64> = (0..m)
+                .map(|k| mult * fd_step(ws.layout, k, nt, saved[k]))
+                .collect();
+            let mut eval = |c: &[usize], d: &[f64]| {
+                let mut pr = saved.clone();
+                for (a, b) in c.iter().zip(d) {
+                    pr[*a] += *b;
+                }
+                ws.pirls.u[..kk].fill(0.0);
+                ws.fd.pirls_tol_override = Some(1e-13);
+                let v = glmm_laplace_deviance(&pr, &mut ws, x.as_ref(), &y, &ids, &[], n);
+                ws.fd.pirls_tol_override = None;
+                v
+            };
+            let f0 = eval(&[], &[]);
+            let mut h = Mat::<f64>::zeros(m, m);
+            for i in 0..m {
+                for j in i..m {
+                    h[(i, j)] = if i == j {
+                        fd_second_diff(&mut eval, i, steps[i], f0)
+                    } else {
+                        fd_mixed_diff(&mut eval, i, j, steps[i], steps[j])
+                    };
+                    h[(j, i)] = h[(i, j)];
+                }
+            }
+            let mut inv = Mat::<f64>::identity(m, m);
+            h.as_ref()
+                .llt(faer::Side::Lower)
+                .unwrap()
+                .solve_in_place(inv.as_mut());
+            (0..nt).map(|k| (2.0 * inv[(k, k)]).sqrt()).collect()
+        };
+        let (s1, s2, s4) = (theta_se_at(1.0), theta_se_at(0.5), theta_se_at(0.25));
+        for k in 0..nt {
+            println!(
+                "{family:?} θ SE[{k}]: Richardson error at δ {:.3e}, δ vs rung 2a {:.3e}, δ/4 vs rung 2a {:.3e}",
+                4.0 / 3.0 * (s1[k] - s2[k]).abs() / s2[k],
+                (s1[k] - tse_gd[k]).abs() / tse_gd[k],
+                (s4[k] - tse_gd[k]).abs() / tse_gd[k]
             );
         }
     }
@@ -9535,12 +9425,12 @@ fn gamma_gate_cell(
 /// structured gate cell, crossed and nested tails, canonical and
 /// non-canonical links, and on the Gamma cells (both links, with and without
 /// weights and an offset) at the same fixed φ. The two differ only by where
-/// the mode solve stopped, so the band is that tolerance's effect on the
-/// gradient: measured at most 2.6e-10 relative on 94 grid cells
-/// (2026-10-07); 1e-8 here.
+/// the mode solve stopped, so the gap follows the PIRLS exit tolerance: the
+/// band `PIRLS_TOL_REL_NONCANON` on the scale `max(1, |g|)`, as in
+/// `assembled_gradient_matches_laplace_gradient_at_shipped_tolerance`, which
+/// a factor lagging the mode by one Newton step (about 1e-4) fails.
 #[test]
 fn gradient_at_mode_matches_the_re_solve_gradient() {
-    const BAND: f64 = 1e-8;
     let mut worst_all = 0.0f64;
     let mut sparse_cells = 0usize;
     let mut run = |ws: &mut GlmmWorkspace,
@@ -9575,16 +9465,18 @@ fn gradient_at_mode_matches_the_re_solve_gradient() {
             let mut want = vec![0.0; m];
             super::assembled::gradient_f64(ws, x, y, ids, extra_ids, p, n, &mut want)
                 .unwrap_or_else(|| panic!("{label}: re-solve gradient declined"));
+            let scale: Vec<f64> = want.iter().map(|w| w.abs().max(1.0)).collect();
             for j in 0..m {
-                let gap = (got[j] - want[j]).abs() / want[j].abs().max(1.0);
-                worst_all = worst_all.max(gap);
-                assert!(
-                    gap <= BAND,
-                    "{label} coord {j}: at-mode {} vs re-solve {} (gap {gap:e})",
-                    got[j],
-                    want[j]
-                );
+                worst_all = worst_all.max((got[j] - want[j]).abs() / scale[j]);
             }
+            let rel =
+                |v: &[f64]| -> Vec<f64> { v.iter().zip(&scale).map(|(a, s)| a / s).collect() };
+            assert_abs(
+                &rel(&got),
+                &rel(&want),
+                PIRLS_TOL_REL_NONCANON,
+                &format!("{label}: at-mode vs re-solve"),
+            );
         }
     };
     for &(family, shape) in GRADIENT_GATE_CELLS {
@@ -9682,8 +9574,8 @@ fn gradient_at_mode_matches_the_re_solve_gradient() {
 /// value, in the θ regimes the search crosses: a random draw, one diagonal θ
 /// near a variance collapse (1e-3), and large θ (diagonals 8). PIRLS runs
 /// from û = 0 at 1e-12 for every evaluation, so the differences see the
-/// objective, not the solver's stopping point. Band 1e-5 relative, with an
-/// absolute floor of 1e-6·(1 + |g|∞), as the existing FD gates use.
+/// objective, not the solver's stopping point. Band: SEARCH with no SE (an FD
+/// derivative), on the scale `max(1, |fd|)` since an entry can sit at 0.
 ///
 /// On Gamma (both links, blocked and structured, with and without weights
 /// and an offset) the objective is the full `F`, dispersion term included,
@@ -9766,7 +9658,6 @@ fn gradient_at_mode_matches_finite_differences_across_theta_regimes() {
                         &g[..n_theta],
                     );
                 }
-                let gmax = g.iter().fold(0.0f64, |a, v| a.max(v.abs()));
                 let mut pt = point.clone();
                 for j in 0..point.len() {
                     let h = 1e-5 * point[j].abs().max(1.0);
@@ -9776,11 +9667,12 @@ fn gradient_at_mode_matches_finite_differences_across_theta_regimes() {
                     let fm = value(ws, &pt);
                     pt[j] = point[j];
                     let fd = (fp - fm) / (2.0 * h);
-                    let tol = 1e-5 * fd.abs() + 1e-6 * (1.0 + gmax);
-                    assert!(
-                        (g[j] - fd).abs() <= tol,
-                        "{at} coord {j}: at-mode {} vs FD {fd} (tol {tol:e})",
-                        g[j]
+                    // An entry can sit at 0: scale max(1, |fd|).
+                    assert_no_se_on_scale(
+                        &[g[j]],
+                        &[fd],
+                        &[fd.abs().max(1.0)],
+                        &format!("{at} coord {j}: at-mode vs FD"),
                     );
                 }
             }
@@ -9887,8 +9779,8 @@ fn gate_fit(
 
 /// On every routed gate cell (binomial or Poisson, and the Gamma cells on
 /// both links with and without weights and an offset, blocked and structured,
-/// n_θ ≥ 2) the gradient route's fit is converged and its deviance is at or
-/// below the BOBYQA route's within `1e-6`, cold and from a warm start at the
+/// n_θ ≥ 2) the gradient route's fit is converged and its deviance matches
+/// the BOBYQA route's within the DEVIANCE band, cold and from a warm start at the
 /// BOBYQA optimum perturbed by 10%; one-θ Laplace cells do not route. The
 /// same on the covered AGQ shapes, where a fit routes with one θ, a warm one
 /// only from a θ₀ of at least `GRAD_WARM_AGQ_THETA_MIN`: logit and probit
@@ -9900,7 +9792,7 @@ fn gate_fit(
 /// cold fit (rung 3 on `sim_binomial_zerosd`). A routed AGQ fit never hands
 /// over to BOBYQA here, so a broken gradient or wiring fails.
 #[test]
-fn gradient_route_matches_or_beats_the_bobyqa_route() {
+fn gradient_route_matches_the_bobyqa_route() {
     let mut routed = 0usize;
     let mut check = |mut ws: GlmmWorkspace,
                      x: MatRef<f64>,
@@ -9960,11 +9852,10 @@ fn gradient_route_matches_or_beats_the_bobyqa_route() {
         }
         for (kind, f) in [("cold", &cold), ("warm", &warm)] {
             assert!(f.converged, "{label} {kind}: not converged");
-            assert!(
-                f.deviance <= bob.deviance + 1e-6,
-                "{label} {kind}: gradient route {} vs BOBYQA {}",
+            assert_dev_not_worse(
                 f.deviance,
-                bob.deviance
+                bob.deviance,
+                &format!("{label} {kind}: gradient route vs BOBYQA"),
             );
         }
         cold_report.0.map(|r| (r.3, warm_routed))
@@ -10111,8 +10002,8 @@ fn gradient_route_matches_or_beats_the_bobyqa_route() {
 /// A held Gamma φ on the gradient route: the search runs over `[θ | β̃]` at
 /// that φ, and its joint polish carries the inert `ln φ` slot. On every Gamma
 /// gate cell, at twice the BOBYQA route's free φ̂, the routed fit is converged
-/// and its deviance is at or below the BOBYQA route's at the same φ within
-/// `dev_eps` (4e-5), φ stays where it was held, and the search does not hand
+/// and its deviance matches the BOBYQA route's at the same φ within the
+/// DEVIANCE band, φ stays where it was held, and the search does not hand
 /// over to BOBYQA. The same at a held φ of exactly 1. At least one cell ends on
 /// the joint polish (rung 3), so the inert slot is exercised.
 #[test]
@@ -10178,11 +10069,10 @@ fn gradient_route_matches_the_bobyqa_route_at_a_held_gamma_dispersion() {
                     );
                     assert!(bob.converged && f.converged, "{label}: not converged");
                     assert_eq!(ws.gamma_phi, held, "{label}: φ moved");
-                    assert!(
-                        f.deviance <= bob.deviance + 4e-5,
-                        "{label}: gradient route {} vs BOBYQA {}",
+                    assert_dev_not_worse(
                         f.deviance,
-                        bob.deviance
+                        bob.deviance,
+                        &format!("{label}: gradient route vs BOBYQA"),
                     );
                 }
             }
@@ -10287,8 +10177,8 @@ fn gradient_route_keeps_bobyqa_at_the_agq_gate_thresholds() {
 /// any rows per primary level: on a logit fit with 8 primary levels and a
 /// 6-level crossed grouping (two scalar θ, the structured layout), from
 /// θ₀ = 0.5 at 50 and 200 rows per level, each fit routes, converges, and
-/// ends at or below the BOBYQA plan's deviance from the same start within
-/// `1e-6`.
+/// matches the BOBYQA plan's deviance from the same start within the
+/// DEVIANCE band.
 #[test]
 fn gradient_route_takes_warm_laplace_fits_at_any_rows_per_level() {
     let nc = 8usize;
@@ -10314,18 +10204,17 @@ fn gradient_route_takes_warm_laplace_fits_at_any_rows_per_level() {
         let (mut wb, ..) = build();
         wb.route_plan = crate::optim::OuterOptimizer::Bobyqa;
         let b = gate_fit(&mut wb, x.as_ref(), &y, &ids, &extra_ids, start, &beta0, n);
-        assert!(
-            f.deviance <= b.deviance + 1e-6,
-            "{label}: gradient route {} vs BOBYQA {}",
+        assert_dev_not_worse(
             f.deviance,
-            b.deviance
+            b.deviance,
+            &format!("{label}: gradient route vs BOBYQA"),
         );
     }
 }
 
 /// The hand-over rung: an iteration cap of 2 ends the gradient search on
 /// `MaxIter`, the BOBYQA route finishes from its incumbent, the fit converges
-/// at the BOBYQA route's optimum within `1e-6`, and the fallback is recorded
+/// at the BOBYQA route's optimum within the DEVIANCE band, and the fallback is recorded
 /// for `Note::GradientSearchFallback`.
 #[test]
 fn gradient_route_hands_over_on_the_iteration_cap() {
@@ -10345,17 +10234,12 @@ fn gradient_route_hands_over_on_the_iteration_cap() {
     assert_eq!(rung, 1);
     assert!(f.gradient_search_fallback, "fallback not recorded");
     assert!(f.converged, "the BOBYQA finish did not converge");
-    assert!(
-        (f.deviance - bob.deviance).abs() <= 1e-6,
-        "fallback {} vs BOBYQA {}",
-        f.deviance,
-        bob.deviance
-    );
+    assert_dev_close(f.deviance, bob.deviance, "fallback vs BOBYQA");
 }
 
 /// The hand-over rung on Gamma, where the BOBYQA finish runs the `ln φ` scale
 /// probes and their gate from the gradient search's incumbent: the fit
-/// converges at the BOBYQA route's optimum within `1e-6` on both links.
+/// converges at the BOBYQA route's optimum within the DEVIANCE band on both links.
 #[test]
 fn gradient_route_hands_over_on_gamma() {
     for link in GAMMA_GATE_LINKS {
@@ -10388,11 +10272,10 @@ fn gradient_route_hands_over_on_gamma() {
         assert_eq!(stop, crate::optim::bfgs::BfgsStop::MaxIter, "{link:?}");
         assert_eq!(rung, 1, "{link:?}");
         assert!(f.converged, "{link:?}: the BOBYQA finish did not converge");
-        assert!(
-            (f.deviance - bob.deviance).abs() <= 1e-6,
-            "{link:?}: fallback {} vs BOBYQA {}",
+        assert_dev_close(
             f.deviance,
-            bob.deviance
+            bob.deviance,
+            &format!("{link:?}: fallback vs BOBYQA"),
         );
     }
 }
@@ -10595,14 +10478,16 @@ fn gradient_route_whitens_beta_by_its_information() {
                 info.to_search(&mut bi);
                 let mut bs = b.clone();
                 set.to_search(&mut bs);
-                for r in 0..p {
-                    let got: f64 = (0..p).map(|c| t[r * p + c] * bi[c]).sum();
-                    assert!(
-                        (got - bs[r]).abs() <= 1e-10 * bs[r].abs().max(1.0),
-                        "{label}: T·L_infoᵀβ {got} vs L_setᵀβ {}",
-                        bs[r]
-                    );
-                }
+                let got: Vec<f64> = (0..p)
+                    .map(|r| (0..p).map(|c| t[r * p + c] * bi[c]).sum())
+                    .collect();
+                let scale: Vec<f64> = bs.iter().map(|b| b.abs().max(1.0)).collect();
+                assert_exact_on_scale(
+                    &got,
+                    &bs,
+                    &scale,
+                    &format!("{label}: T·L_infoᵀβ vs L_setᵀβ"),
+                );
             }
             checked += 1;
         }
@@ -10677,8 +10562,8 @@ fn gradient_route_keeps_the_design_whitening_by_default_and_on_fallback_agq_and_
 /// estimate in the design whitening's coordinates: for gradients `g` in the
 /// caller's units, `gᵀHg` with `g` mapped by `L_set⁻¹` and the hint equals
 /// `gᵀHg` with `g` mapped by `L_info⁻¹` and the search's own estimate
-/// (relative 1e-9), on θ-only, β-only and mixed `g`; and a hinted refit of
-/// the same data converges at the pilot's deviance within `1e-6`. On the
+/// to round-off, on θ-only, β-only and mixed `g`; and a hinted refit of
+/// the same data converges at the pilot's deviance within the DEVIANCE band. On the
 /// cold logit random slope and the structured Poisson crossed fit.
 #[test]
 #[allow(clippy::type_complexity)]
@@ -10732,19 +10617,15 @@ fn gradient_route_curvature_hint_is_in_the_design_coordinates() {
             set.to_search_row(&mut gs[nt..]);
             info.to_search_row(&mut gi[nt..]);
             let (a, b) = (quad(hint.inv_hessian(), &gs), quad(&h_search, &gi));
-            assert!(
-                (a - b).abs() <= 1e-9 * b.abs(),
-                "{name} {kind}: hint {a} vs search {b}"
-            );
+            assert_exact(&[a], &[b], 1.0, &format!("{name} {kind}: hint vs search"));
         }
         ws.grad_hint_in = Some(hint);
         let refit = gate_fit(&mut ws, x.as_ref(), &y, &ids, &extra_ids, None, &beta0, n);
         assert!(refit.converged, "{name}: hinted refit not converged");
-        assert!(
-            (refit.deviance - pilot.deviance).abs() <= 1e-6,
-            "{name}: hinted refit {} vs pilot {}",
+        assert_dev_close(
             refit.deviance,
-            pilot.deviance
+            pilot.deviance,
+            &format!("{name}: hinted refit vs pilot"),
         );
     }
 }
@@ -10814,9 +10695,9 @@ fn gradient_route_refit_on_a_reused_workspace_is_bit_identical() {
 }
 
 /// Units of X: the routed fit with the slope column multiplied by 1e3 and by
-/// 1e-3 (`fit_glmm` directly, so no standardization upstream) ends at or
-/// below the BOBYQA route's deviance on the same scaled data within `1e-6`,
-/// and the logit fit at the unscaled optimum within `1e-7`. Without the
+/// 1e-3 (`fit_glmm` directly, so no standardization upstream) ends within
+/// the DEVIANCE band of the BOBYQA route's deviance on the same scaled data,
+/// and the logit fit within it of the unscaled optimum. Without the
 /// whitened β coordinates (`BetaScale`), the logit fit at 1e-3 in the caller's
 /// units stops 5.5e-4 above the optimum. On the `q2s`
 /// fixture the column also carries the random slope, so its θ rescales by the
@@ -10869,18 +10750,16 @@ fn gradient_route_is_unit_invariant_in_beta() {
             wb.route_plan = crate::optim::OuterOptimizer::Bobyqa;
             let b = gate_fit(&mut wb, xs.as_ref(), &y, &ids, &extra_ids, None, &beta0, n);
             assert!(f.converged, "{family:?} x{scale}: not converged");
-            assert!(
-                f.deviance <= b.deviance + 1e-6,
-                "{family:?} x{scale}: gradient route {} vs BOBYQA {}",
+            assert_dev_not_worse(
                 f.deviance,
-                b.deviance
+                b.deviance,
+                &format!("{family:?} x{scale}: gradient route vs BOBYQA"),
             );
             if matches!(family, Family::Binomial { .. }) {
-                assert!(
-                    (f.deviance - base.deviance).abs() <= 1e-7,
-                    "{family:?} x{scale}: {} vs unscaled {}",
+                assert_dev_close(
                     f.deviance,
-                    base.deviance
+                    base.deviance,
+                    &format!("{family:?} x{scale} vs unscaled"),
                 );
             }
         }
@@ -10890,7 +10769,7 @@ fn gradient_route_is_unit_invariant_in_beta() {
 /// The GLMM curvature hint: a pilot fit's own final BFGS estimate is
 /// offered (`glmm_curvature_hint`), a hinted fit consumes it within its call,
 /// results do not depend on the order of hinted draws, and a hinted draw ends
-/// at or below the unhinted one's deviance within `1e-6`. On the logit `q2s`
+/// at the unhinted one's deviance within the DEVIANCE band. On the logit `q2s`
 /// Laplace fixture and on a 7-node logit AGQ random intercept; every fit here
 /// is cold.
 #[test]
@@ -10932,11 +10811,10 @@ fn gradient_route_curvature_hint_is_order_free() {
         let (mut plain, ..) = fixture_with_nagq(logit, shape, nagq);
         for (d, yd) in draws.iter().enumerate() {
             let f = gate_fit(&mut plain, x.as_ref(), yd, &ids, &[], None, &beta0, n);
-            assert!(
-                f64::from_bits(a[d].0) <= f.deviance + 1e-6,
-                "{shape} draw {d}: hinted {} vs unhinted {}",
+            assert_dev_not_worse(
                 f64::from_bits(a[d].0),
-                f.deviance
+                f.deviance,
+                &format!("{shape} draw {d}: hinted vs unhinted"),
             );
             println!(
                 "hint {shape} nAGQ={nagq} draw {d}: n_eval hinted {} unhinted {}",
@@ -10949,8 +10827,8 @@ fn gradient_route_curvature_hint_is_order_free() {
 /// Quasi-separation: the `q2s` logit fixture with its response replaced by
 /// a near-step in the slope covariate (`y = 1` where `x₁ > 0`, every 13th row
 /// flipped), so β₁ runs off along a flat direction. The gradient route must
-/// either end converged at a deviance no worse than the BOBYQA route's by
-/// more than `dev_eps` (4e-5), or hand over to BOBYQA; it must never accept an
+/// either end converged at the BOBYQA route's deviance within the DEVIANCE
+/// band, or hand over to BOBYQA; it must never accept an
 /// endpoint that stopped on its iteration cap (rung 0 only on a convergence
 /// stop).
 #[test]
@@ -10990,12 +10868,7 @@ fn gradient_route_handles_quasi_separation() {
         }
     }
     if f.converged && !f.gradient_search_fallback {
-        assert!(
-            f.deviance <= b.deviance + 4e-5,
-            "gradient route {} vs BOBYQA {}",
-            f.deviance,
-            b.deviance
-        );
+        assert_dev_not_worse(f.deviance, b.deviance, "gradient route vs BOBYQA");
     }
     assert!(
         f.converged || f.gradient_search_fallback || !b.converged,

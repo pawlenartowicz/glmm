@@ -11,6 +11,7 @@ use super::rlrt::{
 };
 use super::rlrt_refs::{bands, design, entries, load};
 use super::test_refs::{covers, registry_entries, stale_entries, Coverage, DivEntry};
+use crate::fit::common_tests::{assert_exact, assert_exact_on_scale};
 use crate::test_support::{fit_cold, fit_warm_wo};
 use crate::{Family, Fit, FitOptions, GroupIds, ModelSpec, WeightPower};
 use std::collections::BTreeSet;
@@ -18,14 +19,13 @@ use std::time::Instant;
 
 /// Per reference with an RLRsim block: the lowered `(1 | g)` model fitted
 /// with `fit_cold`, `rlrt_design` on the fit's design summary, and its
-/// normalized nonzero `μ` against RLRsim's frozen `mu` within
-/// [`bands::RLRT_MU_REL`] (both are in units of `μ_max`), with as many frozen
-/// values below `MU_ZERO_REL` as `rlrt_design` dropped. Hard: no registry
-/// entry excuses a miss.
+/// normalized nonzero `μ` against RLRsim's frozen `mu`, EXACT on the scale of
+/// `μ_max` (both are in its units; `rlrt_mu_rel` in `validation/grid/tol.R`),
+/// with as many frozen values below `MU_ZERO_REL` as `rlrt_design` dropped.
+/// Hard: no registry entry excuses a miss.
 #[test]
 fn rlrt_mu_matches_rlrsim() {
     let mut compared = 0;
-    let mut overall = (0.0f64, String::new());
     for e in entries() {
         let name = &e.name;
         let r = load(name);
@@ -45,36 +45,20 @@ fn rlrt_mu_matches_rlrsim() {
         frozen.sort_by(|a, b| b.total_cmp(a));
         let k = frozen.iter().filter(|&&m| m >= MU_ZERO_REL).count();
         assert_eq!(d.mu.len(), k, "{name}: nonzero count");
-        let worst =
-            d.mu.iter()
-                .zip(&frozen)
-                .map(|(a, b)| (a - b).abs())
-                .fold(0.0f64, f64::max);
-        eprintln!("{name}: K = {}, k = {k}, max |dmu| = {worst:.3e}", sim.k);
-        assert!(
-            worst <= bands::RLRT_MU_REL,
-            "{name}: max |dmu| {worst:e} > {:e}",
-            bands::RLRT_MU_REL
-        );
-        if worst >= overall.0 {
-            overall = (worst, name.clone());
-        }
+        assert_exact_on_scale(&d.mu, &frozen[..k], &vec![1.0; k], &format!("{name}: μ"));
         compared += 1;
     }
     assert!(compared > 0, "no RLRsim reference compared");
-    eprintln!(
-        "rlrt_mu: worst {:.3e} on {} over {compared} references",
-        overall.0, overall.1
-    );
 }
 
 /// Gate 2, hard. Per reference with a paired block, RLRsim's own inputs fed
 /// to [`profile`]: its `mu` (all `K`, zeros kept, in its order), its grid,
 /// and per draw its `Chi1` and `ChiK`, with `n − p` from the JSON. RLRsim's
 /// rule applied to the profile (walk while `f_i` is at least the running
-/// maximum, stop at the first decrease) must give its `res` within
-/// [`bands::RLRT_PAIRED_REL`] relative plus [`bands::RLRT_PAIRED_ABS`], and
-/// its 1-based `lambdaind`. The global maximum, from [`max_on_grid`] on the
+/// maximum, stop at the first decrease) must give its `res`, EXACT on the
+/// scale `max(1, |res|)` (the profile's terms are at least O(1), and a draw's
+/// `res` can sit at 0; `rlrt_paired_rel` in `validation/grid/tol.R`), and its
+/// 1-based `lambdaind`. The global maximum, from [`max_on_grid`] on the
 /// same inputs, is printed wherever it differs from the first decrease, not
 /// failed. Also reports [`LAMBDA_GRID`] against each frozen grid (the two
 /// come from different `exp` and `seq` arithmetic, and the JSON keeps 15
@@ -82,7 +66,6 @@ fn rlrt_mu_matches_rlrsim() {
 #[test]
 fn paired_profile_matches_rlrsim() {
     let (mut compared, mut draws, mut differ) = (0, 0, 0);
-    let (mut worst_abs, mut worst_rel, mut worst_use) = (0.0f64, 0.0f64, (0.0f64, String::new()));
     let mut grid_worst = 0.0f64;
     for e in entries() {
         let name = &e.name;
@@ -100,6 +83,7 @@ fn paired_profile_matches_rlrsim() {
         let Some(pd) = &sim.paired else { continue };
         let n_minus_p = r.n - r.p;
         let tables = GridTables::new(&sim.mu, &sim.grid);
+        let mut firsts = Vec::with_capacity(pd.res.len());
         for (d, (chi1, &chi_k)) in pd.chi1.iter().zip(&pd.chi_k).enumerate() {
             let f = profile(&sim.mu, &sim.grid, chi1, chi_k, n_minus_p);
             let (mut first, mut at) = (f[0], 0);
@@ -110,22 +94,8 @@ fn paired_profile_matches_rlrsim() {
                     break;
                 }
             }
-            let (res, ind) = (pd.res[d], pd.lambdaind[d]);
-            let diff = (first - res).abs();
-            let band = bands::RLRT_PAIRED_REL * res.abs() + bands::RLRT_PAIRED_ABS;
-            assert!(
-                diff <= band && at + 1 == ind,
-                "{name} draw {}: first decrease {first} at {} against res {res} at {ind}",
-                d + 1,
-                at + 1
-            );
-            worst_abs = worst_abs.max(diff);
-            if res != 0.0 {
-                worst_rel = worst_rel.max(diff / res.abs());
-            }
-            if diff / band >= worst_use.0 {
-                worst_use = (diff / band, format!("{name} draw {}", d + 1));
-            }
+            assert_eq!(at + 1, pd.lambdaind[d], "{name} draw {}: index", d + 1);
+            firsts.push(first);
             let (t, g) = max_on_grid(&tables, chi1, chi_k, n_minus_p);
             assert_eq!(t.to_bits(), f[g].to_bits(), "{name} draw {}", d + 1);
             if g != at {
@@ -139,15 +109,15 @@ fn paired_profile_matches_rlrsim() {
             }
             draws += 1;
         }
+        let scale: Vec<f64> = pd.res.iter().map(|r| r.abs().max(1.0)).collect();
+        assert_exact_on_scale(&firsts, &pd.res, &scale, &format!("{name}: res"));
         compared += 1;
     }
     assert!(compared > 0, "no paired block compared");
     eprintln!(
-        "paired: {draws} draws over {compared} references; worst |d| {worst_abs:.3e}, \
-         worst relative {worst_rel:.3e}, worst share of the band {:.3e} ({}); \
+        "paired: {draws} draws over {compared} references; \
          first decrease differs from the global maximum on {differ} draws; \
-         worst relative grid difference {grid_worst:.3e}",
-        worst_use.0, worst_use.1
+         worst relative grid difference {grid_worst:.3e}"
     );
 }
 
@@ -426,11 +396,11 @@ fn rlrt_observed_matches_rlrsim() {
 /// Gate 5's reduced log-likelihood and gate 11's R part, hard. Per `rlrt`
 /// reference, the weighted `rlrt_reml0_weighted` included: `Fit::loglik` of
 /// the OLS fit made with `reml = Some(true)` (with the entry's weights)
-/// against R's frozen `logLik(lm, REML = TRUE)` within
-/// [`bands::REML0_LOGLIK_ABS`].
+/// against R's frozen `logLik(lm, REML = TRUE)`, EXACT: both evaluate one
+/// closed form with no search.
 #[test]
 fn ols_reml_loglik_matches_lm_reml() {
-    let (mut compared, mut worst) = (0, (0.0f64, String::new()));
+    let mut compared = 0;
     for e in entries() {
         let name = &e.name;
         let r = load(name);
@@ -438,25 +408,13 @@ fn ols_reml_loglik_matches_lm_reml() {
         let weighted = weights.is_some();
         let fit = ols_reml(&x, &y, n, p, weights);
         assert!(fit.reml, "{name}: the OLS fit is REML");
-        let d = (fit.loglik - r.loglik_lm_reml).abs();
-        eprintln!(
-            "{name}: weighted {weighted}, loglik {:.12} against R {:.12} (|d| {d:.3e})",
-            fit.loglik, r.loglik_lm_reml
+        assert_exact(
+            &[fit.loglik],
+            &[r.loglik_lm_reml],
+            1.0,
+            &format!("{name} (weighted {weighted}): REML log-likelihood at θ = 0"),
         );
-        assert!(
-            d <= bands::REML0_LOGLIK_ABS,
-            "{name}: loglik {} against R's {} (|d| {d:e})",
-            fit.loglik,
-            r.loglik_lm_reml
-        );
-        if d >= worst.0 {
-            worst = (d, name.clone());
-        }
         compared += 1;
     }
     assert!(compared > 0, "no rlrt reference compared");
-    eprintln!(
-        "reml0: {compared} references; worst |d| {:.3e} ({})",
-        worst.0, worst.1
-    );
 }

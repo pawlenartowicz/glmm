@@ -1,4 +1,5 @@
 use super::{digamma, trigamma, Dual, HyperDual};
+use crate::fit::common_tests::{assert_exact, assert_exact_on_scale, assert_no_se};
 use crate::scalar::Scalar;
 
 /// Closed forms, not a reimplementation: ψ(1) = −γ, ψ(½) = −γ − 2ln2,
@@ -35,15 +36,18 @@ fn digamma_trigamma_match_closed_forms() {
 }
 
 /// ψ = (lnΓ)′: `digamma` against a central difference of the crate's
-/// `ln_gamma`, which shares no code with it. `h = 1e-6·max(x, 1)` puts the
-/// FD floor near 1e-10; the band is 1e-7. `x = 30` skips the recurrence.
+/// `ln_gamma`, which shares no code with it, at an FD derivative's class band.
+/// `h = 1e-6·max(x, 1)` puts the FD floor near 1e-10. A shifted argument
+/// (ψ(x + 1) for ψ(x)) misses by 1/x, at least 0.03 here; the series' own
+/// terms are pinned by `digamma_trigamma_match_closed_forms`. `x = 30` skips
+/// the recurrence.
 #[test]
 fn digamma_is_the_derivative_of_ln_gamma() {
     let ln_gamma = crate::simd_transcendental::ln_gamma;
     for &x in &[0.25_f64, 0.3, 1.0, 3.0, 12.0, 30.0] {
         let h = 1e-6 * x.max(1.0);
         let fd = (ln_gamma(x + h) - ln_gamma(x - h)) / (2.0 * h);
-        assert!((digamma(x) - fd).abs() <= 1e-7, "x = {x}");
+        assert_no_se(&[digamma(x)], &[fd], &format!("ψ({x})"));
     }
 }
 
@@ -61,18 +65,20 @@ fn dual_arithmetic_matches_hand_partials() {
         d: [0.0, 1.0],
     };
     let f = (a * b + a) / (b - a);
-    assert!((f.v - 4.0).abs() < 1e-15);
-    assert!((f.d[0] - 10.0 / 3.0).abs() < 1e-14);
-    assert!((f.d[1] + 2.0 / 3.0).abs() < 1e-14);
+    assert_exact(
+        &[f.v, f.d[0], f.d[1]],
+        &[4.0, 10.0 / 3.0, -2.0 / 3.0],
+        1.0,
+        "f and its partials",
+    );
 }
 
 /// Every `Scalar` method's derivative lane against a central difference of the
 /// same method at f64 — the twin the value part binds to, so a mismatch is a
 /// chain-rule error and not a difference between two implementations of the
-/// same function. h = 1e-6 relative puts the FD truncation and round-off floor
-/// near 1e-10, so the band is 1e-8. No point below 0.25: `h` is absolute
-/// (1e-6) there, and the central-FD truncation `(h²/6)·f'''` for `ln` and
-/// `sqrt` at x ≤ 1e-3 exceeds the bands by orders.
+/// same function. The check is an FD derivative's class band; h = 1e-6
+/// relative puts the FD truncation and round-off floor near 1e-10, and a
+/// chain-rule error misses by a whole term.
 // `fd(|t| Scalar::method(t), x)` reads `Scalar::method` as a plain
 // function reference and clippy flags each as a redundant closure, so
 // the lint is silenced here rather than rewriting every closure.
@@ -88,26 +94,16 @@ fn dual_chain_rules_match_central_fd_of_the_f64_twin() {
 
     for &x in &pts_all {
         let a = Dual::<1> { v: x, d: [1.0] };
-        assert!(
-            (Scalar::exp(a).d[0] - fd(|t| Scalar::exp(t), x)).abs()
-                <= 1e-8 * fd(|t| Scalar::exp(t), x).abs().max(1.0)
-        );
-        assert!(
-            (Scalar::exp_m1(a).d[0] - fd(|t| Scalar::exp_m1(t), x)).abs()
-                <= 1e-8 * fd(|t| Scalar::exp_m1(t), x).abs().max(1.0)
-        );
-        assert!(
-            (Scalar::sigmoid(a).d[0] - fd(|t| Scalar::sigmoid(t), x)).abs()
-                <= 1e-8 * fd(|t| Scalar::sigmoid(t), x).abs().max(1.0)
-        );
-        assert!(
-            (Scalar::log1pexp(a).d[0] - fd(|t| Scalar::log1pexp(t), x)).abs()
-                <= 1e-8 * fd(|t| Scalar::log1pexp(t), x).abs().max(1.0)
-        );
-        assert!(
-            (Scalar::probit_cdf(a).d[0] - fd(|t| Scalar::probit_cdf(t), x)).abs()
-                <= 1e-8 * fd(|t| Scalar::probit_cdf(t), x).abs().max(1.0)
-        );
+        let want = fd(|t| Scalar::exp(t), x);
+        assert_no_se(&[Scalar::exp(a).d[0]], &[want], "exp");
+        let want = fd(|t| Scalar::exp_m1(t), x);
+        assert_no_se(&[Scalar::exp_m1(a).d[0]], &[want], "exp_m1");
+        let want = fd(|t| Scalar::sigmoid(t), x);
+        assert_no_se(&[Scalar::sigmoid(a).d[0]], &[want], "sigmoid");
+        let want = fd(|t| Scalar::log1pexp(t), x);
+        assert_no_se(&[Scalar::log1pexp(a).d[0]], &[want], "log1pexp");
+        let want = fd(|t| Scalar::probit_cdf(t), x);
+        assert_no_se(&[Scalar::probit_cdf(a).d[0]], &[want], "probit_cdf");
         // Value part is the f64 binding, exactly — assert with `==`.
         assert_eq!(Scalar::exp(a).v, Scalar::exp(x));
         assert_eq!(Scalar::exp_m1(a).v, Scalar::exp_m1(x));
@@ -117,8 +113,9 @@ fn dual_chain_rules_match_central_fd_of_the_f64_twin() {
     }
     for &x in &pts_pos {
         let a = Dual::<1> { v: x, d: [1.0] };
-        assert!((Scalar::ln(a).d[0] - fd(|t| Scalar::ln(t), x)).abs() <= 1e-8 * (1.0 / x));
-        assert!((Scalar::sqrt(a).d[0] - fd(|t| Scalar::sqrt(t), x)).abs() <= 1e-8);
+        let (ln_fd, sqrt_fd) = (fd(|t| Scalar::ln(t), x), fd(|t| Scalar::sqrt(t), x));
+        assert_no_se(&[Scalar::ln(a).d[0]], &[ln_fd], "ln");
+        assert_no_se(&[Scalar::sqrt(a).d[0]], &[sqrt_fd], "sqrt");
         assert_eq!(Scalar::ln(a).v, Scalar::ln(x));
         assert_eq!(Scalar::sqrt(a).v, Scalar::sqrt(x));
     }
@@ -126,7 +123,7 @@ fn dual_chain_rules_match_central_fd_of_the_f64_twin() {
     for &x in &[-0.7_f64, 0.0, 0.4, 1.0, 4.0] {
         let a = Dual::<1> { v: x, d: [1.0] };
         let want = fd(|t| Scalar::ln_1p(t), x);
-        assert!((Scalar::ln_1p(a).d[0] - want).abs() <= 1e-8 * want.abs().max(1.0));
+        assert_no_se(&[Scalar::ln_1p(a).d[0]], &[want], "ln_1p");
         assert_eq!(Scalar::ln_1p(a).v, Scalar::ln_1p(x));
     }
 }
@@ -183,15 +180,18 @@ fn hyperdual_arithmetic_matches_hand_second_partials() {
         h: [0.0; 3],
     };
     let f = a * a * b;
-    assert!((f.v - 18.0).abs() < 1e-14);
-    assert!((f.d[0] - 12.0).abs() < 1e-14 && (f.d[1] - 9.0).abs() < 1e-14);
     // packed: idx(0,0)=0, idx(1,0)=1, idx(1,1)=2
-    assert!((f.h[0] - 4.0).abs() < 1e-14);
-    assert!((f.h[1] - 6.0).abs() < 1e-14);
-    assert!(f.h[2].abs() < 1e-14);
+    assert_exact(
+        &[f.v, f.d[0], f.d[1], f.h[0], f.h[1]],
+        &[18.0, 12.0, 9.0, 4.0, 6.0],
+        1.0,
+        "f and its partials",
+    );
+    // ∂²f/∂b² = 0, read against the largest second partial.
+    assert_exact_on_scale(&[f.h[2]], &[0.0], &[6.0], "∂²f/∂b²");
 }
 
-/// `a / b * b == a` to `1e-13` in every lane (value, first, second),
+/// `a / b * b == a` to round-off in every lane (value, first, second),
 /// checking division round-trips.
 #[test]
 fn hyperdual_division_round_trips() {
@@ -206,13 +206,13 @@ fn hyperdual_division_round_trips() {
         h: [-0.1, 0.4, 0.2],
     };
     let round_trip = a / b * b;
-    assert!((round_trip.v - a.v).abs() < 1e-13);
-    for j in 0..2 {
-        assert!((round_trip.d[j] - a.d[j]).abs() < 1e-13, "lane {j}");
-    }
-    for k in 0..3 {
-        assert!((round_trip.h[k] - a.h[k]).abs() < 1e-13, "packed {k}");
-    }
+    let lanes = |x: &HyperDual<2, 3>| [x.v, x.d[0], x.d[1], x.h[0], x.h[1], x.h[2]];
+    assert_exact(
+        &lanes(&round_trip),
+        &lanes(&a),
+        1.0,
+        "value, first and packed lanes",
+    );
 }
 
 /// f'' from HyperDual against a central difference of f' from Dual, at points like
@@ -229,7 +229,7 @@ fn hyperdual_second_derivatives_match_fd_of_the_dual_first() {
         (f(x + h) - f(x - h)) / (2.0 * h)
     }
     macro_rules! check {
-        ($m:ident, $x:expr, $tol:expr) => {{
+        ($m:ident, $x:expr) => {{
             let x: f64 = $x;
             let a = HyperDual::<1, 1> {
                 v: x,
@@ -237,10 +237,10 @@ fn hyperdual_second_derivatives_match_fd_of_the_dual_first() {
                 h: [0.0],
             };
             let want = fd1(|t| Scalar::$m(Dual::<1> { v: t, d: [1.0] }).d[0], x);
-            assert!(
-                (Scalar::$m(a).h[0] - want).abs() <= $tol * want.abs().max(1.0),
-                concat!(stringify!($m), " at {}"),
-                x
+            assert_no_se(
+                &[Scalar::$m(a).h[0]],
+                &[want],
+                &format!(concat!(stringify!($m), " at {}"), x),
             );
             assert_eq!(Scalar::$m(a).v, Scalar::$m(x));
             assert_eq!(
@@ -250,18 +250,18 @@ fn hyperdual_second_derivatives_match_fd_of_the_dual_first() {
         }};
     }
     for &x in &[-3.5_f64, -0.7, 0.4, 1.0, 4.0] {
-        check!(exp, x, 1e-7);
-        check!(exp_m1, x, 1e-7);
-        check!(sigmoid, x, 1e-7);
-        check!(log1pexp, x, 1e-7);
-        check!(probit_cdf, x, 1e-7);
+        check!(exp, x);
+        check!(exp_m1, x);
+        check!(sigmoid, x);
+        check!(log1pexp, x);
+        check!(probit_cdf, x);
     }
     for &x in &[0.25_f64, 1.0, 3.0, 12.0] {
-        check!(ln, x, 1e-7);
-        check!(sqrt, x, 1e-7);
+        check!(ln, x);
+        check!(sqrt, x);
     }
     for &x in &[-0.7_f64, 0.4, 1.0, 4.0] {
-        check!(ln_1p, x, 1e-7);
+        check!(ln_1p, x);
     }
 }
 

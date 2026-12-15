@@ -17,6 +17,11 @@
 # dropped -- its numbers are still shown, with a loud warning naming it, both
 # in the provenance block and right above the table.
 #
+# The survey cells (manifest `timing_oracles`) leave that table for a second
+# one, glmm against WeMix, the only engine besides glmm that times them
+# (run.sh's wemix engine). The provenance block and the one-machine check cover
+# the WeMix runs too.
+#
 # --pipeline: the same report over the --pipeline runs of glmm_r, lmertest and
 # glmmtmb, which time fit + t tests + F tests (run.sh). The default report skips
 # every pipeline run, so the two tables never mix.
@@ -91,7 +96,7 @@ merged_timed_runs <- function(grid_dir, dir_name, pipeline = FALSE) {
 
 LABEL <- c(glmm = "glmm", lme4 = "lme4", glmmTMB = "glmmTMB",
            GLMMadaptive = "MA", MixedModels = "mmjl",
-           glmm_r = "glmm", lmertest = "lmerTest")
+           glmm_r = "glmm", lmertest = "lmerTest", WeMix = "WeMix")
 
 fmt_t <- function(x) if (is.null(x) || is.na(x)) "-" else sprintf("%.6f", x)
 fmt_x <- function(other, mine) if (is.na(other) || is.na(mine) || mine == 0) "-" else sprintf("%.1fx", other / mine)
@@ -115,8 +120,9 @@ main <- function() {
     # One column per ORACLE that actually has a timed run -- whichever of the
     # four are present -- never a fixed engine list and never a port
     # (glmm_python/glmm_r) column: a port's time is the same kernel plus FFI
-    # tax, not a speed comparison this table is answering.
-    others <- setNames(ENGINE_DIR[ORACLES], ORACLES)
+    # tax, not a speed comparison this table is answering. WeMix times only the
+    # survey cells (manifest `timing_oracles`), which get a table of their own.
+    others <- c(setNames(ENGINE_DIR[ORACLES], ORACLES), WeMix = "wemix")
   }
   glmm_run <- safe(if (!is.null(opt_glmm_run)) {
                      r <- read_run(opt_glmm_run); r$metas <- list(r$meta); r
@@ -170,68 +176,78 @@ main <- function() {
   # a cell that has since left the fast set.
   fast_ids <- names(Filter(function(cl) "fast" %in% cl$tags, cells_all))
   cids <- intersect(fast_ids, names(runs[[ref]]$recs))
+  survey_ids <- names(Filter(function(cl) length(cl$timing_oracles) > 0, cells_all))
   if (!length(cids)) {
     cat(sprintf("\nno cell in the %s timed run is a known manifest cell\n", LABEL[[ref]]))
     return(invisible(NULL))
   }
 
-  # Every engine with a timed run gets a column -- unlocked ones included,
-  # per the warning already printed above. `runs`'s own key order (ref, then
-  # `others` order) is what both this list and the header below follow.
-  timing_engines <- names(runs)
-  speedup_vs <- setdiff(timing_engines, ref)
-  unlocked_here <- Filter(function(e) any(vapply(runs[[e]]$metas, is_unlocked, TRUE)),
-                          timing_engines)
-  if (length(unlocked_here)) {
-    for (e in unlocked_here)
-      cat(sprintf("WARNING: %s's seconds below are UNLOCKED-CLOCK numbers -- treat as noise, not measurements.\n",
-                  LABEL[[e]]))
+  # One table over `cids`, one column per engine in `timing_engines` (ref
+  # first, then `runs`'s own key order) and one speedup column per other
+  # engine. Every engine with a timed run gets a column -- unlocked ones
+  # included, per the warning printed above the table.
+  print_table <- function(title, cids, timing_engines) {
+    speedup_vs <- setdiff(timing_engines, ref)
+    unlocked_here <- Filter(function(e) any(vapply(runs[[e]]$metas, is_unlocked, TRUE)),
+                            timing_engines)
+    if (length(unlocked_here)) {
+      for (e in unlocked_here)
+        cat(sprintf("WARNING: %s's seconds below are UNLOCKED-CLOCK numbers -- treat as noise, not measurements.\n",
+                    LABEL[[e]]))
+    }
+
+    cat(title)
+    # A speedup column is as wide as its header: vs_lmerTest is 11 characters.
+    vs_width <- setNames(pmax(10L, nchar(paste0("vs_", LABEL[speedup_vs]))), speedup_vs)
+    header <- sprintf("%-34s %-17s", "cell", "family")
+    for (e in timing_engines) header <- paste0(header, sprintf(" %9s", LABEL[[e]]))
+    for (e in speedup_vs) header <- paste0(header, sprintf(" %*s", vs_width[[e]], paste0("vs_", LABEL[[e]])))
+    cat(header, "\n")
+
+    # fits_per_sample is always 1 in the grid; dividing by it keeps
+    # this column honestly "seconds per fit" even if that ever changes.
+    secs_of <- function(cid) setNames(vapply(timing_engines, function(e) {
+      r <- runs[[e]]$recs[[cid]]
+      if (is.null(r) || is.null(r$wall_seconds)) NA_real_ else r$wall_seconds / r$fits_per_sample
+    }, 0), timing_engines)
+    print_row <- function(cid, label) {
+      secs <- secs_of(cid)
+      row <- sprintf("%-34s %-17s", label, cells_all[[cid]]$family)
+      for (e in timing_engines) row <- paste0(row, sprintf(" %9s", fmt_t(secs[[e]])))
+      for (e in speedup_vs) row <- paste0(row, sprintf(" %*s", vs_width[[e]], fmt_x(secs[[e]], secs[[ref]])))
+      cat(row, "\n")
+    }
+
+    # Row order: empirical cells, then simulated ones (generated cells and
+    # committed fixtures), each block fastest-first by glmm's own seconds. An AGQ
+    # copy `<parent>_agq<K>` is printed right under its Laplace parent as
+    # "above_agq" rather than repeating the id; one whose parent is not in the run
+    # is sorted as a row of its own. The empirical test mirrors gen_manifest.R's
+    # EMPIRICAL_IDS -- change together.
+    parent_of <- function(cid) sub("_agq[0-9]+$", "", cid)
+    copies <- cids[parent_of(cids) != cids & parent_of(cids) %in% cids]
+    heads <- setdiff(cids, copies)
+    empirical <- vapply(heads, function(cid)
+      startsWith(cells_all[[cid]]$data, "../data/empirical/"), TRUE)
+    glmm_secs <- vapply(heads, function(cid) secs_of(cid)[[ref]], 0)
+    heads <- heads[order(!empirical, glmm_secs)]
+
+    block <- ""
+    for (cid in heads) {
+      b <- if (empirical[[cid]]) "empirical" else "simulated"
+      if (b != block) { cat(sprintf("-- %s --\n", b)); block <- b }
+      print_row(cid, cid)
+      for (cp in copies[parent_of(copies) == cid]) print_row(cp, "    above_agq")
+    }
   }
 
-  cat(if (opt_pipeline) "\n== median seconds per pipeline (fast Gaussian mixed cells) ==\n"
-      else "\n== median seconds per fit (fast subset) ==\n")
-  # A speedup column is as wide as its header: vs_lmerTest is 11 characters.
-  vs_width <- setNames(pmax(10L, nchar(paste0("vs_", LABEL[speedup_vs]))), speedup_vs)
-  header <- sprintf("%-34s %-17s", "cell", "family")
-  for (e in timing_engines) header <- paste0(header, sprintf(" %9s", LABEL[[e]]))
-  for (e in speedup_vs) header <- paste0(header, sprintf(" %*s", vs_width[[e]], paste0("vs_", LABEL[[e]])))
-  cat(header, "\n")
-
-  # fits_per_sample is always 1 in the grid; dividing by it keeps
-  # this column honestly "seconds per fit" even if that ever changes.
-  secs_of <- function(cid) setNames(vapply(timing_engines, function(e) {
-    r <- runs[[e]]$recs[[cid]]
-    if (is.null(r) || is.null(r$wall_seconds)) NA_real_ else r$wall_seconds / r$fits_per_sample
-  }, 0), timing_engines)
-  print_row <- function(cid, label) {
-    secs <- secs_of(cid)
-    row <- sprintf("%-34s %-17s", label, cells_all[[cid]]$family)
-    for (e in timing_engines) row <- paste0(row, sprintf(" %9s", fmt_t(secs[[e]])))
-    for (e in speedup_vs) row <- paste0(row, sprintf(" %*s", vs_width[[e]], fmt_x(secs[[e]], secs[[ref]])))
-    cat(row, "\n")
-  }
-
-  # Row order: empirical cells, then simulated ones (generated cells and
-  # committed fixtures), each block fastest-first by glmm's own seconds. An AGQ
-  # copy `<parent>_agq<K>` is printed right under its Laplace parent as
-  # "above_agq" rather than repeating the id; one whose parent is not in the run
-  # is sorted as a row of its own. The empirical test mirrors gen_manifest.R's
-  # EMPIRICAL_IDS -- change together.
-  parent_of <- function(cid) sub("_agq[0-9]+$", "", cid)
-  copies <- cids[parent_of(cids) != cids & parent_of(cids) %in% cids]
-  heads <- setdiff(cids, copies)
-  empirical <- vapply(heads, function(cid)
-    startsWith(cells_all[[cid]]$data, "../data/empirical/"), TRUE)
-  glmm_secs <- vapply(heads, function(cid) secs_of(cid)[[ref]], 0)
-  heads <- heads[order(!empirical, glmm_secs)]
-
-  block <- ""
-  for (cid in heads) {
-    b <- if (empirical[[cid]]) "empirical" else "simulated"
-    if (b != block) { cat(sprintf("-- %s --\n", b)); block <- b }
-    print_row(cid, cid)
-    for (cp in copies[parent_of(copies) == cid]) print_row(cp, "    above_agq")
-  }
+  print_table(if (opt_pipeline) "\n== median seconds per pipeline (fast Gaussian mixed cells) ==\n"
+              else "\n== median seconds per fit (fast subset) ==\n",
+              setdiff(cids, survey_ids), setdiff(names(runs), "WeMix"))
+  # The survey cells against WeMix, the one engine that times them besides glmm.
+  if (!opt_pipeline && "WeMix" %in% names(runs) && length(intersect(cids, survey_ids)))
+    print_table("\n== median seconds per fit (survey cells, vs WeMix) ==\n",
+                intersect(cids, survey_ids), c(ref, "WeMix"))
 
   # The timed steps per engine, mirroring the timed closures in
   # engines/glmm_r.R, lmertest.R and glmmtmb.R -- change together.

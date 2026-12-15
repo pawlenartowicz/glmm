@@ -11,7 +11,10 @@ fn div(id: &str, cell: &str, scope: &str, quantities: &[&str], max_rel: f64) -> 
         cell: cell.to_string(),
         comparison: vec![scope.to_string()],
         quantities: quantities.iter().map(|q| q.to_string()).collect(),
-        max_rel,
+        max_rel: quantities
+            .iter()
+            .map(|q| (q.to_string(), max_rel))
+            .collect(),
     }
 }
 

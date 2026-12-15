@@ -16,11 +16,11 @@
 #' refit (see below).
 #' Type III by default, built the way lmerTest builds it, so it does not depend
 #' on the contrast coding; Type II with `type = "II"`. A Gaussian mixed model
-#' gets lmerTest's F with Satterthwaite's denominator df (columns `Sum Sq`,
+#' that is not survey-weighted gets lmerTest's F with Satterthwaite's denominator df (columns `Sum Sq`,
 #' `Mean Sq`, `NumDF`, `DenDF`, `F value`, `Pr(>F)`); OLS and the Gamma and
 #' inverse-Gaussian GLMs with an estimated dispersion get the F on the residual
 #' df `n - p`; every other fit (binomial, Poisson and negative-binomial GLMs,
-#' every GLMM) gets the Wald chi-squared test (columns `Chisq`, `Df`,
+#' every GLMM, every survey fit) gets the Wald chi-squared test (columns `Chisq`, `Df`,
 #' `Pr(>Chisq)`), but a Poisson model with random effects the likelihood-ratio
 #' test, in the same columns (below). There are no random-effect rows: random
 #' effects are tested by comparing two models.
@@ -58,7 +58,8 @@
 #' With two fits, `anova(m0, m1)` compares them as they are, with no refit and
 #' without reading their data: the two fits must have the same rows, the same
 #' response, weights, offset, family, link and held dispersion, and one
-#' formula must be nested in the other. The fits can be given in either
+#' formula must be nested in the other. A survey fit (`survey_weights`) is
+#' refused, since its pseudo-likelihood has no likelihood-ratio test. The fits can be given in either
 #' order; the table lists the smaller model first, under its label (`m0` is
 #' the first fit given). The test depends on the pair:
 #'
@@ -100,15 +101,17 @@
 #' @param type `"III"` (the default) or `"II"`: the hypotheses of one fit's
 #'   per-term table.
 #' @param test for one fit, the test of the per-term rows: `"auto"` (the
-#'   default) gives the likelihood-ratio rows on a Poisson model with random
-#'   effects and the Wald chi-squared (or F) rows on every other fit;
+#'   default) gives the Wald chi-squared rows on a survey fit
+#'   (`survey_weights`) of any family, the likelihood-ratio rows on any other
+#'   Poisson model with random effects, and the Wald chi-squared (or F) rows
+#'   on every other fit;
 #'   `"Wald"` the Wald chi-squared rows; `"LRT"` the likelihood-ratio rows.
 #'   The likelihood-ratio rows are an error on a fit made with
 #'   `anova_test = "Wald"`, and are made on the first call that needs them on
 #'   any other (see `anova_test` in [fastglmm()]). On a fit whose rows are F
 #'   tests (a Gaussian model,
 #'   a Gamma or inverse-Gaussian GLM with an estimated dispersion), `"Wald"`
-#'   and `"LRT"` are errors.
+#'   and `"LRT"` are errors. On a survey fit `"LRT"` is an error.
 #' @param nsim for two fits, the number of draws of the exact test's null
 #'   distribution: `NULL` (10000) or a whole number from 1 to 1000000.
 #' @param seed for two fits, the seed of those draws: `NULL` takes a fixed
@@ -266,7 +269,7 @@ compare <- function(data, f0, f1, ..., family = gaussian(), weights = NULL,
   for (f in forms) .check_contrasts(f, frame)
   # A missing weight or offset drops its row too, as a missing value in a
   # formula's variable does.
-  frame <- .add_weights(frame, eval(substitute(weights), data, parent.frame()), nrow(data),
+  frame <- .add_weights(frame, eval(substitute(weights), data, parent.frame()), data,
                         missing_ok = TRUE)
   frame <- .add_offset(frame, eval(substitute(offset), data, parent.frame()), nrow(data),
                        missing_ok = TRUE)
@@ -325,12 +328,24 @@ print.fastglmm_comparison <- function(x, ...) {
   invisible(x)
 }
 
-#' Joint Wald test of a linear hypothesis on the fixed effects
+#' Joint Wald test of a linear hypothesis on the fixed effects or the survey parameters
 #'
-#' `contrast_test()` tests `L beta = 0` in one test, from what the fit stores:
-#' nothing is refitted. It is the test a lower-order term inside an
+#' `contrast_test()` tests `L beta = rhs` in one test, from what the fit
+#' stores: nothing is refitted. It is the test a lower-order term inside an
 #' interaction needs, whose coefficients a refit without the term cannot
 #' drop.
+#'
+#' `rhs` is the hypothesis, one value per row of `L`; `NULL` tests
+#' `L beta = 0`. A non-zero `rhs` is tested as lmerTest's `contestMD` tests
+#' it: the statistic is built on `L beta - rhs`, and the df do not change.
+#' When the rows of `L` are linearly dependent, `rhs` must follow the same
+#' dependence (a row that is the sum of two others needs the sum of their
+#' `rhs`); otherwise the hypothesis contradicts itself and is an error. As in
+#' `MASS::ginv()`, a direction of `L` whose singular value is at most
+#' `sqrt(.Machine$double.eps)` (about 1.5e-8) of the largest counts as
+#' dependent, and `rhs` may miss the dependence by that fraction of its
+#' largest value, both on the rows of `L` scaled so that the largest entry of
+#' each is between 1 and 2.
 #'
 #' On OLS, a Gaussian mixed model and the Gamma and inverse-Gaussian GLMs with
 #' an estimated dispersion (`$df_method` `"residual"` or `"satterthwaite"`)
@@ -345,6 +360,22 @@ print.fastglmm_comparison <- function(x, ...) {
 #' with a note. An `L` that is zero on every coefficient gets df 0 and a
 #' note. There is no likelihood-ratio test here: that is [compare()].
 #'
+#' On a survey-weighted fit, `L` may instead have one column per survey
+#' parameter, in the order of `object$survey$vcov`: the coefficients, the
+#' random-effect variances and covariances, and on a Gaussian model the
+#' residual variance. The row is then the Wald chi-squared test of
+#' `L psi = rhs` on that sandwich covariance, at `object$survey$estimate`,
+#' with the parameters' names in its notes. The variances and covariances are
+#' on the variance scale, in the units of the data. A row with a non-zero
+#' entry on a parameter the fit held fixed (a variance at 0, or a correlation
+#' at -1 or 1, whose sandwich row is `NaN`) gives an `NA` row and a note
+#' naming it. A hypothesis that puts a variance at or below 0 is an error: a
+#' variance that the rows of `L` fix (alone or together) at a value at or
+#' below 0, or a row that adds up variances with weights of one sign and
+#' tests the sum against a value at or below 0. A variance of 0 is on the
+#' edge of its range, where the chi-squared test does not hold. A covariance
+#' can be tested against 0, and a variance against a positive value.
+#'
 #' On a robust fit (`$se_type` `"robust"`) an `L` of one row is the robust
 #' test, the robust t squared on its df, with `satterthwaite = FALSE` too; it
 #' warns when the df are below 4 (`"fastglmm_robust_df_small"`) and is `NaN`
@@ -358,7 +389,10 @@ print.fastglmm_comparison <- function(x, ...) {
 #' @param object a [fastglmm] fit.
 #' @param L a numeric matrix with one column per coefficient, in the order of
 #'   [fixef()] (aliased ones included), one row per tested combination; or a
-#'   numeric vector of that length, for one row.
+#'   numeric vector of that length, for one row. On a survey-weighted fit it
+#'   may instead have one column per row of `object$survey$vcov`.
+#' @param rhs `NULL`, or a numeric vector with one finite value per row of
+#'   `L`: the values `L beta` is tested against.
 #' @return A `c("anova", "data.frame")` with one row named `contrast`, in the
 #'   columns of the [anova()][anova.fastglmm] table of the same test without
 #'   `Eta2_partial` (`Sum Sq`, `Mean Sq`, `NumDF`, `DenDF`, `F value`,
@@ -376,8 +410,9 @@ print.fastglmm_comparison <- function(x, ...) {
 #' L <- matrix(0, 2, length(fixef(m)))
 #' L[cbind(1:2, match(c("fb", "fc"), names(fixef(m))))] <- 1
 #' contrast_test(m, L)
+#' contrast_test(m, L, rhs = c(0.5, 0))
 #' @export
-contrast_test <- function(object, L) {
+contrast_test <- function(object, L, rhs = NULL) {
   if (!inherits(object, "fastglmm")) {
     stop(sprintf("contrast_test() takes a fastglmm fit, not a %s.", class(object)[1L]),
          call. = FALSE)
@@ -389,6 +424,9 @@ contrast_test <- function(object, L) {
   if (!is.numeric(L) || length(dim(L)) > 2L) {
     stop(sprintf("L must be a numeric matrix or vector, got %s", .arg_repr(L)), call. = FALSE)
   }
+  if (!is.null(rhs) && (!is.numeric(rhs) || !is.null(dim(rhs)))) {
+    stop(sprintf("rhs must be NULL or a numeric vector, got %s", .arg_repr(rhs)), call. = FALSE)
+  }
   rows <- if (is.matrix(L)) nrow(L) else 1L
   res <- .glmm_call("contrast_test", list(
     df_method = object$df_method, beta = unname(as.double(object$beta)),
@@ -396,7 +434,8 @@ contrast_test <- function(object, L) {
     aliased = unname(as.logical(object$aliased)),
     nobs = as.double(object$nobs), dispersion = as.double(object$dispersion),
     record = object$satterthwaite_record, robust = object$robust, names = names(object$beta),
-    l = if (is.matrix(L)) as.double(t(L)) else as.double(L), rows = as.integer(rows)))
+    l = if (is.matrix(L)) as.double(t(L)) else as.double(L), rows = as.integer(rows),
+    rhs = if (!is.null(rhs)) as.double(rhs), survey = .survey_arg(object)))
   res <- .test_warnings(res)
   # A contrast has no SS type: the crate's table carries a placeholder one.
   res$ss_type <- NULL
@@ -453,6 +492,9 @@ contrast_test <- function(object, L) {
 #' fastglmm version that did not keep its training data is an error: refit
 #' it.
 #'
+#' A survey-weighted fit (`survey_weights`) is an error: its variances count
+#' every sampled row once, so they do not describe the population.
+#'
 #' `r2()` is not a method of `performance::r2`: whichever package is
 #' attached last masks the other's `r2()`. Call `fastglmm::r2()` to be sure.
 #' The name is provisional until 1.0.0.
@@ -474,6 +516,7 @@ r2 <- function(object) {
     stop(sprintf("r2() takes a fastglmm fit, not a %s.", class(object)[1L]), call. = FALSE)
   }
   e <- .effect_sizes(object, null_refit = TRUE)
+  if (!is.null(e$r2_refusal)) stop(e$r2_refusal, call. = FALSE)
   c(marginal = e$marginal, conditional = e$conditional)
 }
 
@@ -493,6 +536,14 @@ r2 <- function(object) {
 #' inverse-Gaussian model and a fit that did not converge give `NaN`. A fit
 #' saved by a fastglmm version that did not keep its training data is an
 #' error: refit it.
+#'
+#' On a survey-weighted fit (`survey_weights`) `icc()` gives the adjusted ICC
+#' only for a Gaussian or binomial model with a random intercept and no
+#' random slope, and the unadjusted ICC is `NaN`: its divisor holds the
+#' fixed-effect variance, which counts every sampled row once. With random
+#' slopes, or on a Poisson model, it is an error: there the values would
+#' count every sampled row once, or read a refit of the null model made
+#' without the survey weights.
 #'
 #' `icc()` is not a method of `performance::icc`: whichever package is
 #' attached last masks the other's `icc()`. Call `fastglmm::icc()` to be sure.
@@ -514,6 +565,7 @@ icc <- function(object) {
     stop(sprintf("icc() takes a fastglmm fit, not a %s.", class(object)[1L]), call. = FALSE)
   }
   e <- .effect_sizes(object, null_refit = TRUE)
+  if (!is.null(e$icc_refusal)) stop(e$icc_refusal, call. = FALSE)
   c(adjusted = e$adjusted, unadjusted = e$unadjusted)
 }
 
@@ -820,7 +872,8 @@ print.fastglmm_pairwise_ci <- function(x, ...) print.fastglmm_pairwise(x, ...)
     names = names(fit$beta),
     beta = unname(as.double(fit$beta)),
     vcov = as.double(t(fit$vcov)),
-    aliased = unname(as.logical(fit$aliased))
+    aliased = unname(as.logical(fit$aliased)),
+    survey = .survey_arg(fit)
   )
 }
 

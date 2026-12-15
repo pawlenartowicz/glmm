@@ -5,6 +5,7 @@
 //! infeasible.
 
 use super::profile::ProfileKernel;
+use crate::fit::common_tests::{assert_dev_close, assert_exact, assert_exact_on_scale};
 use crate::fit::{fit_keep_workspace, varcorr_block};
 use crate::inference::ProfileParam;
 use crate::lmm::LmmWorkspace;
@@ -188,29 +189,24 @@ fn lme4_scale_round_trips_through_the_kernel_theta() {
                 ]
             );
             let v = k.estimate();
-            assert_eq!(v.len(), want.len());
-            for (g, w) in v.iter().zip(want) {
-                assert!(((g - w) / w).abs() <= 1e-13, "{g} {w}");
-            }
+            assert_exact(&v, &want, 1.0, "estimate vs the fit's");
             let mut th = vec![0.0; v.len() - 1];
             assert!(k.theta_of(Some(0), &v, &mut th));
-            assert!(
-                th.iter()
-                    .zip(k.theta_hat())
-                    .all(|(a, b)| (a - b).abs() <= 1e-10),
-                "{th:?} {:?}",
-                k.theta_hat()
-            );
+            // θ̃ entries are ratios of SDs to σ, of order 1: scale max(1, |θ̂|).
+            let scale: Vec<f64> = k.theta_hat().iter().map(|t| t.abs().max(1.0)).collect();
+            assert_exact_on_scale(&th, k.theta_hat(), &scale, "θ round trip");
             let base = k.kernel_deviance_at_hat();
             let got = k.var_deviance(Some(0), &v);
-            assert!((got - base).abs() <= 1e-9 * base.abs(), "{got} {base}");
+            assert_exact(&[got], &[base], 1.0, "deviance at the mapped estimate");
             // Each row's start, other blocks copied as θ̂ rather than mapped.
             for i in 0..v.len() {
                 let own = (i + 1 < v.len()).then_some(0);
                 let got = k.var_deviance(own, &k.start(i));
-                assert!(
-                    (got - base).abs() <= 1e-9 * base.abs(),
-                    "row {i}: {got} {base}"
+                assert_exact(
+                    &[got],
+                    &[base],
+                    1.0,
+                    &format!("row {i}: deviance at the start"),
                 );
             }
         });
@@ -242,9 +238,11 @@ fn lme4_scale_round_trips_through_the_kernel_theta() {
         assert_eq!(k.estimate().len(), 3);
         for (i, own) in [Some(0), Some(1), None].into_iter().enumerate() {
             let got = k.var_deviance(own, &k.start(i));
-            assert!(
-                (got - base).abs() <= 1e-9 * base.abs(),
-                "row {i}: {got} {base}"
+            assert_exact(
+                &[got],
+                &[base],
+                1.0,
+                &format!("row {i}: deviance at the start"),
             );
         }
     });
@@ -292,10 +290,7 @@ fn a_fixed_coefficient_is_the_dropped_column_fit() {
                         let th: Vec<f64> = hat.iter().map(|t| f * t).collect();
                         let got = k.beta_deviance(&th, j, b) + to_caller(units.c());
                         let want = ws2.kernel.deviance(&th) + to_caller(units2.c());
-                        assert!(
-                            (got - want).abs() <= 1e-9 * want.abs(),
-                            "j {j} b {b} θ×{f}: {got} {want}"
-                        );
+                        assert_exact(&[got], &[want], 1.0, &format!("j {j} b {b} θ×{f}"));
                         points += 1;
                     }
                 });
@@ -319,9 +314,13 @@ fn an_sd_at_zero_on_a_centered_slope_block() {
         let sigma_int_sq = v[3] * v[3] / s;
         let vc = varcorr_block(&th, 2, sigma_int_sq, &g, 0, map);
         let trace = vc[0] + vc[2];
-        assert!(vc[2] <= 1e-12 * trace, "Var(Days) {}", vc[2]);
-        let want = v[0] * v[0];
-        assert!(((vc[0] - want) / want).abs() <= 1e-12, "{} {want}", vc[0]);
+        assert_exact_on_scale(
+            &vc[2..3],
+            &[0.0],
+            &[trace],
+            "Var(Days) on the block's trace",
+        );
+        assert_exact(&vc[..1], &[v[0] * v[0]], 1.0, "Var(intercept)");
         let base = k.kernel_deviance_at_hat();
         let d = k.var_deviance(Some(0), &v);
         assert!(d.is_finite() && d > base, "{d} {base}");
@@ -368,7 +367,8 @@ fn a_parameter_held_at_its_estimate_gives_the_base() {
         for i in 0..v.len() {
             let mut start = k.start(i);
             let (d, ok) = k.hold_var(i, v[i], &mut start);
-            assert!(ok && (d - base).abs() <= 1e-6, "coordinate {i}: {d} {base}");
+            assert!(ok, "coordinate {i}");
+            assert_dev_close(d, base, &format!("coordinate {i}"));
             assert_eq!(start[i], v[i]);
             held += 1;
         }
@@ -376,7 +376,8 @@ fn a_parameter_held_at_its_estimate_gives_the_base() {
         for j in 0..2 {
             let mut start = hat.clone();
             let (d, ok) = k.hold_beta(j, fit.beta[j], &mut start);
-            assert!(ok && (d - base).abs() <= 1e-6, "β{j}: {d} {base}");
+            assert!(ok, "β{j}");
+            assert_dev_close(d, base, &format!("β{j}"));
             // Off the estimate the held minimum lies between the base and the
             // value at θ̂, where it started.
             let b = fit.beta[j] + 2.0 * fit.se[j];
@@ -468,7 +469,8 @@ fn a_slope_sd_keeps_the_fits_box_on_a_small_scale_column() {
         for (i, &vi) in v.iter().enumerate() {
             let mut start = k.start(i);
             let (d, ok) = k.hold_var(i, vi, &mut start);
-            assert!(ok && (d - base).abs() <= 1e-6, "coordinate {i}: {d} {base}");
+            assert!(ok, "coordinate {i}");
+            assert_dev_close(d, base, &format!("coordinate {i}"));
             let sd_days = k.caller_of(i, &start)[2];
             assert!(
                 sd_days > crate::lmm::THETA_HI * sigma_hat,

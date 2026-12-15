@@ -5,7 +5,7 @@
 use std::collections::HashMap;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
-use crate::fit::{agq_shape, theta_width};
+use crate::fit::{agq_shape, theta_width, AgqRefusal, AGQ_EXTRA_GROUPINGS};
 use crate::formula::anova::{
     auto_choice, compare_stored, linear_note_line, nesting, term_tests_cached, CompareError,
     CompareOptions, Comparison, Differs, FixedRow, Model, Nesting, RefitCache, SsType, TermTable,
@@ -15,7 +15,10 @@ use crate::formula::{label_ranef, lower, parse, Lowered, ReGroupInfo, Table};
 use crate::inference::contrast::{ContrastError, NoDfReason};
 use crate::inference::tails::t_two_sided_p;
 use crate::inference::{DenDf, LinearKind, Objective, Reference};
-use crate::{Dispersion, Family, Fit, FitOptions, Note, SeType, StartValues, WeightPower};
+use crate::{
+    Dispersion, ErrorMessage, Family, Fit, FitOptions, Note, SeType, StartValues, SurveyScaling,
+    WeightPower,
+};
 
 use super::design::table_of;
 use super::stored::{record_of, CondvarCrossRecord, RobustRecord, SatterthwaiteRecord};
@@ -46,8 +49,8 @@ pub struct NoteInfo {
     pub pivot: f64,
     /// `PirlsExhausted` payload: how many fit-path evals hit the inner-PIRLS
     /// cap (that variant's `evals`). Also carries `NbShapeUnsettled`'s
-    /// `rounds`, `NonIntegerResponse`'s `rows` and `FewRowsForRandomEffects`'s
-    /// `random_effects`, which need the same "small count" shape and no
+    /// `rounds`, `NonIntegerResponse`'s `rows`, and the `random_effects` of
+    /// `FewRowsForRandomEffects` and `SurveyAgqNotUsed`, which need the same "small count" shape and no
     /// variant needs more than one at once. 0 for every other variant.
     pub evals: u32,
     /// `PirlsExhausted` payload: whether the final re-evaluation at the
@@ -349,6 +352,10 @@ pub(super) fn note_infos(notes: Vec<Note>, re_groups: &[ReGroupInfo]) -> Vec<Not
                 kind: "robust_with_random_slope",
                 ..NO_PAYLOAD
             },
+            Note::WeightPowerNotEstimated => NoteInfo {
+                kind: "weight_power_not_estimated",
+                ..NO_PAYLOAD
+            },
             Note::RobustSeUnidentified { columns } => NoteInfo {
                 kind: "robust_se_unidentified",
                 columns,
@@ -362,6 +369,15 @@ pub(super) fn note_infos(notes: Vec<Note>, re_groups: &[ReGroupInfo]) -> Vec<Not
             },
             Note::PredictSeModelBased => NoteInfo {
                 kind: "predict_se_model_based",
+                ..NO_PAYLOAD
+            },
+            Note::SandwichInformationNotPd => NoteInfo {
+                kind: "sandwich_information_not_pd",
+                ..NO_PAYLOAD
+            },
+            Note::SurveyAgqNotUsed { random_effects } => NoteInfo {
+                kind: "agq_fallback",
+                evals: random_effects,
                 ..NO_PAYLOAD
             },
         })
@@ -431,8 +447,11 @@ pub struct FitResult {
     /// A port's `summary()` prints a correlation only between two columns of
     /// one term, as lme4 does.
     pub re_term_index: Vec<Vec<usize>>,
-    /// Set when an ineligible-shape `nagq>1` was stripped (the fit proceeded
-    /// with Laplace). Each port raises its own warning when this is set.
+    /// Set when `nagq>1` was stripped on a model adaptive quadrature does not
+    /// take: a family other than binomial, Poisson, negative binomial and
+    /// Gamma, or more than `MAX_AGQ_Q` random effects in the grouping factor
+    /// (the fit proceeded with Laplace). Each port raises its own warning
+    /// when this is set.
     pub agq_warning: bool,
     /// Set when `reml = Some(true)` was given on a non-Gaussian family (GLM or
     /// GLMM), where the argument has no meaning: it was ignored and the model
@@ -517,6 +536,10 @@ pub struct FitResult {
     /// comparison of two stored fits can check that their offsets agree.
     /// Coupled sites, as for `y`.
     pub offset: Option<Vec<f64>>,
+    /// On a survey fit ([`crate::Data::survey_weights`]), its design and the
+    /// sandwich covariance of every parameter; `None` on every other fit.
+    /// Coupled sites, as for `y`.
+    pub survey: Option<SurveyRecord>,
     /// The design summary of a Gaussian fit whose only random term is one
     /// random intercept, with no prior weights and at least one fixed-effect
     /// column; `None` on every other fit. Coupled sites, as for `y`:
@@ -589,10 +612,11 @@ pub struct FitResult {
     /// The Type III likelihood-ratio table
     /// ([`term_tests`](crate::formula::anova::term_tests) under
     /// [`TermTest::Lrt`]): `None` unless the fit stores it, under
-    /// [`run_fit`]'s `anova_test` [`TermTest::Lrt`], and under
+    /// [`run_fit`]'s `anova_test` [`TermTest::Lrt`], under
     /// [`TermTest::Auto`] on a Poisson model with random effects (built under
     /// [`TermTest::Auto`]: the same
-    /// rows, with its reason). `Err` as for `term_table_type3`, and also the
+    /// rows, with its reason), and on every survey fit, where it is the
+    /// refusal. `Err` as for `term_table_type3`, and also the
     /// refusal of a fit whose rows are F tests. Coupled sites, as for `y`.
     pub term_table_type3_lrt: Option<Result<TermTable, TermTableError>>,
     /// The Type II likelihood-ratio table, as `term_table_type3_lrt`.
@@ -604,6 +628,96 @@ pub struct FitResult {
     /// `term_table_type2_lrt`. [`choice_tags`] flattens it. Coupled sites, as
     /// for `y`.
     pub term_test_auto: TestChoice,
+}
+
+/// A survey fit's [`crate::survey::SurveyInfo`] for the ports: `vcov` is
+/// [`SurveyInfo::vcov`](crate::survey::SurveyInfo::vcov) as rows, and `names`
+/// names its parameters: a fixed effect by its column name, a variance
+/// `<grouping>.<term>`, a covariance `<grouping>.<term>.<term>` (the earlier
+/// term first) and the residual variance `Residual`. The variances and
+/// `Residual` match WeMix's Gaussian names; WeMix puts a covariance's later
+/// term first, and writes colons on binomial and Poisson fits.
+#[derive(Debug, Clone)]
+pub struct SurveyRecord {
+    /// The number of units of each grouping, in declaration order
+    /// ([`SurveyInfo::n_groups`](crate::survey::SurveyInfo::n_groups)).
+    pub n_groups: Vec<usize>,
+    /// The grouping name of each level above the rows, lowest level first
+    /// ([`SurveyInfo::levels`](crate::survey::SurveyInfo::levels)).
+    pub levels: Vec<String>,
+    /// `N_w`, the sum of the level-1 weights
+    /// ([`SurveyInfo::sum_weights`](crate::survey::SurveyInfo::sum_weights)).
+    pub sum_weights: f64,
+    /// The scaling of the row weights
+    /// ([`SurveyInfo::scaling`](crate::survey::SurveyInfo::scaling)).
+    pub scaling: SurveyScaling,
+    /// The sandwich covariance, `names.len()` rows of `names.len()`.
+    pub vcov: Vec<Vec<f64>>,
+    /// The parameter of each row.
+    pub names: Vec<String>,
+    /// The estimate of each row's parameter
+    /// ([`SurveyInfo::estimate`](crate::survey::SurveyInfo::estimate)).
+    pub estimate: Vec<f64>,
+    /// Whether each row's parameter is a variance
+    /// ([`SurveyInfo::variance`](crate::survey::SurveyInfo::variance)).
+    pub variance: Vec<bool>,
+}
+
+/// [`SurveyRecord`] of `info`, its parameters named by the coefficient names
+/// `col_names` and by the names and terms of `groups`, the groupings in
+/// declaration order.
+fn survey_record(
+    info: &crate::survey::SurveyInfo,
+    col_names: &[String],
+    groups: &[ReGroupInfo],
+) -> Result<SurveyRecord, String> {
+    use crate::survey::sandwich::ParamKind;
+    let mut beta = col_names.iter();
+    let names = info
+        .kinds()
+        .iter()
+        .map(|kind| {
+            let named = match *kind {
+                ParamKind::Beta => beta.next().cloned(),
+                ParamKind::Sigma2 => Some("Residual".to_owned()),
+                ParamKind::Var(g, r) => groups
+                    .get(g)
+                    .and_then(|g| g.terms.get(r).map(|t| format!("{}.{t}", g.name))),
+                ParamKind::Cov(g, r, c) => groups.get(g).and_then(|g| {
+                    g.terms
+                        .get(r)
+                        .zip(g.terms.get(c))
+                        .map(|(tr, tc)| format!("{}.{tc}.{tr}", g.name))
+                }),
+            };
+            named.ok_or_else(|| format!("survey parameter {kind:?} has no name in this model"))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let levels = info
+        .levels()
+        .iter()
+        .map(|&g| {
+            groups
+                .get(g)
+                .map(|g| g.name.clone())
+                .ok_or_else(|| format!("survey level grouping {g} has no name in this model"))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let k = names.len();
+    Ok(SurveyRecord {
+        n_groups: info.n_groups().to_vec(),
+        levels,
+        sum_weights: info.sum_weights(),
+        scaling: info.scaling(),
+        vcov: info
+            .vcov()
+            .chunks_exact(k.max(1))
+            .map(<[f64]>::to_vec)
+            .collect(),
+        names,
+        estimate: info.estimate().to_vec(),
+        variance: info.variance(),
+    })
 }
 
 /// Why a stored per-term table ([`FitResult::term_table_type3`] and the
@@ -639,7 +753,9 @@ pub struct TermColumns {
     /// the likelihood-ratio χ²), and the Wald χ² on `"binomial_mixed"`,
     /// `"negative_binomial_mixed"` and `"other_mixed"` (a model of that
     /// family, or of another family with χ² rows, with random effects) and
-    /// `"no_random_effects"` (χ² rows and no random effects).
+    /// `"no_random_effects"` (χ² rows and no random effects), and the Wald
+    /// χ² on `"survey_fit"` (a survey-weighted fit, which has no
+    /// likelihood-ratio tests).
     pub reason: &'static str,
     /// The term labels, as R writes them (`"g:h"`).
     pub label: Vec<String>,
@@ -745,8 +861,12 @@ pub(super) fn den_df_fields(reference: Reference) -> (f64, &'static str) {
 /// Two options are resolved on the lowered model, after a single-level
 /// grouping has been dropped, and stripped with a warning where they do not
 /// apply ([`FitResult::agq_warning`], [`FitResult::reml_warning`]): an `nagq`
-/// above 1 on a shape adaptive quadrature does not take is fitted with
-/// Laplace, and `reml`:
+/// above 1 on a family adaptive quadrature does not take, or with too many
+/// random effects in the grouping factor, is fitted with Laplace, and on a
+/// model with more than one grouping factor it is refused, as the fit entry
+/// refuses it (a binomial or Poisson survey fit is exempt from both: it takes
+/// `nagq` on every shape it fits and refuses a node count or a random-effect
+/// count past its limits), and `reml`:
 /// - a non-Gaussian family (GLM or GLMM): `Some(true)` is ignored, the model is
 ///   fitted by ML exactly as under `None`, and [`FitResult::reml_warning`] is
 ///   set; `Some(false)` gives the `None` fit with no warning;
@@ -761,6 +881,10 @@ pub(super) fn den_df_fields(reference: Reference) -> (f64, &'static str) {
 ///
 /// Every other value reaches the fit as given.
 ///
+/// `survey` holds the per-row survey weights, one vector per level, lowest
+/// first, and the scaling of the row weights, set on the lowering
+/// ([`crate::Data::survey_weights`], [`crate::Data::survey_scaling`]).
+///
 /// `anova_test` says which per-term tables the fit stores, as the ports'
 /// `anova(m, test)` names them. Every fit stores its F or Wald χ² tables
 /// ([`FitResult::term_table_type3`], `term_table_type2`). [`TermTest::Lrt`]
@@ -774,7 +898,10 @@ pub(super) fn den_df_fields(reference: Reference) -> (f64, &'static str) {
 ///
 /// A held dispersion that is not finite and `> 0`, a warm start of the wrong
 /// width or with a value that is not finite, `weights`/`offset` given that the
-/// formula also gives, and every lowering and fit error.
+/// formula also gives, `nagq > 1` on a model with more than one grouping
+/// factor ([`PortError::agq_extra_groupings`]), survey groupings that do not
+/// nest (named by name and label), a survey level weight that differs within
+/// a unit (named by the unit's label), and every lowering and fit error.
 #[allow(clippy::too_many_arguments)]
 pub fn run_fit(
     formula: &str,
@@ -784,6 +911,7 @@ pub fn run_fit(
     opts: FitOptions,
     weights: Option<Vec<f64>>,
     offset: Option<Vec<f64>>,
+    survey: Option<(Vec<Vec<f64>>, SurveyScaling)>,
     start: Option<StartValues>,
     anova_test: TermTest,
 ) -> Result<FitResult, PortError> {
@@ -798,8 +926,11 @@ pub fn run_fit(
         }
     }
     let table = table_of(numeric_columns, factor_columns)?;
-    let prepared = lower_with(formula, &table, family, opts, weights, offset)?;
+    let (survey, scaling) = survey.map_or((None, SurveyScaling::None), |(w, s)| (Some(w), s));
+    let mut prepared = lower_with(formula, &table, family, opts, weights, offset, survey)?;
+    prepared.lowered.survey_scaling = scaling;
     let lowered = &prepared.lowered;
+    survey_design_refusal(lowered)?;
 
     // Widths as the fit entry checks them: exact, or empty to cold-start that part.
     if let Some(StartValues {
@@ -845,6 +976,118 @@ pub fn run_fit(
 
     let fit = fit_lowered(lowered, &prepared.opts, start.as_ref())?;
     Ok(flatten(prepared, fit, anova_test)?)
+}
+
+/// The kernel's refusals of survey groupings that do not form levels, and of
+/// a level weight that differs within a unit, name groupings and units by
+/// their ids; this one, which runs first, names them by name and label. It
+/// runs only where the kernel's check would be the first to fail (each weight
+/// vector of `n` finite entries `> 0`, one more vector than groupings, at most
+/// two groupings on a binomial or Poisson model), so every other refusal stays
+/// the kernel's. The levels come from `survey::levels::chain` and
+/// `survey::levels::constant_within`, and the texts mirror
+/// `survey::levels::DesignError::refusal` - change together.
+fn survey_design_refusal(lowered: &Lowered) -> Result<(), PortError> {
+    use crate::survey::levels::{chain, constant_within, DesignError};
+    let Some(levels) = &lowered.survey else {
+        return Ok(());
+    };
+    // The frontend drops a grouping with one level, so the kernel would see
+    // no grouping and refuse for that; the cause is one group. Same text as
+    // `survey::check`'s two-group refusal - change together.
+    let one_level = lowered
+        .notes
+        .iter()
+        .any(|n| matches!(n, Note::SingleLevelGroupingDropped { .. }));
+    if lowered.model.re.is_none() && one_level {
+        return Err(
+            crate::FitError::Unsupported("survey weights need at least two groups".into()).into(),
+        );
+    }
+    let valid = |w: &[f64]| w.len() == lowered.n && w.iter().all(|v| v.is_finite() && *v > 0.0);
+    let groupings = lowered
+        .model
+        .re
+        .as_ref()
+        .map_or(0, |re| 1 + re.extra_groupings.len());
+    let counts = matches!(
+        lowered.model.family,
+        Family::Binomial { .. } | Family::Poisson { .. }
+    );
+    if groupings == 0
+        || levels.len() != groupings + 1
+        || (counts && groupings > 2)
+        || !levels.iter().all(|w| valid(w))
+    {
+        return Ok(());
+    }
+    let name = |g: usize| &lowered.re_groups[g].name;
+    let label = |g: usize, id: u32| {
+        lowered.re_groups[g]
+            .slot_labels
+            .get(id as usize)
+            .cloned()
+            .flatten()
+            .unwrap_or_else(|| id.to_string())
+    };
+    let refuse = |e: DesignError| -> PortError {
+        match e {
+            DesignError::NotNested {
+                child,
+                parent,
+                level,
+                parents: (a, b),
+                ..
+            } => {
+                let (c, p) = (name(child), name(parent));
+                crate::FitError::Unsupported(
+                    format!(
+                        "survey_weights need nested grouping factors: {c} is not nested in {p} \
+                         ({c} '{}' is in {p} '{}' and '{}'). If {c} labels repeat across {p}, \
+                         write (1 | {p}/{c})",
+                        label(child, level),
+                        label(parent, a),
+                        label(parent, b)
+                    )
+                    .into(),
+                )
+                .into()
+            }
+            DesignError::SameGrouping { a, b } => crate::FitError::Unsupported(
+                format!(
+                    "survey_weights need grouping factors that group the rows differently; \
+                     {} and {} group them the same way",
+                    name(a),
+                    name(b)
+                )
+                .into(),
+            )
+            .into(),
+            DesignError::NotConstant {
+                level,
+                unit_grouping: g,
+                unit,
+                rows: (r, i),
+            } => {
+                let w = &levels[level - 1];
+                (&ErrorMessage::at_row(
+                    format!(
+                        "survey_weights level{level} must be the same on every row of a group \
+                         (group {} of {}: {:e} on its first row, {:e} on row ",
+                        label(g, unit),
+                        name(g),
+                        w[r],
+                        w[i]
+                    ),
+                    i,
+                    ")",
+                ))
+                    .into()
+            }
+        }
+    };
+    let chain = chain(&lowered.ids, groupings, lowered.n).map_err(refuse)?;
+    constant_within(&lowered.ids, &chain, levels).map_err(refuse)
 }
 
 /// The default seed of the exact restricted likelihood-ratio test in a
@@ -963,7 +1206,7 @@ pub fn run_compare(
             reml,
             ..opts.clone()
         };
-        lower_with(formula, &table, family, opts, weights, offset)
+        lower_with(formula, &table, family, opts, weights, offset, None)
     };
     let mut prepared0 = lower(f0, weights.clone(), offset.clone())?;
     let mut prepared1 = lower(f1, weights, offset)?;
@@ -1027,7 +1270,7 @@ fn same_offset_term(f0: &str, f1: &str) -> bool {
 }
 
 /// A lowered model with every fit argument applied ([`lower_with`]): the
-/// weights and offset on the lowering, the rest in the options it is fitted
+/// weights, offset and survey weights on the lowering, the rest in the options it is fitted
 /// with; and the two warn-and-strip flags.
 pub(super) struct Prepared {
     pub(super) lowered: Lowered,
@@ -1038,9 +1281,10 @@ pub(super) struct Prepared {
 
 /// `formula` lowered on `table`, with the `weights=`/`offset=` arguments
 /// applied to the lowering (an error when the formula gives the same thing)
+/// and `survey` set on it
 /// and `opts`' `nagq` and `reml` stripped where the lowered model does not
-/// take them ([`run_fit`] states the rule). [`run_fit`] and [`run_compare`]
-/// share it, so a model lowers the same way in both.
+/// take them, or `nagq` refused ([`run_fit`] states the rule). [`run_fit`]
+/// and [`run_compare`] share it, so a model lowers the same way in both.
 pub(super) fn lower_with(
     formula: &str,
     table: &Table,
@@ -1048,27 +1292,39 @@ pub(super) fn lower_with(
     mut opts: FitOptions,
     weights: Option<Vec<f64>>,
     offset: Option<Vec<f64>>,
+    survey: Option<Vec<Vec<f64>>>,
 ) -> Result<Prepared, PortError> {
     let mut lowered = lower(formula, table, fam)?;
+    lowered.survey = survey;
 
-    // nagq>1 on an ineligible shape is valid-but-inapplicable — warn-and-strip:
-    // the fit entry ignores it on a Gaussian or fixed-only model and refuses it
-    // on the other ineligible shapes, and a port user gets a warning and a
-    // Laplace fit for all of them. The shape is only knowable here, after
-    // `lower()`, so this is the strip site; `glmm-bind` words the message
-    // (`options::argument_notes`) and each port raises it (Python
-    // `UserWarning`, R `warning()`). Eligibility is the fit's own
-    // rule, `fit::common::agq_shape`, on a mixed model.
+    // nagq>1 is checked against the fit's own rule, `fit::common::agq_shape`,
+    // here, after `lower()`, where the shape is first known. An AGQ family with
+    // more than one grouping factor is refused, as the fit entry refuses it;
+    // `glmm-bind` words the refusal with the port's spelling. Every other
+    // ineligible shape is valid-but-inapplicable and is stripped with a
+    // warning: the fit entry ignores `nagq` on a Gaussian or fixed-only model
+    // and refuses it on an unsupported family or over the random-effect cap,
+    // and a port user gets a warning and a Laplace fit for all of them.
+    // `glmm-bind` words the warning (`options::argument_notes`) and each port
+    // raises it. A binomial or Poisson survey fit takes `nagq` at any depth
+    // through its own nested rule, so it reaches the fit as given and
+    // `survey::check` refuses what it cannot take.
     let mut agq_warning = false;
-    if opts.nagq > 1 {
-        let eligible = lowered
-            .model
-            .re
-            .as_ref()
-            .is_some_and(|re| agq_shape(fam, re).is_ok());
-        if !eligible {
-            agq_warning = true;
-            opts.nagq = 1;
+    let survey_counts =
+        lowered.survey.is_some() && matches!(fam, Family::Binomial { .. } | Family::Poisson { .. });
+    if opts.nagq > 1 && !survey_counts {
+        match lowered.model.re.as_ref().map(|re| agq_shape(fam, re)) {
+            Some(Ok(())) => {}
+            Some(Err(AgqRefusal::ExtraGroupings)) => {
+                return Err(PortError {
+                    agq_extra_groupings: true,
+                    ..PortError::argument(AGQ_EXTRA_GROUPINGS.to_string())
+                });
+            }
+            Some(Err(AgqRefusal::Family | AgqRefusal::OverCap { .. })) | None => {
+                agq_warning = true;
+                opts.nagq = 1;
+            }
         }
     }
     // `reml` is resolved here too, on the lowered model, so both ports follow
@@ -1194,6 +1450,9 @@ pub(super) fn flatten(
     let lrt = match anova_test {
         TermTest::Lrt => Some(TermTest::Lrt),
         TermTest::Auto if auto_lrt => Some(TermTest::Auto),
+        // A survey fit stores its refusal, so a later `test = "LRT"` reads it
+        // with no refit.
+        _ if fit.survey().is_some() => Some(TermTest::Lrt),
         _ => None,
     };
     let term_table_type3 = term_table(SsType::Type3, wald);
@@ -1223,10 +1482,16 @@ pub(super) fn flatten(
     // The lowering's own observations (dropped or thin groupings) join the
     // solver's in one channel: the user does not care which layer noticed.
     // Named before `re_groups` is flattened below.
+    // The fit's `FewRowsForRandomEffects` repeats the lowering's, which names
+    // the formula's terms, so only the lowering's is kept.
     let notes = note_infos(
         lowered_notes
             .into_iter()
-            .chain(fit.diagnostics.notes.iter().cloned())
+            .chain(
+                (fit.diagnostics.notes.iter())
+                    .filter(|n| !matches!(n, Note::FewRowsForRandomEffects { .. }))
+                    .cloned(),
+            )
             .collect(),
         &lowered.re_groups,
     );
@@ -1235,6 +1500,10 @@ pub(super) fn flatten(
         .iter()
         .map(|g| g.slot_labels.iter().flatten().count())
         .collect();
+    let survey = fit
+        .survey()
+        .map(|info| survey_record(info, &lowered.col_names, &lowered.re_groups))
+        .transpose()?;
     let (re_groups, re_term_index): (Vec<_>, Vec<_>) = lowered
         .re_groups
         .into_iter()
@@ -1301,6 +1570,7 @@ pub(super) fn flatten(
         model_vcov,
         robust: fit.robust.map(RobustRecord::from),
         offset: lowered.offset,
+        survey,
         design_summary: fit.design_summary.map(|d| DesignSummary {
             counts: d.counts,
             s: d.s,
@@ -1421,7 +1691,9 @@ impl DfMethod {
 fn t_tests(fit: &Fit, targets: &[u32]) -> (Vec<f64>, DfMethod) {
     let p = fit.beta.len();
     let mut coef_p = vec![f64::NAN; p];
-    if fit.se_type == SeType::Robust {
+    // A CR2 / HC2 fit tests with its own df. A survey fit has no robust
+    // inputs: it falls through to the `NotGaussianMixed` record and gets z.
+    if fit.robust_inputs().is_some() {
         for &j in targets {
             let j = j as usize;
             coef_p[j] = t_two_sided_p(fit.beta[j] / fit.se[j], fit.coef_df[j]);

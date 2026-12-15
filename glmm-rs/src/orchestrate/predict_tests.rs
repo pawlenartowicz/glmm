@@ -173,6 +173,7 @@ fn predict_and_simulate_on_stored_parts_match_the_kernel() {
             family_from_str(family, link).unwrap(),
             None,
             None,
+            false,
             &parts,
             3,
             7,
@@ -357,6 +358,7 @@ fn predict_lowers_a_new_table_as_the_formula_door_does() {
             Family::Gaussian,
             None,
             None,
+            false,
             &parts,
             nsim,
             1

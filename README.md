@@ -11,9 +11,9 @@
 **GLMM: mixed models in Rust, Python and R, from one engine.**
 
 **GLMM** fits ordinary least squares, generalized linear models, linear mixed
-models and generalized linear mixed models. One engine, written in Rust, sits
-behind the Rust crate, the Python package (`glmm`) and the R package
-(`fastglmm`), and also runs in the browser through WASM.
+models and generalized linear mixed models. It is a Python package (`glmm`) and
+an R package (`fastglmm`) with a Rust core, which is also a Rust crate and runs
+in the browser through WASM.
 
 ## The idea
 
@@ -31,7 +31,6 @@ behind the Rust crate, the Python package (`glmm`) and the R package
 GLMM is in beta. Not all features are implemented yet, and not all edge cases are tested. Every release is strictly tested on almost 1,000 test models and compared with other packages.
 
 Planned next:
-- survey weights for mixed models
 - parallel fits by default and lower memory use
 - more than one start for fits that can stop at a worse local optimum
 - an HTML report of a fit
@@ -131,12 +130,11 @@ Each of these choices, and how it differs from lme4 and MixedModels.jl, is in
   crossed.
 - **Linear mixed models:** REML (the default) or maximum likelihood.
 - **Generalized linear mixed models:** the Laplace approximation (the default)
-  or adaptive quadrature. Adaptive quadrature works on binomial, Poisson,
-  negative binomial and Gamma models with one grouping factor and up to 3
-  random effects per group.
-- **Prior weights and offsets.**
+  or adaptive quadrature. Adaptive quadrature works on binomial, Poisson, negative binomial and Gamma models with one grouping factor and up to 3 random effects per group, and on binomial and Poisson survey-weighted fits at two or three levels, with 25 nodes by default.
+- **Prior weights and offsets**, an estimated weight power for Gaussian weights, and robust (CR2 and HC2) standard errors.
+- **Survey weights at every level**, the pseudo-likelihood of WeMix with sandwich standard errors: Gaussian models at any number of nested levels, binomial logit and Poisson models at two or three, described in [`coming-from-wemix.md`](documentation/coming-from-wemix.md).
 - **Tests:** tests of the fixed terms, and comparison of two nested models
-  (`anova` and `compare` in the Python and R packages), described in
+  (`anova` and `compare`), described in
   [`hypothesis-tests.md`](documentation/hypothesis-tests.md).
 - **After a test:** pairwise comparisons between the levels of a factor
   (`pairwise`, Holm-adjusted by default), partial η², marginal and conditional
@@ -157,7 +155,7 @@ Details per family are in
 | `loop_advanced` | off | Unstable. A low-level API for refitting one model many times, as in a simulation loop. |
 
 For the kernel only, with no formula parser and no `regex`, turn the defaults
-off: `glmm = { version = "0.9", default-features = false }`. Details are in
+off: `glmm = { version = "0.10", default-features = false }`. Details are in
 [`installation.md`](documentation/installation.md).
 
 ## WASM and stability
@@ -186,7 +184,8 @@ main ones:
 - Tutorials: [Rust](documentation/tutorial-rust.md),
   [Python](documentation/tutorial-python.md), [R](documentation/tutorial-r.md)
 - Coming from another package: [lme4](documentation/coming-from-lme4.md),
-  [statsmodels](documentation/coming-from-statsmodels.md)
+  [statsmodels](documentation/coming-from-statsmodels.md),
+  [WeMix](documentation/coming-from-wemix.md)
 - Reference: [formulas](documentation/formula.md),
   [conventions](documentation/conventions.md),
   [warnings](documentation/warnings.md),

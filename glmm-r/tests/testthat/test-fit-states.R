@@ -254,6 +254,11 @@ fs_calls <- list(
   robust = fs_field("robust", TRUE),
   design_summary = fs_field("design_summary", FALSE),
   offset = fs_field("offset", FALSE),
+  # NULL on every fit here: none has survey weights.
+  survey = fs_field("survey", TRUE, function(v) v$vcov),
+  "survey(n_groups)" = fs_field("survey", FALSE, function(v) unname(v$n_groups)),
+  "survey(levels)" = fs_field("survey", FALSE, function(v) v$levels),
+  "survey(scaling)" = fs_field("survey", FALSE, function(v) v$scaling),
   objective = fs_field("objective", FALSE),
   objective_nodes = fs_field("objective_nodes", FALSE),
   term_table_type3 = fs_field("term_table_type3", TRUE, fs_term_table),
@@ -557,6 +562,18 @@ test_that("no fit is at the negative binomial shape limit", {
   for (ctx in fs_contexts) {
     kinds <- vapply(ctx$fit$diagnostics$notes, function(n) n$kind, character(1))
     if ("nb_shape_at_limit" %in% kinds) failures <- c(failures, ctx$label)
+  }
+  expect_identical(length(fs_contexts), 39L)
+  fs_expect_none(failures)
+})
+
+test_that("no fit carries the weights-as-given note", {
+  # No row has weights, so the note on any of them is raised on a fit that had
+  # no weight power to fit.
+  failures <- character()
+  for (ctx in fs_contexts) {
+    kinds <- vapply(ctx$fit$diagnostics$notes, function(n) n$kind, character(1))
+    if ("weight_power_not_estimated" %in% kinds) failures <- c(failures, ctx$label)
   }
   expect_identical(length(fs_contexts), 39L)
   fs_expect_none(failures)

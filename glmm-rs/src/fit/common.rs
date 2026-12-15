@@ -344,7 +344,7 @@ pub(super) fn at_theta_limit(t: f64) -> bool {
 /// view mappers call this on a fit with a finite endpoint, after
 /// [`materialize_diagnostics`], and the two views set
 /// [`FitDiagnostics::theta_at_limit`] from [`theta_at_limit`].
-pub(super) fn note_theta_at_limit(diagnostics: &mut Diagnostics, theta: &[f64], units: f64) {
+pub(crate) fn note_theta_at_limit(diagnostics: &mut Diagnostics, theta: &[f64], units: f64) {
     if theta_at_limit(theta, units) {
         diagnostics.notes.push(Note::VarianceAtLimit);
         if diagnostics.boundary == Boundary::Interior {
@@ -1739,7 +1739,7 @@ pub(super) fn remap_spec_slopes(model: &ModelSpec, kept: &[usize]) -> (ModelSpec
 
 /// The objective of a GLMM fit at `nagq` quadrature nodes: the Laplace
 /// approximation at 1, adaptive Gauss-Hermite quadrature above it.
-pub(super) fn glmm_objective(nagq: u8) -> Objective {
+pub(crate) fn glmm_objective(nagq: u8) -> Objective {
     if nagq == 1 {
         Objective::Laplace
     } else {
@@ -1919,7 +1919,10 @@ pub(super) fn fit_rank_deficient(
             | Note::WeightPowerOutsideUnit { .. }
             | Note::WeightPowerImplausible { .. }
             | Note::RobustWithRandomSlope
-            | Note::PredictSeModelBased => {}
+            | Note::WeightPowerNotEstimated
+            | Note::PredictSeModelBased
+            | Note::SandwichInformationNotPd
+            | Note::SurveyAgqNotUsed { .. } => {}
         }
     }
     // Same scatter in two dimensions: an aliased column has no coefficient, so
@@ -1991,6 +1994,7 @@ pub(super) fn fit_rank_deficient(
         design_summary: fr.design_summary,
         // Filled by `fit_checked`, the salvage's only caller.
         null_basis: Vec::new(),
+        survey: None,
     })
 }
 /// The grouping ids of a mixed model checked against it: the primary id
@@ -2228,7 +2232,7 @@ fn bad_row(v: &[f64], ok: impl Fn(f64) -> bool, what: &str) -> Option<ErrorMessa
 
 /// The message `what (row k, value v; glmm::limits::limit)` of the first row
 /// `k` whose value fails `ok`.
-fn out_of_range(
+pub(crate) fn out_of_range(
     v: &[f64],
     ok: impl Fn(f64) -> bool,
     what: &str,
@@ -2398,6 +2402,15 @@ pub(crate) fn validate(
                 format!("FitOptions.se_for column {c} out of range (p={p})").into(),
             ));
         }
+        if let Some((_, &c)) = cols
+            .iter()
+            .enumerate()
+            .find(|&(i, c)| cols[..i].contains(c))
+        {
+            return Err(FitError::OptionValue(
+                format!("FitOptions.se_for lists column {c} twice").into(),
+            ));
+        }
     }
     let power = resolve_weight_power(spec, data, opts)?;
     let se = resolve_se_type(spec, power, opts.reml != Some(false), opts)?;
@@ -2424,6 +2437,7 @@ pub(crate) fn validate_design(
         ids,
         weights,
         offset,
+        survey: _,
     } = design;
     if n.checked_mul(p) != Some(x.len()) {
         return Err(FitError::Shape(
@@ -2610,6 +2624,32 @@ pub(crate) fn resolve_weight_power(
     }
 }
 
+/// Whether `weight_power` left unset resolved to the weights as given only
+/// because `spec` has an extra grouping factor: a REML fit (`reml` `None` or
+/// `Some(true)`) whose model, with its extra groupings removed, would fit the
+/// power. That is a Gaussian model with weights not all equal and at least
+/// [`MIN_ESTIMATE_ROWS`] rows. [`Note::WeightPowerNotEstimated`] marks it.
+pub(crate) fn weight_power_not_estimated(
+    spec: &ModelSpec,
+    data: &Data<'_>,
+    opts: &FitOptions,
+) -> bool {
+    let Some(re) = spec.re.as_ref() else {
+        return false;
+    };
+    if re.extra_groupings.is_empty() || opts.weight_power.is_some() || opts.reml == Some(false) {
+        return false;
+    }
+    let one_grouping = ModelSpec {
+        re: Some(ReStructure {
+            extra_groupings: Vec::new(),
+            ..re.clone()
+        }),
+        ..spec.clone()
+    };
+    estimate_refusal(&one_grouping, data).is_none()
+}
+
 /// Why `spec` and `data` cannot take a fitted weight power, if they cannot.
 fn estimate_refusal(spec: &ModelSpec, data: &Data<'_>) -> Option<FitError> {
     let what = r#"weight_power = "estimate""#;
@@ -2716,10 +2756,17 @@ pub(crate) enum AgqRefusal {
     OverCap { q_p: usize },
 }
 
+/// The crate's refusal of `nagq > 1` on a model with more than one grouping
+/// factor, which [`check_model_shape`] raises and `orchestrate::lower_with`
+/// passes to the ports.
+pub(crate) const AGQ_EXTRA_GROUPINGS: &str =
+    "nagq>1 needs a single grouping factor (no crossed or nested extra groupings)";
+
 /// The model shapes adaptive quadrature takes: an AGQ family
 /// (`glmm::agq_family`), a single grouping factor, and `q_p ≤ MAX_AGQ_Q`.
 /// [`check_model_shape`] refuses each failure with its own message;
-/// `orchestrate::lower_with` strips `nagq` with a warning instead. The kernel's
+/// `orchestrate::lower_with` refuses the extra-groupings case too and strips
+/// `nagq` with a warning on the other two. The kernel's
 /// own gate (`glmm::agq::agq_eligible`) reads the same family list and cap.
 /// glmm-bind's `argument_notes` names the family list in its `agq_fallback`
 /// warning — change together.
@@ -2733,6 +2780,27 @@ pub(crate) fn agq_shape(family: Family, re: &ReStructure) -> Result<(), AgqRefus
     let q_p = 1 + re.slopes.len();
     if q_p > crate::consts::MAX_AGQ_Q {
         return Err(AgqRefusal::OverCap { q_p });
+    }
+    Ok(())
+}
+
+/// The node count alone: 0 (automatic), or odd and at most
+/// [`crate::consts::MAX_NAGQ`] (the Gauss–Hermite table holds those orders).
+/// [`check_model_shape`] and the survey fit, which runs `validate` at one
+/// node, both call it.
+pub(crate) fn check_nagq(nagq: u8) -> Result<(), FitError> {
+    let nagq_range = || {
+        format!(
+            "nagq={} must be 0 (automatic) or odd in 1..={}",
+            nagq,
+            crate::consts::MAX_NAGQ
+        )
+    };
+    if nagq % 2 == 0 && nagq != 0 {
+        return Err(FitError::OptionValue(nagq_range().into()));
+    }
+    if nagq > crate::consts::MAX_NAGQ {
+        return Err(FitError::Envelope(nagq_range().into()));
     }
     Ok(())
 }
@@ -2760,21 +2828,9 @@ pub(crate) fn check_model_shape(model: &ModelSpec, nagq: u8) -> Result<(), FitEr
     // read nagq, so a valid nagq > 1 there fits at Laplace's answer.
     // `nagq` controls how the fit is computed, not what model is being fit, so
     // it is sourced from `FitOptions`, not the spec. The shape rule is
-    // [`agq_shape`], which the ports' warn-and-strip boundary
-    // (`orchestrate::lower_with`) reads too.
-    let nagq_range = || {
-        format!(
-            "nagq={} must be odd in 1..={}",
-            nagq,
-            crate::consts::MAX_NAGQ
-        )
-    };
-    if nagq % 2 == 0 {
-        return Err(FitError::OptionValue(nagq_range().into()));
-    }
-    if nagq > crate::consts::MAX_NAGQ {
-        return Err(FitError::Envelope(nagq_range().into()));
-    }
+    // [`agq_shape`], which the ports' boundary (`orchestrate::lower_with`)
+    // reads too.
+    check_nagq(nagq)?;
     let Some(re) = model.re.as_ref() else {
         return Ok(());
     };
@@ -2789,10 +2845,7 @@ pub(crate) fn check_model_shape(model: &ModelSpec, nagq: u8) -> Result<(), FitEr
                 ).into()));
             }
             Err(AgqRefusal::ExtraGroupings) => {
-                return Err(FitError::Unsupported(
-                    "nagq>1 needs a single grouping factor (no crossed or nested extra groupings)"
-                        .into(),
-                ));
+                return Err(FitError::Unsupported(AGQ_EXTRA_GROUPINGS.into()));
             }
             Err(AgqRefusal::OverCap { q_p }) => {
                 return Err(FitError::Unsupported(
@@ -2937,8 +2990,9 @@ fn check_terms(slopes: &[ColumnId], terms: &[ReTerm], grouping: &str) -> Result<
 
 /// The random-effect structures these data cannot identify, as notes:
 /// [`Note::SingleLevelGrouping`], [`Note::RepeatedGrouping`],
-/// [`Note::OneTrialPerLevel`], [`Note::SlopeConstantWithinLevels`] and
-/// [`Note::SeparatedByGrouping`] (their docs give the exact conditions),
+/// [`Note::OneTrialPerLevel`], [`Note::FewRowsForRandomEffects`],
+/// [`Note::SlopeConstantWithinLevels`] and [`Note::SeparatedByGrouping`]
+/// (their docs give the exact conditions),
 /// ordered by grouping index, then in that kind order. A level is a distinct
 /// id of the grouping's id vector; a nested id already includes its parent.
 /// Values are compared with `==`. Reads only the data and the spec, so no
@@ -2989,6 +3043,35 @@ pub(super) fn identification_notes(design: &Design<'_>, y: &[f64], spec: &ModelS
         let binomial = matches!(spec.family, Family::Binomial { .. });
         if binomial && trials.iter().all(|&t| t <= 1.0) {
             notes.push(Note::OneTrialPerLevel { grouping });
+        }
+        // lme4's `check.nobs.vs.nRE`, as the formula frontend runs it: each
+        // term's observed levels times its columns against all rows, at
+        // `n <= count` on a Gaussian model and `n < count` on any other.
+        let levels = {
+            let mut seen = vec![false; width];
+            gid.iter().for_each(|&l| seen[l as usize] = true);
+            seen.iter().filter(|&&s| s).count()
+        };
+        let whole = [ReTerm {
+            intercept,
+            slopes: slopes.to_vec(),
+        }];
+        let gaussian = matches!(spec.family, Family::Gaussian);
+        for t in if terms.is_empty() { &whole[..] } else { terms } {
+            let random_effects = levels * (usize::from(t.intercept) + t.slopes.len());
+            if n < random_effects || (gaussian && n == random_effects) {
+                let first = if t.intercept { "1" } else { "0" };
+                let terms = std::iter::once(first.to_string())
+                    .chain(t.slopes.iter().map(|c| format!("column {c}")))
+                    .collect::<Vec<_>>()
+                    .join(" + ");
+                notes.push(Note::FewRowsForRandomEffects {
+                    terms,
+                    grouping: format!("grouping {grouping}"),
+                    random_effects: u32::try_from(random_effects).unwrap_or(u32::MAX),
+                    rows: u32::try_from(n).unwrap_or(u32::MAX),
+                });
+            }
         }
         // Without a random intercept a slope constant within levels is a
         // random intercept with a per-level scale, which is identified; the

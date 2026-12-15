@@ -5,10 +5,12 @@
 #            [--keep] [--complete-from DIR] [cell ...]
 #
 #   engine   glmm | glmm_wasm | glmm_python | glmm_r | lme4 | glmmtmb | glmmadaptive | mixedmodels
-#            | lmertest
+#            | lmertest | wemix
 #            (glmm_wasm: the glmm engine built for wasm32-wasip1 with simd128, run
 #            under wasmtime; lmertest: lmerTest's Satterthwaite df on the Gaussian
-#            LMM cells, kept and found like an oracle run, read by compare.R gate 5)
+#            LMM cells, kept and found like an oracle run, read by compare.R gate 5;
+#            wemix: WeMix on the cells whose `timing_oracles` name it, the survey
+#            cells, kept like an oracle run and read only by summarize_timing.R)
 #   --fast   restrict to the cells tagged `fast` in manifest.json
 #   --timed[=N]  time every fit: N samples (default 4), first discarded, median of
 #            the rest. IMPLIES --fast and --jobs=1. Records no_turbo and REFUSES to
@@ -162,9 +164,9 @@ if [[ -n "$TIMED_N" ]]; then
   fi
 fi
 
-# The spelling the manifest's `oracles` array uses. The empty string means "no
-# filter": glmm and its two ports fit every cell, and `oracles` lists only the
-# external oracles. This case is the ONLY engine-name check -- the two cases
+# The spelling the manifest's `oracles` (or `timing_oracles`) array uses. The
+# empty string means "no filter": glmm and its two ports fit every cell, and
+# `oracles` lists only the external oracles. This case is the ONLY engine-name check -- the two cases
 # further down (the version probe, the command) mirror its engine list and must
 # change with it.
 case "$ENGINE" in
@@ -173,6 +175,7 @@ case "$ENGINE" in
   glmmadaptive) ENGINE_MANIFEST_NAME=GLMMadaptive ;;
   mixedmodels)  ENGINE_MANIFEST_NAME=MixedModels ;;
   lmertest)     ENGINE_MANIFEST_NAME=lmerTest ;;
+  wemix)        ENGINE_MANIFEST_NAME=WeMix ;;
   glmm|glmm_wasm|glmm_python|glmm_r) ENGINE_MANIFEST_NAME="" ;;
   *) echo "unknown engine: $ENGINE" >&2; exit 2 ;;
 esac
@@ -233,7 +236,7 @@ select_cells() {
     [ .cells[]
       | select(($subset == "full") or ($subset == "cells") or (.tags | index("fast"))
                or ($ml and (.tags | index("ml"))))
-      | select(.oracles | index($eng) or ($eng == ""))
+      | select((.oracles + (.timing_oracles // [])) | index($eng) or ($eng == ""))
       | select(($pipe | not) or (.oracles | index("lmerTest")))
       | {c: .cell, a: (-(.n_obs)), b: (-(.n_theta // 0))} ]
     | sort_by([.a, .b, .c]) | .[].c' "$GRID/manifest.json"
@@ -273,8 +276,8 @@ part_cells() {   # $1 = part index
 # ---- engine version, resolved BEFORE the run (it is in the directory name) --
 # Mirrors the engine list of the ENGINE_MANIFEST_NAME case above.
 case "$ENGINE" in
-  lme4|glmmtmb|glmmadaptive|lmertest)
-    PKG=$(case "$ENGINE" in lme4) echo lme4;; glmmtmb) echo glmmTMB;; glmmadaptive) echo GLMMadaptive;; lmertest) echo lmerTest;; esac)
+  lme4|glmmtmb|glmmadaptive|lmertest|wemix)
+    PKG=$(case "$ENGINE" in lme4) echo lme4;; glmmtmb) echo glmmTMB;; glmmadaptive) echo GLMMadaptive;; lmertest) echo lmerTest;; wemix) echo WeMix;; esac)
     ENGINE_VERSION="$(Rscript -e "cat(as.character(packageVersion('$PKG')))")" ;;
   mixedmodels)
     ENGINE_VERSION="$(julia --project="$GRID" -e 'using MixedModels; print(pkgversion(MixedModels))')" ;;
@@ -433,6 +436,7 @@ case "$ENGINE" in
   glmmadaptive) CMD=(Rscript "$GRID/engines/glmmadaptive.R") ;;
   mixedmodels)  CMD=(julia --project="$GRID" "$GRID/engines/mixedmodels.jl") ;;
   lmertest)     CMD=(Rscript "$GRID/engines/lmertest.R") ;;
+  wemix)        CMD=(Rscript "$GRID/engines/wemix.R") ;;
 esac
 # Compile OUTSIDE the watchdog: a first build takes minutes with no output
 # writes, which the mtime test would read as a hung cell and kill the compiler.
@@ -477,7 +481,7 @@ stub_record() {   # $1 = status, $2 = message
 # One worker: its own part file, its own slice of the cell list, its own
 # watchdog. Run as a background subshell, so the exports below are this worker's.
 run_worker() {   # $1 = part index
-  local part="$1" out MISSING ENGPID LINES0 KILLED EFF NOW MT RC CELL LAST_STUCK=""
+  local part="$1" out MISSING ENGPID LINES0 LINES SHOWN KILLED EFF NOW MT RC CELL LAST_STUCK=""
   local -a cells pin=()
   mapfile -t cells < <(part_cells "$part")
   (( ${#cells[@]} )) || return 0
@@ -485,6 +489,7 @@ run_worker() {   # $1 = part index
   export GRID_OUT="$out" GRID_CELLS="$(printf '%s\n' "${cells[@]}" | paste -sd, -)"
   [[ "$PIN_CORES" == none ]] || pin=(taskset -c "${PIN_LIST[$part]}")
   touch "$out"
+  SHOWN=$(wc -l < "$out")
 
   while MISSING=$(next_missing); do
     echo ">> $ENGINE part $part: next cell $MISSING ($(done_count)/${#cells[@]} done)"
@@ -494,7 +499,14 @@ run_worker() {   # $1 = part index
     KILLED=0
     while kill -0 "$ENGPID" 2>/dev/null; do
       sleep 1
-      if (( $(wc -l < "$out") == LINES0 )); then EFF=$GRACE; else EFF=$BUDGET; fi
+      LINES=$(wc -l < "$out")
+      if (( LINES == LINES0 )); then EFF=$GRACE; else EFF=$BUDGET; fi
+      # One engine launch usually fits every cell, so the per-launch line above
+      # is the only progress shown unless this one reports as records land.
+      if (( LINES >= SHOWN + 5 )); then
+        echo ">> $ENGINE part $part: $(done_count)/${#cells[@]} done"
+        SHOWN=$LINES
+      fi
       NOW=$(date +%s); MT=$(stat -c %Y "$out" 2>/dev/null || stat -f %m "$out")   # GNU || BSD
       if (( NOW - MT > EFF )); then
         echo ">> part $part: timeout on $(next_missing || echo '?') -- killing $ENGINE" >&2

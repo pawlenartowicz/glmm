@@ -31,7 +31,7 @@ use std::sync::OnceLock;
 
 use super::error::{Error, ParseError};
 use super::parse::{parse, parse_transform, ParsedFormula, RandomEffect, DEFAULT_RESPONSE};
-use crate::{Data, Design, Family, Fit, FitError, FitOptions, GroupIds, ModelSpec};
+use crate::{Data, Design, Family, Fit, FitError, FitOptions, GroupIds, ModelSpec, SurveyScaling};
 
 #[cfg(feature = "orchestrate")]
 mod columns;
@@ -63,7 +63,8 @@ pub use table::{Column, Table};
 /// the term each column belongs to and the label of every slot of its RE
 /// block.
 pub struct ReGroupInfo {
-    /// Grouping factor name (`"Subject"`, or `"A:B"` for a nested inner factor).
+    /// Grouping factor name (`"Subject"`, or `"A:B"`, `"A:B:C"` for a grouping
+    /// of several factors, nested or crossed).
     pub name: String,
     /// RE column names for this grouping, e.g. `["(Intercept)", "Days"]`. An
     /// intercept-free block (`(0 + x | g)`) has no `"(Intercept)"`.
@@ -86,8 +87,9 @@ pub struct ReGroupInfo {
 ///
 /// `Lowered` is `#[non_exhaustive]`: outside this crate it cannot be built by
 /// struct literal, not even by struct update from a lowered value. Build one
-/// with [`lower`]. A caller may assign [`Lowered::y`], [`Lowered::weights`]
-/// and [`Lowered::offset`] before [`fit_lowered`]; the other public fields
+/// with [`lower`]. A caller may assign [`Lowered::y`], [`Lowered::weights`],
+/// [`Lowered::offset`] and [`Lowered::survey`] before [`fit_lowered`]; the
+/// other public fields
 /// record the lowering and are read, not assigned. [`fit_lowered`] refuses a
 /// lowering of another formula. It also carries private
 /// fields (the data cross-products the hypothesis matrices need), which on
@@ -153,6 +155,14 @@ pub struct Lowered {
     /// Per-row offset from an `offset()` formula term, else `None`. Caller may
     /// set it ([`crate::Data::offset`]).
     pub offset: Option<Vec<f64>>,
+    /// Per-row survey weights, one vector per level, lowest first
+    /// ([`crate::Data::survey_weights`]): never set by lowering. Caller may
+    /// set them.
+    pub survey: Option<Vec<Vec<f64>>>,
+    /// The scaling of the survey row weights
+    /// ([`crate::Data::survey_scaling`]): [`SurveyScaling::None`] from
+    /// lowering. Caller may set it.
+    pub survey_scaling: SurveyScaling,
     /// The fixed terms in R's order (`attr(terms, "term.labels")`), the
     /// intercept excluded. Their `columns` partition the design columns after
     /// the intercept: R's `assign`, as ranges.
@@ -184,7 +194,8 @@ pub struct Lowered {
 impl Lowered {
     /// The data of the fit: [`Lowered::x`], [`Lowered::y`], `n` and `p`, the
     /// random-effect-only columns when there are any, the ids when the model
-    /// has random effects, and the weights and offset when set.
+    /// has random effects, and the weights, offset, survey weights and their
+    /// scaling when set.
     pub fn data(&self) -> Data<'_> {
         let mut data = Data::new(&self.x, &self.y, self.n, self.p);
         if self.re_p > 0 {
@@ -199,7 +210,10 @@ impl Lowered {
         if let Some(o) = &self.offset {
             data = data.offset(o);
         }
-        data
+        if let Some(levels) = &self.survey {
+            data = data.survey_weights(levels);
+        }
+        data.survey_scaling(self.survey_scaling)
     }
 
     /// The rows of the fit without the response: [`Lowered::data`]'s design,
@@ -497,6 +511,8 @@ pub fn materialize(ast: &ParsedFormula, data: &Table, family: Family) -> Result<
         notes,
         weights,
         offset,
+        survey: None,
+        survey_scaling: SurveyScaling::None,
         terms: fixed_terms,
         has_intercept: ast.has_intercept,
         rdx,

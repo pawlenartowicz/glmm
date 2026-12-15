@@ -1,0 +1,28 @@
+{
+  "dataset": "svy_poi_int",
+  "engine": "WeMix",
+  "engine_version": "4.0.3",
+  "family": "poisson",
+  "converged": true,
+  "coef_names": ["(Intercept)", "x"],
+  "estimates": {
+    "beta": [0.339399049686946, 0.799856729914837],
+    "se": [0.09340226576229, 0.0135715997712718],
+    "varcomp": [
+      {
+        "group": "g",
+        "terms": ["(Intercept)"],
+        "stddev": [0.765409099361149],
+        "corr": [
+          [1]
+        ]
+      }
+    ]
+  },
+  "lnl": -32492.1051304723,
+  "se_vars": {
+    "g:(Intercept)": 0.132895929865249
+  },
+  "nquad": 13,
+  "lnl_constants": "full"
+}

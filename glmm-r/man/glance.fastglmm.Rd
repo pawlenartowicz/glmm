@@ -24,5 +24,7 @@ not counted: a fit that stopped before estimating anything, such as too few
 rows or a degenerate design, and a GLMM that did not converge) and \code{REML}. AIC/BIC are returned on REML fits
 too: computing a number somebody asked for is not printing one they did
 not, and the \code{REML} column says what it is. A REML AIC is comparable only
-across models with identical fixed effects.
+across models with identical fixed effects. On a survey fit
+(\code{survey_weights}) AIC and BIC are \code{NA}, as from \link[=AIC.fastglmm]{AIC()}: a
+pseudo-likelihood has no AIC.
 }

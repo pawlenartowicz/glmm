@@ -1,0 +1,52 @@
+{
+  "dataset": "svy4_gau_slope",
+  "engine": "WeMix",
+  "engine_version": "4.0.3",
+  "family": "gaussian",
+  "converged": true,
+  "coef_names": ["(Intercept)", "x"],
+  "estimates": {
+    "beta": [0.483586614792942, 0.831489294139009],
+    "se": [0.137952769485566, 0.0428985292709333],
+    "varcomp": [
+      {
+        "group": "class",
+        "terms": ["(Intercept)", "x"],
+        "stddev": [0.476585340725995, 0.427498533679111],
+        "corr": [
+          [1, 0.322298805852412],
+          [0.322298805852412, 1]
+        ]
+      },
+      {
+        "group": "school",
+        "terms": ["(Intercept)"],
+        "stddev": [0.552483153970473],
+        "corr": [
+          [1]
+        ]
+      },
+      {
+        "group": "district",
+        "terms": ["(Intercept)"],
+        "stddev": [0.516956659861188],
+        "corr": [
+          [1]
+        ]
+      }
+    ],
+    "sigma": 0.911010447156594
+  },
+  "lnl": -62467.966635348,
+  "lnlf": -62467.966635348,
+  "se_vars": {
+    "class.(Intercept)": 0.0604502659093977,
+    "class.x": 0.0343774889671769,
+    "class.x.(Intercept)": 0.0359730928444561,
+    "school.(Intercept)": 0.0830038440122488,
+    "district.(Intercept)": 0.0779896184350504,
+    "Residual": 0.0385414413663525
+  },
+  "nquad": null,
+  "lnl_constants": "full"
+}

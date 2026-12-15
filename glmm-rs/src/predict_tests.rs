@@ -3,14 +3,10 @@
 //! against a dense joint inverse, and the refused inputs.
 
 use super::*;
+use crate::fit::common_tests::assert_exact_on_scale;
 use crate::formula::{self, Lowered};
 use crate::test_support::csv_table;
 use crate::{BinomialLink, Data, FitOptions, GammaLink, GroupIds, ModelSpec, PoissonLink, Re};
-
-/// The in-crate band between two crate paths, relative to `1 + Σ|term|`:
-/// `fitted` runs through the standardized kernel, `predict` through the
-/// caller's design.
-const ROUNDOFF: f64 = 1e-10;
 
 pub(crate) const SLEEP: &str = include_str!("../../validation/data/empirical/sleepstudy.csv");
 pub(crate) const BERN: &str =
@@ -73,8 +69,11 @@ fn row_terms(lo: &Lowered, fit: &Fit, i: usize) -> Vec<f64> {
     t
 }
 
-fn band(terms: &[f64]) -> f64 {
-    ROUNDOFF * (1.0 + terms.iter().map(|t| t.abs()).sum::<f64>())
+/// The scale of an EXACT check between two crate paths, `1 + Σ|term|`:
+/// `fitted` runs through the standardized kernel, `predict` through the
+/// caller's design, so the round-off is that of the terms.
+fn scale(terms: &[f64]) -> f64 {
+    1.0 + terms.iter().map(|t| t.abs()).sum::<f64>()
 }
 
 /// The ten shapes of the training-row checks: OLS, a binomial GLM, the LMM
@@ -168,11 +167,8 @@ fn predict_on_the_training_rows_equals_fitted() {
         let pred = predict(&fit, lo.spec(), &lo.data().design, &opts).unwrap();
         assert_eq!(pred.fit.len(), lo.n, "{formula}");
         assert!(pred.notes.is_empty(), "{formula}: {:?}", pred.notes);
-        for i in 0..lo.n {
-            let gap = (pred.fit[i] - fit.fitted[i]).abs();
-            let tol = band(&row_terms(&lo, &fit, i));
-            assert!(gap <= tol, "{formula} row {i}: gap {gap:e} over {tol:e}");
-        }
+        let s: Vec<f64> = (0..lo.n).map(|i| scale(&row_terms(&lo, &fit, i))).collect();
+        assert_exact_on_scale(&pred.fit, &fit.fitted, &s, formula);
         let pop = predict(&fit, lo.spec(), &lo.data().design, &population).unwrap();
         assert!(pop.notes.is_empty(), "{formula}: {:?}", pop.notes);
         let p = lo.p;
@@ -224,10 +220,8 @@ fn nan_coefficient_contributes_zero() {
         ("lower", &p2.lower, &p3.lower),
         ("upper", &p2.upper, &p3.upper),
     ] {
-        for i in 0..n {
-            let tol = ROUNDOFF * (1.0 + a[i].abs());
-            assert!((a[i] - b[i]).abs() <= tol, "aliased {what} row {i}");
-        }
+        let s: Vec<f64> = a.iter().map(|v| 1.0 + v.abs()).collect();
+        assert_exact_on_scale(a, b, &s, &format!("aliased {what}"));
     }
 
     // The breakdown design of the GLM conditioning test: column 3 duplicates
@@ -320,12 +314,8 @@ fn a_row_outside_the_row_space_of_a_rank_deficient_fit_predicts_nan() {
     for part in [&train.fit, &train.se, &train.lower, &train.upper] {
         assert!(part.iter().all(|v| v.is_finite()));
     }
-    for (i, (&got, &want)) in train.fit.iter().zip(&fit3.fitted).enumerate() {
-        assert!(
-            (got - want).abs() <= ROUNDOFF * (1.0 + want.abs()),
-            "row {i}"
-        );
-    }
+    let s: Vec<f64> = fit3.fitted.iter().map(|v| 1.0 + v.abs()).collect();
+    assert_exact_on_scale(&train.fit, &fit3.fitted, &s, "training rows");
 
     let pop = PredictOptions {
         population: true,
@@ -335,10 +325,7 @@ fn a_row_outside_the_row_space_of_a_rank_deficient_fit_predicts_nan() {
     let got = predict(&fit3, &spec, &Design::new(&rows, 3, 3), &pop).unwrap();
     let want = predict(&fit2, &spec, &Design::new(&[1.0, 1.0], 1, 2), &pop).unwrap();
     for (what, a, b) in [("fit", &got.fit, &want.fit), ("se", &got.se, &want.se)] {
-        assert!(
-            (a[0] - b[0]).abs() <= ROUNDOFF * (1.0 + b[0].abs()),
-            "{what}"
-        );
+        assert_exact_on_scale(&a[..1], &b[..1], &[1.0 + b[0].abs()], what);
     }
     for part in [&got.fit, &got.se, &got.lower, &got.upper] {
         assert!(part[1].is_nan() && part[2].is_finite());
@@ -503,7 +490,12 @@ fn unseen_ids_contribute_zero_and_raise_one_note_per_grouping() {
         let b1 = (g1[i] < k1 as u32).then(|| fit.ranef[k0 + g1[i] as usize]);
         let want = fit.beta[0] + b0.unwrap_or(0.0) + b1.unwrap_or(0.0);
         let terms = [fit.beta[0], b0.unwrap_or(0.0), b1.unwrap_or(0.0)];
-        assert!((pred.fit[i] - want).abs() <= band(&terms), "row {i}");
+        assert_exact_on_scale(
+            &pred.fit[i..=i],
+            &[want],
+            &[scale(&terms)],
+            &format!("row {i}"),
+        );
     }
     assert!(
         matches!(
@@ -574,16 +566,17 @@ fn se_and_interval_follow_their_formulas() {
         ..PredictOptions::default()
     };
     let pred = predict(&fit, lo.spec(), &lo.data().design, &opts).unwrap();
-    for i in 0..n {
-        let q: f64 = (0..kt + p).map(|k| joint[(i, k)] * sol[(k, i)]).sum();
-        let want = (sigma_sq * q).sqrt();
-        let tol = ROUNDOFF * (1.0 + want);
-        assert!(
-            (pred.se[i] - want).abs() <= tol,
-            "row {i}: {} vs {want}",
-            pred.se[i]
-        );
-    }
+    let want: Vec<f64> = (0..n)
+        .map(|i| {
+            (sigma_sq
+                * (0..kt + p)
+                    .map(|k| joint[(i, k)] * sol[(k, i)])
+                    .sum::<f64>())
+            .sqrt()
+        })
+        .collect();
+    let s: Vec<f64> = want.iter().map(|v| 1.0 + v).collect();
+    assert_exact_on_scale(&pred.se, &want, &s, "conditional SE");
 
     let (lo, fit) = lowered_fit(
         include_str!("../../validation/data/simulated/sim_gamma.csv"),
@@ -896,10 +889,11 @@ fn conditional_se_matches_a_dense_joint_inverse() {
                     }
                 }
                 let want = var.sqrt();
-                assert!(
-                    (pred.se[i] - want).abs() <= ROUNDOFF * (1.0 + want),
-                    "{formula}, changed ids {changed}, row {i}: {} vs {want}",
-                    pred.se[i]
+                assert_exact_on_scale(
+                    &pred.se[i..=i],
+                    &[want],
+                    &[1.0 + want],
+                    &format!("{formula}, changed ids {changed}, row {i}"),
                 );
                 gap = gap.max((pred.se[i] - want).abs() / (1.0 + want));
             }
@@ -1067,6 +1061,7 @@ fn a_prediction_past_the_data_range_is_refused() {
 #[cfg(feature = "montecarlo-tests")]
 mod montecarlo {
     use super::*;
+    use crate::fit::common_tests::MC_SE_K;
     use crate::NegBinomialLink;
     use commonstats::dist::{Bernoulli, DiscreteSampler, Normal, Sampler};
     use commonstats::rng::CommonStatsRng;
@@ -1076,10 +1071,6 @@ mod montecarlo {
     const PREDMIX_TAG: u64 = u64::from_be_bytes(*b"PREDMIX1");
     /// Draws of the mixture per row.
     const DRAWS: u64 = 200_000;
-    /// Binomial standard errors an empirical CDF may sit from its
-    /// probability: the Monte Carlo band, as `rlrt_refs::bands::RLRT_LEVEL_SE`.
-    /// Set a priori.
-    const MC_SE: f64 = 3.0;
 
     /// On the Bernoulli, Poisson, Gamma and negative-binomial GLMMs, three
     /// rows each (the first, middle and last training rows taken as new
@@ -1087,7 +1078,7 @@ mod montecarlo {
     /// fit and standard error) and then of the family at `μ = g⁻¹(η)` with
     /// the fitted dispersion. At `p = (1 + level)/2` the empirical CDF at
     /// [`Prediction::future_upper`] reaches `p`, and on a discrete family the
-    /// CDF one count below it stays under `p`, each within [`MC_SE`] binomial
+    /// CDF one count below it stays under `p`, each within [`MC_SE_K`] binomial
     /// standard errors; on the Gamma the CDF there equals `p` within them.
     #[test]
     fn future_quantiles_match_a_monte_carlo_of_the_mixture() {
@@ -1132,7 +1123,7 @@ mod montecarlo {
             ..PredictOptions::default()
         };
         let p = 0.5 + opts.level / 2.0;
-        let band = MC_SE * (p * (1.0 - p) / DRAWS as f64).sqrt();
+        let band = MC_SE_K * (p * (1.0 - p) / DRAWS as f64).sqrt();
         let mut checked = 0;
         for (m, (csv, factors, formula, family)) in shapes.into_iter().enumerate() {
             let (lo, fit) = lowered_fit(csv, factors, formula, family);

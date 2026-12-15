@@ -114,8 +114,8 @@ jobs:
         # hidden behind a failing lib target.
         run: cargo test --no-fail-fast ${{ matrix.flags }}
       - name: grid_reference gaps on this runner's CPU
-        # The test's per-cell gaps measure `CROSS_CPU_CELL_BANDS` on the
-        # runner pool; a passing test's output is captured, so print it here.
+        # The test's per-cell gaps show whether this runner reproduces the
+        # anchor's kept run; a passing test's output is captured, so print it here.
         if: matrix.name == 'default'
         run: |
           grep -m1 'model name' /proc/cpuinfo

@@ -481,6 +481,7 @@ pub(crate) fn ols_view_to_fit(
         satterthwaite: Some(satterthwaite),
         design_summary: None,
         null_basis: Vec::new(),
+        survey: None,
     };
     if opts.se_type == Some(SeType::Robust) && converged {
         let all: Vec<u32> = (0..p as u32).collect();

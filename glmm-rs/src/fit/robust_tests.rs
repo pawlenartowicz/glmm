@@ -2,7 +2,9 @@
 // standardized coordinates and mapped to the caller's, they equal the kernel
 // run on the caller's own design.
 
-use super::super::common_tests::lmm_hand_dataset;
+use super::super::common_tests::{
+    assert_exact, assert_exact_on_scale, assert_no_se, lmm_hand_dataset,
+};
 use crate::inference::cr2::{cr2_pieces, ClusterBlock};
 use crate::inference::rlrt_refs::csv_columns;
 use crate::inference::test_refs::{entries, load, Kind};
@@ -78,20 +80,20 @@ fn slope_pieces_equal_the_kernel_on_the_callers_design() {
         .to_owned();
     let pc = cr2_pieces(&blocks, r.as_ref()).unwrap();
     let v = pc.vcov();
-    for i in 0..p {
-        for j in 0..p {
-            let got = fit.vcov[i * p + j];
-            assert!(
-                (got - v[(i, j)]).abs() <= 1e-10 * v[(i, i)].sqrt() * v[(j, j)].sqrt(),
-                "vcov {i},{j}: {got} against {}",
-                v[(i, j)]
-            );
-        }
-        let mut e = vec![0.0; p];
-        e[i] = 1.0;
-        let df = pc.df(&e);
-        assert!((fit.coef_df[i] / df - 1.0).abs() < 1e-10, "df {i}");
-    }
+    // Each entry on the scale √(V_ii·V_jj): an off-diagonal can sit near 0.
+    let want: Vec<f64> = (0..p * p).map(|k| v[(k / p, k % p)]).collect();
+    let scale: Vec<f64> = (0..p * p)
+        .map(|k| (v[(k / p, k / p)] * v[(k % p, k % p)]).sqrt())
+        .collect();
+    assert_exact_on_scale(&fit.vcov, &want, &scale, "vcov vs the kernel");
+    let df: Vec<f64> = (0..p)
+        .map(|i| {
+            let mut e = vec![0.0; p];
+            e[i] = 1.0;
+            pc.df(&e)
+        })
+        .collect();
+    assert_exact(&fit.coef_df, &df, 1.0, "df vs the kernel");
 }
 
 /// An exact weighted fit (σ̂² = 0, no CR2 pieces) under the default δ fit
@@ -161,15 +163,9 @@ fn robust_ses_scale_with_y() {
             );
             continue;
         }
-        for j in 0..p {
-            let (se, df) = (fit.se[j] / c, fit.coef_df[j]);
-            assert!(
-                (se / base.se[j] - 1.0).abs() < 1e-6,
-                "{c}: se {j} {se} against {}",
-                base.se[j]
-            );
-            assert!((df / base.coef_df[j] - 1.0).abs() < 1e-6, "{c}: df {j}");
-        }
+        let se: Vec<f64> = fit.se.iter().map(|s| s / c).collect();
+        assert_no_se(&se, &base.se, &format!("{c}: se / c"));
+        assert_no_se(&fit.coef_df, &base.coef_df, &format!("{c}: df"));
     }
     for c in [1e-100, 1e99] {
         assert!(fit_at(c).robust.is_some(), "{c}: pieces in range");
@@ -211,18 +207,7 @@ fn an_identified_contrast_of_unidentified_columns_is_tested() {
     let t = fa.contrast_t(&[0.0, -1.0, 1.0, 0.0]).unwrap();
     assert!(t.notes.is_empty(), "{:?}", t.notes);
     let want = fb.contrast_t(&[0.0, 0.0, 1.0, 0.0]).unwrap();
-    assert!(
-        (t.se / want.se - 1.0).abs() < 1e-6,
-        "{} against {}",
-        t.se,
-        want.se
-    );
-    assert!(
-        (t.df / want.df - 1.0).abs() < 1e-6,
-        "{} against {}",
-        t.df,
-        want.df
-    );
+    assert_no_se(&[t.se, t.df], &[want.se, want.df], "robust contrast se, df");
 }
 
 /// The HC2 entry of the `cr2_df` references (OLS, two columns 1e-7 apart)
@@ -254,8 +239,7 @@ fn hc2_df_match_50_digits_on_a_nearly_collinear_design() {
         .map(|v| v.as_f64().unwrap())
         .collect();
     assert_eq!((fit.coef_df.len(), want.len()), (4, 4));
-    for (j, (got, want)) in fit.coef_df.iter().zip(&want).enumerate() {
-        let rel = (got / want - 1.0).abs();
-        assert!(rel <= 1e-8, "df {j}: {got} against {want}: {rel:.2e}");
-    }
+    // κ = cond(X) of the design (2.0e7, numpy on the data file), columns 1e-7 apart.
+    const KAPPA: f64 = 2e7;
+    assert_exact(&fit.coef_df, &want, KAPPA, "df vs the 50-digit values");
 }

@@ -1,4 +1,7 @@
 use super::*;
+use crate::fit::common_tests::{
+    assert_abs, assert_exact, assert_exact_on_scale, assert_no_se, assert_no_se_on_scale,
+};
 use crate::{BinomialLink, Family, GammaLink, InverseGaussianLink, NegBinomialLink, PoissonLink};
 
 /// The unit deviance keeps its digits where `y` is near `μ` at a large
@@ -10,7 +13,7 @@ use crate::{BinomialLink, Family, GammaLink, InverseGaussianLink, NegBinomialLin
 /// sits above the PIRLS exit band; so does an NB form whose two terms are
 /// each near `y·(y − μ)/μ` (4e-7 relative here). The NB arm of
 /// `simd_transcendental::family_pass`, the one the `f64` fits run, must
-/// agree with `dev_resid` at its own μ to the same band.
+/// agree with `dev_resid` at its own μ to round-off.
 #[test]
 fn unit_deviance_is_accurate_near_y_equal_mu() {
     let nb = Family::NegativeBinomial {
@@ -80,11 +83,7 @@ fn unit_deviance_is_accurate_near_y_equal_mu() {
         &mut [],
     );
     let scalar: f64 = (0..9).map(|i| dev_resid(nb, theta, y[i], prob[i])).sum();
-    let rel = (simd - scalar).abs() / scalar;
-    assert!(
-        rel < 1e-9,
-        "NB family_pass {simd} vs dev_resid {scalar} (rel {rel:.1e})"
-    );
+    assert_exact(&[simd], &[scalar], 1.0, "NB family_pass vs dev_resid");
 }
 
 /// Past cloglog's e^{−t} underflow (η > ln 745) and probit's Φ underflow
@@ -113,9 +112,10 @@ fn tail_working_residual_is_finite_where_the_weight_underflows() {
 
 /// `observed_weight`'s `dr/dη` per link against a central difference of
 /// `r(η) = (dμ/dη)/V(μ(η))`, read back through `w_obs = w − (y−μ)·dr/dη`
-/// at `y − μ = 1` (so `dr/dη = w − w_obs`). Step 1e-5, band 1e-7: the
-/// truncation error is O(h²) ≈ 1e-10 on these smooth links, the
-/// cancellation error ≈ 1e-11, so the band is ~1000× the expected error.
+/// at `y − μ = 1` (so `dr/dη = w − w_obs`), at an FD derivative's class band
+/// on `max(1, |fd|)`. Step 1e-5: the truncation error is O(h²) ≈ 1e-10 on
+/// these smooth links, the cancellation error ≈ 1e-11; a Fisher `dr/dη` of 0
+/// where the link's is not misses by the whole derivative.
 #[test]
 fn observed_weight_matches_fd_of_score_factor() {
     let fams = [
@@ -158,9 +158,11 @@ fn observed_weight_matches_fd_of_score_factor() {
             let mu = link_inv(f, eta);
             let w = 1.0;
             let got = w - observed_weight(f, nb_theta, mu + 1.0, 1.0, eta, mu, w);
-            assert!(
-                (got - fd).abs() < 1e-7,
-                "{f:?} eta={eta}: dr/deta {got} vs fd {fd}"
+            assert_no_se_on_scale(
+                &[got],
+                &[fd],
+                &[fd.abs().max(1.0)],
+                &format!("{f:?} eta={eta}: dr/deta"),
             );
         }
     }
@@ -171,10 +173,6 @@ fn observed_weight_matches_fd_of_score_factor() {
 /// need `η > 0`).
 fn weight_eta_deriv_cells() -> Vec<(Family, &'static [f64])> {
     const GEN: &[f64] = &[-1.3, 0.2, 1.7];
-    // 0.5 rather than 0.3: at h = 1e-5 the central difference's O(h²) truncation
-    // term tracks the third derivative of w(η), which is steep enough near
-    // η = 0.3 on the Gamma-inverse link (w = η⁻²) to exceed the 1e-7 band;
-    // IG-inverse-squared (w = η^(-3/2)/4) is milder and rides along.
     const POS: &[f64] = &[0.5, 0.9, 1.7];
     vec![
         (Family::Gaussian, GEN),
@@ -253,9 +251,11 @@ fn weight_eta_deriv_matches_dual1_of_irls_weight() {
                 let (mu_d, w_d, _) = irls_weight_and_resid(f, nb_theta, 1.0, e);
                 let want = prior_w * w_d.d[0];
                 let got = weight_eta_deriv(f, nb_theta, eta, mu_d.v, prior_w * w_d.v);
-                assert!(
-                    (got - want).abs() <= 1e-12 * want.abs().max(1.0),
-                    "{f:?} eta={eta} prior_w={prior_w}: got {got} want {want}"
+                assert_exact_on_scale(
+                    &[got],
+                    &[want],
+                    &[want.abs().max(1.0)],
+                    &format!("{f:?} eta={eta} prior_w={prior_w}"),
                 );
             }
         }
@@ -264,9 +264,8 @@ fn weight_eta_deriv_matches_dual1_of_irls_weight() {
 
 /// `mu_eta_eta` against the `Dual<1>` derivative of `mu_eta` at the same η,
 /// for every family/link, over a grid that includes each link's
-/// [`clamp_eta`] bounds and ordinary interior points. Band fixed from the
-/// first run: worst observed relative error 2.1e-16, round-off on both
-/// sides.
+/// [`clamp_eta`] bounds and ordinary interior points. Both sides are closed
+/// forms, read on `max(1, |closed|)` since `μ''` crosses 0.
 #[test]
 fn mu_eta_eta_matches_dual1_of_mu_eta() {
     use crate::dual::Dual;
@@ -332,10 +331,11 @@ fn mu_eta_eta_matches_dual1_of_mu_eta() {
             let e = Dual::<1> { v: eta, d: [1.0] };
             let dual_lane = mu_eta(f, e).d[0];
             let closed = mu_eta_eta(f, eta);
-            let band = 1e-12 * closed.abs().max(1.0);
-            assert!(
-                (dual_lane - closed).abs() <= band,
-                "{f:?} eta={eta}: dual {dual_lane} vs closed {closed}"
+            assert_exact_on_scale(
+                &[dual_lane],
+                &[closed],
+                &[closed.abs().max(1.0)],
+                &format!("{f:?} eta={eta}"),
             );
         }
     }
@@ -350,8 +350,8 @@ fn mu_eta_eta_matches_dual1_of_mu_eta() {
 /// `weight_eta_deriv = ∂w/∂η` of the `irls_weight_and_resid` weight, and
 /// `observed_weight_eta_deriv = ∂observed_weight/∂η`. The stored μ each
 /// quantity is handed is the one [`link_inv`] builds, so probit and
-/// cloglog see their `PROB_EPS`-bounded μ, as in a fit. Band fixed from
-/// the first run with an order of magnitude of headroom.
+/// cloglog see their `PROB_EPS`-bounded μ, as in a fit. Each pair is read on
+/// `max(1, |dual lane|)`, since scores and weights cross 0.
 #[test]
 fn tail_forms_match_dual1() {
     use crate::dual::Dual;
@@ -395,7 +395,9 @@ fn tail_forms_match_dual1() {
         (gamma, &[0.5, 3.0], &[-231.0, -600.0, 231.0, 600.0]),
         (ig, &[0.5, 3.0], &[-231.0, 231.0, 600.0]),
     ];
-    let close = |got: f64, want: f64| (got - want).abs() <= 1e-11 * want.abs().max(1.0);
+    let close = |got: f64, want: f64, what: &str| {
+        assert_exact_on_scale(&[got], &[want], &[want.abs().max(1.0)], what)
+    };
     for &(f, ys, etas) in cells {
         for &eta in etas {
             let mu = link_inv(f, eta);
@@ -406,32 +408,15 @@ fn tail_forms_match_dual1() {
                 let dev = dev_resid_at(f, nb_theta, y, e, mu_d);
                 assert!(dev.v.is_finite(), "{f:?} eta={eta} y={y}: dev {}", dev.v);
                 let score = row_score(f, nb_theta, y, 1.0, e, mu_d);
-                assert!(
-                    close(score.v, -0.5 * dev.d[0]),
-                    "{f:?} eta={eta} y={y}: score {} vs −½·dev' {}",
-                    score.v,
-                    -0.5 * dev.d[0]
-                );
+                let at = format!("{f:?} eta={eta} y={y}");
+                close(score.v, -0.5 * dev.d[0], &format!("{at}: score vs −½·dev'"));
                 let (_, w_d, _) = irls_weight_and_resid(f, nb_theta, y, e);
                 let w_eta = weight_eta_deriv(f, nb_theta, eta, mu, w_d.v);
-                assert!(
-                    close(w_eta, w_d.d[0]),
-                    "{f:?} eta={eta} y={y}: w' {w_eta} vs dual {}",
-                    w_d.d[0]
-                );
+                close(w_eta, w_d.d[0], &format!("{at}: w' vs dual"));
                 let wo_d = observed_weight(f, nb_theta, y, 1.0, e, mu_d, w_d);
-                assert!(
-                    close(wo_d.v, -score.d[0]),
-                    "{f:?} eta={eta} y={y}: w_obs {} vs −score' {}",
-                    wo_d.v,
-                    -score.d[0]
-                );
+                close(wo_d.v, -score.d[0], &format!("{at}: w_obs vs −score'"));
                 let wo_eta = observed_weight_eta_deriv(f, nb_theta, y, 1.0, eta, mu, w_eta);
-                assert!(
-                    close(wo_eta, wo_d.d[0]),
-                    "{f:?} eta={eta} y={y}: w_obs' {wo_eta} vs dual {}",
-                    wo_d.d[0]
-                );
+                close(wo_eta, wo_d.d[0], &format!("{at}: w_obs' vs dual"));
             }
         }
     }
@@ -444,10 +429,11 @@ fn tail_forms_match_dual1() {
     assert!(in_tail(cloglog, eta, mu));
     let fisher = irls_weight_and_resid(cloglog, f64::NAN, 0.0, eta).1;
     let wo = observed_weight(cloglog, f64::NAN, 0.0, 1.0, eta, mu, fisher);
-    let t = eta.exp();
-    assert!(
-        (wo - t).abs() <= 1e-12 * t,
-        "cloglog tail y=0: observed weight {wo} vs e^η {t}"
+    assert_exact(
+        &[wo],
+        &[eta.exp()],
+        1.0,
+        "cloglog tail y=0: observed weight vs e^η",
     );
 }
 
@@ -456,8 +442,8 @@ fn tail_forms_match_dual1() {
 /// μ → 0, a y < 1 or y < μ row toward the upper side) strictly raises
 /// `dev_resid_at`, finite at every step, with no constant stretch past
 /// `MU_FLOOR` or `PROB_EPS`. And at each switch from the μ form to the
-/// tail form the two agree to round-off (to the μ form's 1e-12 at the
-/// binomial upper switch).
+/// tail form the two meet: two points [`SWITCH_GAP_REL`] apart in η differ
+/// by the deviance's slope across them.
 #[test]
 fn tail_deviance_grows_and_meets_the_mu_form() {
     let nb_theta = 2.5;
@@ -533,11 +519,12 @@ fn tail_deviance_grows_and_meets_the_mu_form() {
             dev_resid_at(f, nb_theta, y, eta_in, mi),
             dev_resid_at(f, nb_theta, y, eta_out, mo),
         );
-        // Both points sit 1e-9 apart in η; the deviance slope there is
-        // O(|η|), so the gap is the slope's share plus round-off.
-        assert!(
-            (di - dout).abs() <= 1e-6 * di.abs().max(1.0),
-            "{f:?} y={y}: μ form {di} vs tail form {dout} across the switch"
+        let s = di.abs().max(1.0);
+        assert_abs(
+            &[dout / s],
+            &[di / s],
+            SWITCH_GAP_REL,
+            &format!("{f:?} y={y}: μ form vs tail form across the switch"),
         );
     };
     let lo_probit = -7.034_483_825_117_6;
@@ -582,6 +569,13 @@ fn tail_deviance_grows_and_meets_the_mu_form() {
         meet(Family::Binomial { link }, 0.0, eta - 1e-8, eta + 1e-8);
     }
 }
+
+/// The gap across a tail switch in `tail_deviance_grows_and_meets_the_mu_form`,
+/// relative to `max(1, |dev|)`: the two points sit at most Δη = 2e-8 apart,
+/// and there `|dev′| ≤ 2·max(1, |dev|)` (inverse-Gaussian's lower side, which
+/// grows like `e^{−2η}`; cloglog's upper side grows like `e^η`), so the gap is
+/// at most 4e-8 plus round-off, rounded up.
+const SWITCH_GAP_REL: f64 = 5e-8;
 
 /// A y = 0 row with `1 − μ` near 1e-10, inside the `(PROB_EPS,
 /// UPPER_TAIL_Q)` band, keeps every digit of its deviance and score on
@@ -656,12 +650,14 @@ fn poisson_log_canonical_quantities() {
     };
     let eta = 0.5_f64;
     let mu = link_inv(f, eta);
-    assert!((mu - eta.exp()).abs() < 1e-12); // g⁻¹ = exp
-    assert!((variance(f, f64::NAN, mu) - mu).abs() < 1e-12); // V(μ)=μ
-                                                             // canonical: w = V(μ) = μ; working resid = (y−μ)/μ
+    // g⁻¹ = exp, V(μ) = μ; canonical: w = V(μ) = μ, working resid = (y−μ)/μ.
     let (m, w, r) = irls_weight_and_resid(f, f64::NAN, 3.0, eta);
-    assert!((m - mu).abs() < 1e-12 && (w - mu).abs() < 1e-12);
-    assert!((r - (3.0 - mu) / mu).abs() < 1e-12);
+    assert_exact(
+        &[mu, variance(f, f64::NAN, mu), m, w, r],
+        &[eta.exp(), mu, mu, mu, (3.0 - mu) / mu],
+        1.0,
+        "μ, V, μ, w, r",
+    );
 }
 
 #[test]
@@ -673,8 +669,8 @@ fn gamma_log_noncanonical_weight() {
     let mu = eta.exp();
     // log link on Gamma is non-canonical: dμ/dη=μ, V=μ² → w=μ²/μ²=1
     let (_m, w, r) = irls_weight_and_resid(f, f64::NAN, 1.0, eta);
-    assert!((w - 1.0).abs() < 1e-12, "w={w}");
-    assert!((r - (1.0 - mu) / mu).abs() < 1e-12); // (y−μ)·dη/dμ = (y−μ)/μ
+    // r = (y−μ)·dη/dμ = (y−μ)/μ
+    assert_exact(&[w, r], &[1.0, (1.0 - mu) / mu], 1.0, "w, r");
 }
 
 #[test]
@@ -686,8 +682,12 @@ fn gamma_inverse_residual_sign() {
     let mu = 1.0 / eta;
     // dμ/dη=−μ², V=μ² → w=(μ²)²/μ²=μ²; resid=(y−μ)·dη/dμ=−(y−μ)/μ²
     let (m, w, r) = irls_weight_and_resid(f, f64::NAN, 3.0, eta);
-    assert!((m - mu).abs() < 1e-12 && (w - mu * mu).abs() < 1e-12);
-    assert!((r - (-(3.0 - mu) / (mu * mu))).abs() < 1e-12, "r={r}");
+    assert_exact(
+        &[m, w, r],
+        &[mu, mu * mu, -(3.0 - mu) / (mu * mu)],
+        1.0,
+        "μ, w, r",
+    );
 }
 
 #[test]
@@ -697,7 +697,7 @@ fn nb_variance_uses_theta() {
     };
     // V(μ) = μ + μ²/θ, with θ̂ threaded explicitly.
     let mu = 3.0;
-    assert!((variance(f, 2.0, mu) - (mu + mu * mu / 2.0)).abs() < 1e-12);
+    assert_exact(&[variance(f, 2.0, mu)], &[mu + mu * mu / 2.0], 1.0, "V(μ)");
 }
 
 /// The identity `Fit::loglik()` relies on: `−½·Σwᵢdᵢ + saturated_loglik`
@@ -720,10 +720,7 @@ fn saturated_loglik_restores_exact_densities() {
         .map(|i| w[i] * (y[i] * mu[i].ln() - mu[i] - lg(y[i] + 1.0)))
         .sum();
     let restored = -0.5 * dev + saturated_loglik(fp, f64::NAN, &y, Some(&w));
-    assert!(
-        (restored - direct).abs() < 1e-10,
-        "poisson {restored} vs {direct}"
-    );
+    assert_exact(&[restored], &[direct], 1.0, "poisson");
 
     let th = 1.7;
     let fnb = Family::NegativeBinomial {
@@ -738,10 +735,7 @@ fn saturated_loglik_restores_exact_densities() {
         })
         .sum();
     let restored = -0.5 * dev + saturated_loglik(fnb, th, &y, Some(&w));
-    assert!(
-        (restored - direct).abs() < 1e-10,
-        "nb {restored} vs {direct}"
-    );
+    assert_exact(&[restored], &[direct], 1.0, "nb");
 
     // Aggregated binomial: y is a success PROPORTION, w the trial count m.
     let fb = Family::Binomial {
@@ -762,10 +756,7 @@ fn saturated_loglik_restores_exact_densities() {
         })
         .sum();
     let restored = -0.5 * dev + saturated_loglik(fb, f64::NAN, &yb, Some(&m));
-    assert!(
-        (restored - direct).abs() < 1e-10,
-        "binomial {restored} vs {direct}"
-    );
+    assert_exact(&[restored], &[direct], 1.0, "binomial");
 }
 
 /// The Poisson row `y·ln y − y − lnΓ(y+1)` and the aggregated binomial row
@@ -822,8 +813,12 @@ fn probit_mu_eta_is_normal_pdf() {
         link: BinomialLink::Probit,
     };
     // g⁻¹=Φ (via the high-precision `phi_hp`, ~1e-15), dμ/dη=φ(η) exact pdf.
-    assert!((link_inv(f, 0.0) - 0.5).abs() < 1e-13);
-    assert!((mu_eta(f, 0.0) - (1.0 / (2.0 * std::f64::consts::PI).sqrt())).abs() < 1e-12);
+    assert_exact(
+        &[link_inv(f, 0.0), mu_eta(f, 0.0)],
+        &[0.5, 1.0 / (2.0 * std::f64::consts::PI).sqrt()],
+        1.0,
+        "Φ(0), φ(0)",
+    );
 }
 
 #[test]
@@ -832,11 +827,13 @@ fn cloglog_link_and_derivative() {
         link: BinomialLink::Cloglog,
     };
     // μ = 1 − exp(−exp η); at η=0 that is 1 − e⁻¹.
-    let mu0 = link_inv(f, 0.0);
-    assert!((mu0 - (1.0 - (-1.0f64).exp())).abs() < 1e-15, "μ(0)={mu0}");
     // dμ/dη = exp(η − exp η); max at η=0, value e⁻¹.
-    let d0 = mu_eta(f, 0.0);
-    assert!((d0 - (-1.0f64).exp()).abs() < 1e-15, "dμ/dη(0)={d0}");
+    assert_exact(
+        &[link_inv(f, 0.0), mu_eta(f, 0.0)],
+        &[1.0 - (-1.0f64).exp(), (-1.0f64).exp()],
+        1.0,
+        "μ(0), dμ/dη(0)",
+    );
     // Asymmetric: μ approaches 1 much faster than 0.
     assert!(link_inv(f, 2.0) > 0.999);
     assert!(link_inv(f, -2.0) < 0.13);
@@ -845,9 +842,12 @@ fn cloglog_link_and_derivative() {
     let mu = link_inv(f, eta);
     let dm = mu_eta(f, eta);
     let (m, w, r) = irls_weight_and_resid(f, f64::NAN, 1.0, eta);
-    assert!((m - mu).abs() < 1e-15);
-    assert!((w - dm * dm / (mu * (1.0 - mu))).abs() < 1e-12, "w={w}");
-    assert!((r - (1.0 - mu) / dm).abs() < 1e-12, "r={r}");
+    assert_exact(
+        &[m, w, r],
+        &[mu, dm * dm / (mu * (1.0 - mu)), (1.0 - mu) / dm],
+        1.0,
+        "μ, w, r",
+    );
 }
 
 #[test]
@@ -877,16 +877,15 @@ fn inverse_gaussian_inverse_squared_quantities() {
     };
     let eta = 0.25_f64; // η>0 required; μ = η^(−1/2) = 2
     let mu = link_inv(f, eta);
-    assert!((mu - 2.0).abs() < 1e-12, "μ={mu}");
-    // V(μ) = μ³
-    assert!((variance(f, f64::NAN, mu) - 8.0).abs() < 1e-12);
-    // dμ/dη = −½·η^(−3/2) = −μ³/2
-    let dm = mu_eta(f, eta);
-    assert!((dm - (-4.0)).abs() < 1e-12, "dμ/dη={dm}");
-    // General branch: w = (dμ/dη)²/V = μ³/4; resid = (y−μ)/(dμ/dη)
+    // V(μ) = μ³; dμ/dη = −½·η^(−3/2) = −μ³/2. General branch:
+    // w = (dμ/dη)²/V = μ³/4; resid = (y−μ)/(dμ/dη).
     let (m, w, r) = irls_weight_and_resid(f, f64::NAN, 3.0, eta);
-    assert!((m - mu).abs() < 1e-12 && (w - 2.0).abs() < 1e-12, "w={w}");
-    assert!((r - (3.0 - 2.0) / -4.0).abs() < 1e-12, "r={r}");
+    assert_exact(
+        &[mu, variance(f, f64::NAN, mu), mu_eta(f, eta), m, w, r],
+        &[2.0, 8.0, -4.0, 2.0, 2.0, (3.0 - 2.0) / -4.0],
+        1.0,
+        "μ, V, dμ/dη, μ, w, r",
+    );
     // η ≤ 0 is outside the OPEN domain, like Gamma-inverse.
     assert!(eta_infeasible(f, 1.0, 0.0));
     assert!(eta_infeasible(f, 1.0, -1.0));
@@ -900,11 +899,14 @@ fn inverse_gaussian_log_quantities() {
     };
     let eta = 0.7_f64;
     let mu = eta.exp();
-    assert!((link_inv(f, eta) - mu).abs() < 1e-12);
     // dμ/dη = μ, V = μ³ → w = μ²/μ³ = 1/μ; resid = (y−μ)/μ
     let (_m, w, r) = irls_weight_and_resid(f, f64::NAN, 4.0, eta);
-    assert!((w - 1.0 / mu).abs() < 1e-12, "w={w}");
-    assert!((r - (4.0 - mu) / mu).abs() < 1e-12, "r={r}");
+    assert_exact(
+        &[link_inv(f, eta), w, r],
+        &[mu, 1.0 / mu, (4.0 - mu) / mu],
+        1.0,
+        "μ, w, r",
+    );
     // The log link evaluates η on ±ETA_MAX; past it the row's deviance
     // would stop moving, so a trial there is refused.
     assert!(!eta_infeasible(f, 1.0, -50.0));
@@ -994,7 +996,7 @@ fn observed_weight_cells() -> Vec<(Family, Vec<f64>)> {
 /// `observed_weight_eta_deriv` (`dW_obs/dη`, the third η-derivative of the
 /// row's log-likelihood) against the `Dual<1>` lane of `observed_weight`
 /// itself, with the Fisher weight and μ carried as duals of the same η.
-/// Band 1e-11 relative: both sides are closed forms at `f64`.
+/// Both sides are closed forms at `f64`, read on `max(1, |want|)`.
 #[test]
 fn observed_weight_eta_deriv_matches_dual1_of_observed_weight() {
     use crate::dual::Dual;
@@ -1014,9 +1016,11 @@ fn observed_weight_eta_deriv_matches_dual1_of_observed_weight() {
                 let want = observed_weight(f, nb_theta, y, prior_w, e, mu_d, w_d).d[0];
                 let w_eta = weight_eta_deriv(f, nb_theta, eta, mu_d.v, w_d.v);
                 let got = observed_weight_eta_deriv(f, nb_theta, y, prior_w, eta, mu_d.v, w_eta);
-                assert!(
-                    (got - want).abs() <= 1e-11 * want.abs().max(1.0),
-                    "{f:?} eta={eta} y={y} pw={prior_w}: got {got} want {want}"
+                assert_exact_on_scale(
+                    &[got],
+                    &[want],
+                    &[want.abs().max(1.0)],
+                    &format!("{f:?} eta={eta} y={y} pw={prior_w}"),
                 );
             }
         }
@@ -1052,9 +1056,11 @@ fn gamma_dispersion_term_completes_the_gamma_log_density() {
                 })
                 .sum::<f64>();
         let got = gamma_dispersion_term(phi.ln(), Some(&w), n, sum_ln_y) + dev / phi;
-        assert!(
-            (got - want).abs() <= 1e-12 * want.abs().max(1.0),
-            "φ = {phi}: {got} vs {want}"
+        assert_exact_on_scale(
+            &[got],
+            &[want],
+            &[want.abs().max(1.0)],
+            &format!("φ = {phi}"),
         );
     }
     // Unweighted (`weights = None`) must equal every row sharing `w = 1`.
@@ -1062,9 +1068,11 @@ fn gamma_dispersion_term_completes_the_gamma_log_density() {
     for &phi in &[0.05_f64, 0.3, 1.0, 2.5] {
         let via_none = gamma_dispersion_term(phi.ln(), None, n, sum_ln_y);
         let via_unit_weights = gamma_dispersion_term(phi.ln(), Some(&ones), n, sum_ln_y);
-        assert!(
-            (via_none - via_unit_weights).abs() <= 1e-12 * via_unit_weights.abs().max(1.0),
-            "φ = {phi}: None {via_none} vs unit weights {via_unit_weights}"
+        assert_exact_on_scale(
+            &[via_none],
+            &[via_unit_weights],
+            &[via_unit_weights.abs().max(1.0)],
+            &format!("φ = {phi}: None vs unit weights"),
         );
     }
 }
@@ -1096,8 +1104,9 @@ fn gamma_dispersion_term_row_is_accurate_at_small_phi() {
 
 /// The closed-form first and second `ln φ` derivatives of
 /// `gamma_dispersion_term` against central differences of the term itself,
-/// unweighted and with row-varying weights. Bands: 1e-6 and 1e-4 relative,
-/// the O(h²) truncation of a step of 1e-4.
+/// unweighted and with row-varying weights, at an FD derivative's class band
+/// on `max(1, |fd|)`. A step of 1e-4 leaves O(h²) truncation; a dropped or
+/// mis-weighted term misses by its whole size.
 #[test]
 fn gamma_dispersion_term_derivatives_match_central_differences() {
     let n = 4;
@@ -1111,15 +1120,11 @@ fn gamma_dispersion_term_derivatives_match_central_differences() {
             let d2 = (g(psi + h) - 2.0 * g(psi) + g(psi - h)) / (h * h);
             let got1 = gamma_dispersion_term_d1(psi, weights, n);
             let got2 = gamma_dispersion_term_d2(psi, weights, n);
-            assert!(
-                (got1 - d1).abs() <= 1e-6 * d1.abs().max(1.0),
-                "weighted={} ψ = {psi}: d1 {got1} vs {d1}",
-                weights.is_some()
-            );
-            assert!(
-                (got2 - d2).abs() <= 1e-4 * d2.abs().max(1.0),
-                "weighted={} ψ = {psi}: d2 {got2} vs {d2}",
-                weights.is_some()
+            assert_no_se_on_scale(
+                &[got1, got2],
+                &[d1, d2],
+                &[d1.abs().max(1.0), d2.abs().max(1.0)],
+                &format!("weighted={} ψ = {psi}: d1, d2", weights.is_some()),
             );
         }
     }
@@ -1134,13 +1139,15 @@ fn gamma_ml_dispersion_solves_the_shape_equation() {
     for &c in &[1e-8_f64, 1e-4, 0.05, 0.4418, 1.0, 5.0, 40.0] {
         let phi = gamma_ml_dispersion(2.0 * c * n as f64, None, n);
         let a = 1.0 / phi;
-        // The residual is itself computed with the cancelling difference,
-        // so its own rounding, a few ulp of ln a, is allowed on top.
         let resid = a.ln() - crate::dual::digamma(a) - c;
-        let tol = 1e-12 * c + 16.0 * f64::EPSILON * a.ln().abs().max(1.0);
+        // ACCURACY, not a class band: the root solve's own error bound. L =
+        // max(1, |ln a|): the 4ε·L stop in ln a times the slope ≤ 2c, 4εc
+        // from 1/φ, digamma's 1e-14·(L + c) and ε·L: at most 2e-14·(1 + c)·L.
+        let tol = 2e-14 * (1.0 + c) * a.ln().abs().max(1.0);
+        assert!(phi > 0.0, "c = {c}: φ = {phi}");
         assert!(
-            phi > 0.0 && resid.abs() <= tol,
-            "c = {c}: φ = {phi}, residual {resid}"
+            resid.abs() <= tol,
+            "c = {c}: residual {resid:e}, bound {tol:e}"
         );
         // Near the Poisson end the root is φ ≈ 2c (a ≈ 1/(2c)).
         if c < 1e-3 {
@@ -1158,7 +1165,7 @@ fn gamma_ml_dispersion_solves_the_shape_equation() {
     // MASS::gamma.shape on sim_gamma's log-link GLM: dev 254.45332674125353
     // over 288 rows gives 1/alpha = 0.78574357084515345.
     let phi = gamma_ml_dispersion(254.45332674125353, None, 288);
-    assert!((phi - 0.7857435708451534).abs() < 1e-14, "φ = {phi}");
+    assert_no_se(&[phi], &[0.7857435708451534], "φ against MASS::gamma.shape");
 }
 
 /// The weighted arm solves the per-row equation `Σᵢ wᵢ·(ln aᵢ − ψ₀(aᵢ)) =
@@ -1181,18 +1188,24 @@ fn gamma_ml_dispersion_weighted_solves_the_per_row_equation() {
             })
             .sum::<f64>()
             - dev / 2.0;
+        let l = w
+            .iter()
+            .map(|wi| (wi / phi).ln().abs())
+            .fold((1.0 / phi).ln().abs().max(1.0), f64::max);
+        // ACCURACY, not a class band: the root solve's own error bound. L =
+        // max(1, |ln a|, maxᵢ|ln aᵢ|): the 4ε·L stop times the slope ≤ dev,
+        // and Σwᵢ·(1e-14·(L + gᵢ) + ε·L) with Σwᵢgᵢ = dev/2: at most 2e-14·(Σw + dev)·L.
+        let tol = 2e-14 * (w.iter().sum::<f64>() + dev) * l;
         assert!(
-            resid.abs() <= 1e-9 * dev.max(1.0),
-            "dev = {dev}: φ = {phi}, residual {resid}"
+            resid.abs() <= tol,
+            "dev = {dev}: φ = {phi}, residual {resid:e}, bound {tol:e}"
         );
     }
     let ones = [1.0_f64; 5];
     let via_ones = gamma_ml_dispersion(12.0, Some(&ones), 5);
     let via_none = gamma_ml_dispersion(12.0, None, 5);
-    assert!(
-        (via_ones - via_none).abs() <= 1e-12 * via_none.abs().max(1.0),
-        "unit weights {via_ones} vs None {via_none}"
-    );
+    // Both arms run Newton to a step of 4ε, so they meet at round-off.
+    assert_exact(&[via_ones], &[via_none], 1.0, "unit weights vs None");
 }
 
 /// Unweighted matches R's `inverse.gaussian()$aic` formula exactly; the
@@ -1210,7 +1223,7 @@ fn inv_gaussian_aic_matches_precision_formula() {
     let want = n as f64 * ((2.0 * std::f64::consts::PI * disp).ln() + 1.0)
         + 3.0 * y.iter().map(|v| v.ln()).sum::<f64>()
         + 2.0;
-    assert!((got - want).abs() < 1e-12, "got {got} want {want}");
+    assert_exact(&[got], &[want], 1.0, "unweighted");
     // Precision weights: φ̂ = D/n (n, not Σw), and an extra −Σln wᵢ term
     // (`−2ℓ = D/φ + n·ln(2πφ) + 3·Σln yᵢ − Σln wᵢ`).
     let w = [1.0_f64, 2.0, 0.5, 1.5];
@@ -1219,11 +1232,11 @@ fn inv_gaussian_aic_matches_precision_formula() {
         + 3.0 * y.iter().map(|v| v.ln()).sum::<f64>()
         - w.iter().map(|wi| wi.ln()).sum::<f64>()
         + 2.0;
-    assert!((gotw - wantw).abs() < 1e-12, "got {gotw} want {wantw}");
+    assert_exact(&[gotw], &[wantw], 1.0, "precision weights");
     // Unit weights must reproduce the unweighted value exactly (ln 1 = 0).
     let ones = [1.0_f64; 4];
     let via_ones = inv_gaussian_aic(&y, dev, n, Some(&ones), None);
-    assert!((via_ones - got).abs() < 1e-12);
+    assert_exact(&[via_ones], &[got], 1.0, "unit weights");
 }
 
 /// A held φ (`held_phi = Some(v)`) does NOT collapse `D/φ` to `n` — that
@@ -1243,25 +1256,28 @@ fn inv_gaussian_aic_matches_precision_formula_at_held_phi() {
         + n as f64 * (2.0 * std::f64::consts::PI * v).ln()
         + 3.0 * y.iter().map(|v| v.ln()).sum::<f64>()
         + 2.0;
-    assert!((got - want).abs() < 1e-12, "got {got} want {want}");
+    assert_exact(&[got], &[want], 1.0, "held φ");
     // Precision weights carry the same −Σln wᵢ term as the profiled case.
     let w = [1.0_f64, 2.0, 0.5, 1.5];
     let gotw = inv_gaussian_aic(&y, dev, n, Some(&w), Some(v));
     let wantw = want - w.iter().map(|wi| wi.ln()).sum::<f64>();
-    assert!((gotw - wantw).abs() < 1e-12, "got {gotw} want {wantw}");
+    assert_exact(&[gotw], &[wantw], 1.0, "held φ, precision weights");
     // A held φ EQUAL to the profiled value must reproduce the profiled AIC.
     let disp = dev / n as f64;
     let via_held = inv_gaussian_aic(&y, dev, n, None, Some(disp));
     let via_profiled = inv_gaussian_aic(&y, dev, n, None, None);
-    assert!(
-        (via_held - via_profiled).abs() < 1e-12,
-        "held-at-profiled {via_held} vs profiled {via_profiled}"
+    assert_exact(
+        &[via_held],
+        &[via_profiled],
+        1.0,
+        "held at profiled vs profiled",
     );
 }
 
 #[cfg(test)]
 mod probit_rows_tests {
     use super::*;
+    use crate::fit::common_tests::{assert_exact, assert_exact_on_scale};
 
     const PROBIT_F: Family = Family::Binomial {
         link: BinomialLink::Probit,
@@ -1284,23 +1300,18 @@ mod probit_rows_tests {
         (eta, mu, w)
     }
 
-    fn rel(a: f64, b: f64) -> f64 {
-        (a - b).abs() / b.abs().max(1e-300)
-    }
-
     /// `ProbitRows`' score, observed weight and `dW_obs/dη` against
     /// `row_score`, `observed_weight` and `observed_weight_eta_deriv` (libm
     /// `exp` in `mu_eta`) on every row of the sweep, for y on both sides and
-    /// in between and a non-unit prior weight. The bounds are 4x the maxima
-    /// measured 2026-10-07 on x86 (score 4.9e-16, observed weight 1.3e-14, its
-    /// η-derivative 3.4e-13): an `exp` that differs in its last bit moves each by
-    /// a few ULP of its own terms. `dW_obs/dη` crosses 0, so it
-    /// is bounded relative to `max(1, |value|)`. Tail rows go to the generic
-    /// functions and must be equal.
+    /// in between and a non-unit prior weight: the same math, where an `exp`
+    /// that differs in its last bit moves each by a few ULP of its own terms.
+    /// `dW_obs/dη` crosses 0, so it is read on `max(1, |value|)`. Tail rows go
+    /// to the generic functions and must be equal.
     #[test]
     fn probit_rows_match_the_generic_row_functions() {
         let (eta, mu, w) = rows();
-        let (mut s_rel, mut wo_rel, mut we_abs) = (0.0f64, 0.0f64, 0.0f64);
+        let [mut sa_all, mut sb_all, mut wa_all, mut wb_all, mut ea_all, mut eb_all, mut e_scale] =
+            [(); 7].map(|_| Vec::new());
         let mut tails = 0;
         for y in [0.0, 1.0, 0.3] {
             for pw in [1.0, 3.7] {
@@ -1321,23 +1332,22 @@ mod probit_rows_tests {
                         continue;
                     }
                     if sb != 0.0 {
-                        s_rel = s_rel.max(rel(sa, sb));
+                        sa_all.push(sa);
+                        sb_all.push(sb);
                     }
-                    wo_rel = wo_rel.max(rel(wa, wb));
-                    we_abs = we_abs.max((ea - eb).abs() / eb.abs().max(1.0));
+                    wa_all.push(wa);
+                    wb_all.push(wb);
+                    ea_all.push(ea);
+                    eb_all.push(eb);
+                    e_scale.push(eb.abs().max(1.0));
                 }
             }
         }
-        eprintln!("ProbitRows vs generic: score rel {s_rel:.3e}, w_obs rel {wo_rel:.3e}, w_obs' {we_abs:.3e}, tail rows {tails}");
         assert!(tails > 0);
-        assert!(s_rel <= S_REL_BOUND, "score rel {s_rel:e}");
-        assert!(wo_rel <= WO_REL_BOUND, "w_obs rel {wo_rel:e}");
-        assert!(we_abs <= WE_BOUND, "w_obs' {we_abs:e}");
+        assert_exact(&sa_all, &sb_all, 1.0, "score");
+        assert_exact(&wa_all, &wb_all, 1.0, "w_obs");
+        assert_exact_on_scale(&ea_all, &eb_all, &e_scale, "w_obs'");
     }
-
-    const S_REL_BOUND: f64 = 2e-15;
-    const WO_REL_BOUND: f64 = 5e-14;
-    const WE_BOUND: f64 = 1.5e-12;
 
     /// A row's value does not depend on how the rows are walked: the tile is
     /// refilled whenever a row leaves it, and `exp_fill`'s scalar tail is

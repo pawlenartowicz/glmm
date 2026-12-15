@@ -8,6 +8,7 @@ use super::mc_data::{
     bands, cell_seed, generate, generate_with, Cell, DcrDesign, Truth, CELLS, DCR_LRT_CELLS,
     DCR_TYPE1_CELLS,
 };
+use crate::fit::common_tests::{assert_exact, EXACT_REL};
 use crate::formula::{Column, Table};
 use std::collections::BTreeSet;
 
@@ -219,6 +220,7 @@ const PINS: [(&str, usize, f64, [f64; 5]); 6] = [
 #[test]
 fn first_datasets_are_pinned() {
     let mut moved = Vec::new();
+    let (mut all_got, mut all_want) = (Vec::new(), Vec::new());
     for (name, n, sum_group, sums) in PINS {
         let t = generate(&cell(name), 0);
         // The dataset index enters the stream: dataset 1 is not dataset 0.
@@ -231,10 +233,11 @@ fn first_datasets_are_pinned() {
             .iter()
             .map(|r| numeric(&t, r).iter().sum())
             .collect();
-        // Discrete sums are integers, exact; Gaussian sums within 1e-12 relative.
+        // Discrete sums are integers, exact; Gaussian sums EXACT. Every moved
+        // pin is listed, for the re-pin.
         let same = |a: f64, b: f64| {
             if name.contains("gauss") {
-                (a - b).abs() <= 1e-12 * b.abs()
+                (a - b).abs() <= EXACT_REL * b.abs()
             } else {
                 a == b
             }
@@ -244,12 +247,11 @@ fn first_datasets_are_pinned() {
         if !ok {
             moved.push(format!("(\"{name}\", {}, {got_group:?}, {got:?}),", t.n));
         }
+        all_got.extend([t.n as f64, got_group].into_iter().chain(got));
+        all_want.extend([n as f64, sum_group].into_iter().chain(sums));
     }
-    assert!(
-        moved.is_empty(),
-        "dataset 0 moved; measured:\n{}",
-        moved.join("\n")
-    );
+    let what = format!("dataset 0 moved; measured:\n{}", moved.join("\n"));
+    assert_exact(&all_got, &all_want, 1.0, &what);
 }
 
 /// Every cell of the gated set is a cell of the grid, so a misspelt name
@@ -306,16 +308,17 @@ fn dcr_designs_read_and_first_datasets_are_pinned() {
         ("E/10x10/d1/missing_slope/honest", -20.17858471757822),
         ("S/50x10/d1/slope0.25/honest", 14.240091206780047),
     ];
+    let got: Vec<f64> = PINS
+        .iter()
+        .map(|&(id, _)| DcrDesign::load(id).null_y(0).iter().sum())
+        .collect();
     let moved: Vec<String> = PINS
         .iter()
-        .filter_map(|&(id, sum)| {
-            let got: f64 = DcrDesign::load(id).null_y(0).iter().sum();
-            ((got - sum).abs() > 1e-12 * sum.abs()).then(|| format!("(\"{id}\", {got:?}),"))
-        })
+        .zip(&got)
+        .filter(|&(&(_, sum), &g)| (g - sum).abs() > EXACT_REL * sum.abs())
+        .map(|(&(id, _), g)| format!("(\"{id}\", {g:?}),"))
         .collect();
-    assert!(
-        moved.is_empty(),
-        "dataset 0 moved; measured:\n{}",
-        moved.join("\n")
-    );
+    let want: Vec<f64> = PINS.iter().map(|&(_, sum)| sum).collect();
+    let what = format!("dataset 0 moved; measured:\n{}", moved.join("\n"));
+    assert_exact(&got, &want, 1.0, &what);
 }

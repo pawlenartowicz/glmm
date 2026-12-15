@@ -261,6 +261,11 @@ def fit_one(cell):
         # keeps the default estimator, as in common.rs::fit_cell.
         if "ml" in cell.get("tags", []):
             kw["reml"] = False
+        # A ports-only survey cell: the survey-weight columns by name, and
+        # no weight_power, which a survey fit refuses.
+        if cell.get("survey_weights") is not None:
+            kw["survey_weights"] = tuple(cell["survey_weights"])
+            del kw["weight_power"]
 
         gaussian = cell["family"] == "gaussian"
 

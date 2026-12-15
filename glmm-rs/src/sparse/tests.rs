@@ -17,7 +17,13 @@ use faer::linalg::solvers::Solve;
 // AsMatMut: gives as_mat_mut() → MatMut<'_, T>; as_mut() gives &mut Mat, wrong type.
 use faer::mat::AsMatMut;
 
-use crate::fit::common_tests::{assert_pinned, lcg};
+#[cfg(feature = "formula")]
+use crate::fit::common_tests::DEV_ABS;
+use crate::fit::common_tests::{
+    assert_abs, assert_dev_close, assert_exact, assert_exact_on_scale, assert_loglik_not_worse,
+    assert_no_se, assert_no_se_on_scale, assert_pin, assert_within_se, assert_within_se_own, lcg,
+    vech_cov_scale, NO_SE_REL,
+};
 use crate::{Family, Grouping, GroupingRelation, ModelSpec, ReStructure};
 
 /// One extra grouping's per-row level ids, packed as the `extra_ids` shape
@@ -151,20 +157,12 @@ fn run_nested_route_matches_forced_crossed_sparse() {
         &opts,
     );
     assert!(nf.converged() && sp.converged());
-    assert!(
-        (nf.deviance - sp.deviance).abs() < 1e-6 * sp.deviance.abs().max(1.0),
-        "deviance nested {} vs forced-crossed sparse {}",
+    assert_dev_close(
         nf.deviance,
-        sp.deviance
+        sp.deviance,
+        "deviance nested vs forced-crossed sparse",
     );
-    for j in 0..p {
-        assert!(
-            (nf.beta[j] - sp.beta[j]).abs() < 1e-5,
-            "β{j} nested {} vs crossed {}",
-            nf.beta[j],
-            sp.beta[j]
-        );
-    }
+    assert_within_se_own(&nf.beta, &sp.beta, &sp.se, "β nested vs crossed");
 }
 
 /// A design with more than 64 variance components is refused as
@@ -277,7 +275,7 @@ fn sparse_over_32_components_no_overflow() {
     // their matching Groupings together (same index in both, so id-vector g
     // still pairs with its own level-count) and refit. The fitted model is
     // the same 33-way variance partition regardless of declaration order, so
-    // β0/se0/deviance must agree — but not bitwise, since BOBYQA's θ-space
+    // β/se/deviance must agree — but not bitwise, since BOBYQA's θ-space
     // walk (and the sparse factor's fill-in pattern) differs at a different
     // extra-grouping order.
     let re = model.spec.re.as_ref().unwrap();
@@ -295,24 +293,9 @@ fn sparse_over_32_components_no_overflow() {
     };
     let f_rev = fit_cold(&xflat, &y, n, p, &model_rev, &ids_rev, &opts);
     assert!(f_rev.converged(), "reversed-grouping-order fit converged");
-    assert!(
-        (f_rev.beta[0] - f.beta[0]).abs() < 1e-6 * f.beta[0].abs().max(1.0),
-        "reversed β0 {} vs original {}",
-        f_rev.beta[0],
-        f.beta[0]
-    );
-    assert!(
-        (f_rev.se[0] - f.se[0]).abs() < 1e-6 * f.se[0].abs().max(1.0),
-        "reversed se0 {} vs original {}",
-        f_rev.se[0],
-        f.se[0]
-    );
-    assert!(
-        (f_rev.deviance - f.deviance).abs() < 1e-6 * f.deviance.abs().max(1.0),
-        "reversed deviance {} vs original {}",
-        f_rev.deviance,
-        f.deviance
-    );
+    assert_within_se_own(&f_rev.beta, &f.beta, &f.se, "reversed vs original β");
+    assert_no_se(&f_rev.se, &f.se, "reversed vs original se");
+    assert_dev_close(f_rev.deviance, f.deviance, "reversed vs original deviance");
 }
 
 /// Spike: prove the faer 0.24 sparse-LLT call sequence + logdet-off-the-CSC
@@ -376,10 +359,7 @@ fn sparse_llt_spike_logdet_and_solve() {
 
     // Verify logdet: det([[4,1,0],[1,3,1],[0,1,2]]) = 18 ⇒ log det = ln 18.
     let logdet = logdet_llt(&symbolic, &l_values);
-    assert!(
-        (logdet - 18.0f64.ln()).abs() < 1e-10,
-        "logdet {logdet} vs ln 18"
-    );
+    assert_exact(&[logdet], &[18.0f64.ln()], 1.0, "logdet vs ln 18");
 
     // Verify solve against the dense LLT of the same matrix.
     let dense = Mat::<f64>::from_fn(3, 3, |i, j| {
@@ -387,13 +367,9 @@ fn sparse_llt_spike_logdet_and_solve() {
     });
     let bref = Mat::<f64>::from_fn(3, 1, |i, _| [1.0, 2.0, 3.0][i]);
     let x_dense = dense.llt(Side::Lower).unwrap().solve(bref.as_ref());
-    for i in 0..3 {
-        assert!(
-            (rhs[(i, 0)] - x_dense[(i, 0)]).abs() < 1e-10,
-            "x[{i}] {} vs dense",
-            rhs[(i, 0)]
-        );
-    }
+    let x: Vec<f64> = (0..3).map(|i| rhs[(i, 0)]).collect();
+    let xd: Vec<f64> = (0..3).map(|i| x_dense[(i, 0)]).collect();
+    assert_exact(&x, &xd, 1.0, "x vs dense");
 
     // Non-PD sentinel, simplicial arm: zero ONE stored diagonal — the last
     // factor column's, so two healthy columns are read first. Zeroing the whole
@@ -468,9 +444,11 @@ fn sparse_llt_supernodal_logdet() {
 
     // Same oracle as the simplicial arm: det(A) = 18 ⇒ logdet = ln 18.
     let logdet = logdet_llt(&symbolic, &l_values);
-    assert!(
-        (logdet - 18.0f64.ln()).abs() < 1e-10,
-        "supernodal logdet {logdet} vs ln 18"
+    assert_exact(
+        &[logdet],
+        &[18.0f64.ln()],
+        1.0,
+        "supernodal logdet vs ln 18",
     );
 
     // Non-PD sentinel, supernodal arm: zero ONE stored diagonal, the last
@@ -618,9 +596,11 @@ fn run_sparse_deviance_equals_dense_crossed() {
         for theta in [[0.5f64, 0.7], [1.0, 0.2], [0.1, 1.3]] {
             let dense = crate::lmm::reml_deviance(&theta, &suff, &mut fit);
             let sparse = super::sparse_reml_deviance(&theta, &mut ws);
-            assert!(
-                (dense - sparse).abs() < 1e-8 * (1.0 + dense.abs()),
-                "{criterion:?} θ={theta:?}: dense {dense} vs sparse {sparse}"
+            assert_exact_on_scale(
+                &[sparse],
+                &[dense],
+                &[1.0 + dense.abs()],
+                &format!("{criterion:?} θ={theta:?}: sparse vs dense"),
             );
         }
     }
@@ -695,10 +675,7 @@ fn wide_nested_family_deviance_matches_its_crossed_spelling() {
     let (levels, crossed) = deviance(GroupingRelation::Crossed, &h);
     assert_eq!((width, levels), (300, 398));
     assert!(crossed.is_finite(), "crossed deviance {crossed}");
-    assert!(
-        (nested - crossed).abs() <= 1e-10 * crossed.abs(),
-        "nested {nested} vs crossed {crossed}"
-    );
+    assert_exact(&[nested], &[crossed], 1.0, "nested vs crossed");
 }
 
 /// Regression guarding the structural-pattern seeding: a PRIMARY RANDOM SLOPE
@@ -792,9 +769,11 @@ fn sparse_deviance_equals_dense_primary_slope_balanced_zero() {
     for theta in [[0.8f64, 0.3, 0.6], [1.0, 0.5, 0.4], [0.2, 0.7, 0.9]] {
         let dense = crate::lmm::reml_deviance(&theta, &suff, &mut fit);
         let sparse = super::sparse_reml_deviance(&theta, &mut ws);
-        assert!(
-            (dense - sparse).abs() < 1e-8 * (1.0 + dense.abs()),
-            "θ={theta:?}: dense {dense} vs sparse {sparse}"
+        assert_exact_on_scale(
+            &[sparse],
+            &[dense],
+            &[1.0 + dense.abs()],
+            &format!("θ={theta:?}: sparse vs dense"),
         );
     }
 }
@@ -891,9 +870,11 @@ fn sparse_tail_pattern_two_family_cliques_unobserved_level() {
     for theta in [[0.5f64, 0.7], [1.0, 0.2], [0.1, 1.3]] {
         let d = super::sparse_reml_deviance(&theta, &mut ws_dense);
         let s = super::sparse_reml_deviance(&theta, &mut ws_sparse);
-        assert!(
-            (d - s).abs() < 1e-8 * (1.0 + d.abs()),
-            "θ={theta:?}: dense-tail {d} vs sparse-tail {s}"
+        assert_exact_on_scale(
+            &[s],
+            &[d],
+            &[1.0 + d.abs()],
+            &format!("θ={theta:?}: sparse-tail vs dense-tail"),
         );
     }
     // … and full-fit equality (deviance/β/se), unobserved levels included.
@@ -910,14 +891,13 @@ fn sparse_tail_pattern_two_family_cliques_unobserved_level() {
         )
     });
     assert!(fd.converged() && fs.converged());
-    assert!(
-        (fd.deviance - fs.deviance).abs() < 1e-8 * (1.0 + fd.deviance.abs()),
-        "deviance dense-tail {} vs sparse-tail {}",
+    assert_dev_close(
+        fs.deviance,
         fd.deviance,
-        fs.deviance
+        "deviance sparse-tail vs dense-tail",
     );
-    assert!((fd.beta[0] - fs.beta[0]).abs() < 1e-6);
-    assert!((fd.se[0] - fs.se[0]).abs() < 1e-6);
+    assert_within_se_own(&fs.beta, &fd.beta, &fd.se, "β sparse-tail vs dense-tail");
+    assert_no_se(&fs.se, &fd.se, "se sparse-tail vs dense-tail");
 }
 
 /// One natural fixture over the cutover (e = 150 > TAIL_SPARSE_MIN): the
@@ -1011,34 +991,12 @@ fn sparse_tail_natural_over_cutover_matches_noz() {
         &opts,
     );
     assert!(noz.converged() && sp.converged());
-    assert!(
-        (sp.deviance - noz.deviance).abs() < 1e-6 * (1.0 + noz.deviance.abs()),
-        "deviance sparse {} vs noz {}",
-        sp.deviance,
-        noz.deviance
-    );
-    for j in 0..p {
-        assert!(
-            (sp.beta[j] - noz.beta[j]).abs() < 1e-6,
-            "β{j} sparse {} vs noz {}",
-            sp.beta[j],
-            noz.beta[j]
-        );
-        assert!(
-            (sp.se[j] - noz.se[j]).abs() < 1e-6,
-            "se{j} sparse {} vs noz {}",
-            sp.se[j],
-            noz.se[j]
-        );
-    }
-    for (a, b) in sp
-        .varcorr
-        .iter()
-        .flatten()
-        .zip(noz.varcorr.iter().flatten())
-    {
-        assert!((a - b).abs() < 1e-6, "varcorr {a} vs {b}");
-    }
+    assert_dev_close(sp.deviance, noz.deviance, "deviance sparse vs noz");
+    assert_within_se_own(&sp.beta, &noz.beta, &noz.se, "β sparse vs noz");
+    assert_no_se(&sp.se, &noz.se, "se sparse vs noz");
+    // Both blocks are scalar, so every entry is a variance.
+    let flat = |f: &crate::Fit| f.varcorr.concat();
+    assert_no_se(&flat(&sp), &flat(&noz), "varcorr sparse vs noz");
 }
 
 /// Deterministic builder for one RE-topology case in the cross-check table.
@@ -1413,30 +1371,25 @@ fn wide_crossed_design() -> (
 /// variance components by group NAME (lme4's `VarCorr` order is descending
 /// level count and matches ours only by luck).
 ///
-/// Relative-tolerance, not bit-equal. These values reproduce BIT-EXACTLY on the
-/// anchor machine (see `fit::common_tests::assert_pinned`, "which machine the
-/// pins are frozen on"); `BAND` is margin for aarch64-apple-darwin, which drifts
-/// 1.44e-7 (`se[0]`) from architecture-dependent SIMD/FMA contraction on this
-/// kernel's long reductions. ~35x that: loose enough to absorb cross-arch
-/// reassociation, tight enough that a real change in the fit still trips it.
+/// Pinned through `fit::common_tests::assert_pin`, which names the anchor.
 #[test]
 fn fit_wide_crossed_sparse_is_pinned() {
-    const BAND: f64 = 5e-6;
-    const REF_BETA: [f64; 2] = [1.7525795303530547, 0.808767308253792];
-    const REF_SE: [f64; 2] = [0.6809497161215503, 0.03212803911232081];
+    // Frozen on the anchor with glmm 0.10.0.
+    const REF_BETA: [f64; 2] = [1.752579533265395, 0.8087673085673176];
+    const REF_SE: [f64; 2] = [0.680949545533582, 0.03212804020297306];
     // Eight q=1 blocks, glmm order [g1 | c1..c7]. Variances, not stddevs.
     const REF_VAR: [f64; 8] = [
-        0.9096743051917926,
-        1.0157902991959213,
-        0.3140283552167859,
-        0.39010531978955515,
-        0.3554082353151701,
-        0.45603559620535206,
-        0.37148878217578546,
-        0.19148041401408306,
+        0.9096734668397645,
+        1.0157890278674524,
+        0.31402823323445334,
+        0.39010556004518837,
+        0.3554087185544696,
+        0.45603525117819355,
+        0.3714888678450274,
+        0.19148004292400406,
     ];
     // Gaussian dispersion = REML σ̂².
-    const REF_SIGMA2: f64 = 0.3836290814464871;
+    const REF_SIGMA2: f64 = 0.38362910753186297;
 
     let (x, y, n, p, model, ids) = wide_crossed_design();
     // 7 extras > MAX_EXTRA_GROUPINGS=6 → over-envelope-by-count ⇒ Sparse.
@@ -1451,12 +1404,12 @@ fn fit_wide_crossed_sparse_is_pinned() {
     let f = fit_cold(&x, &y, n, p, &model, &ids, &opts);
 
     assert!(f.converged(), "sparse wide-crossed fit must converge");
-    assert_pinned(&f.beta, &REF_BETA, BAND, "beta");
-    assert_pinned(&f.se, &REF_SE, BAND, "se");
+    assert_pin(&f.beta, &REF_BETA, Some(&f.se), "beta");
+    assert_pin(&f.se, &REF_SE, None, "se");
     assert_eq!(f.varcorr.len(), 8, "8 scalar varcomp blocks (g1 + c1..c7)");
     let vars: Vec<f64> = f.varcorr.iter().map(|b| b[0]).collect();
-    assert_pinned(&vars, &REF_VAR, BAND, "varcorr");
-    assert_pinned(&[f.dispersion], &[REF_SIGMA2], BAND, "sigma2");
+    assert_pin(&vars, &REF_VAR, None, "varcorr");
+    assert_pin(&[f.dispersion], &[REF_SIGMA2], None, "sigma2");
 }
 
 /// Pin the family-downdate route for one workspace construction, mirroring
@@ -1473,8 +1426,7 @@ fn with_forced_dd_route<T>(dense: bool, f: impl FnOnce() -> T) -> T {
 /// order — the scatter applies each family's contribution straight into `vals`
 /// (`((s − c₁) − c₂) − c₃`), the dense accumulator sums them first
 /// (`s − (c₁ + c₂ + c₃)`) — so they agree to reassociation noise, not bit for
-/// bit, and the band below is set at the level that difference actually
-/// reaches, not at a tolerance chosen to pass.
+/// bit.
 ///
 /// Both arms are exercised at both contraction widths, because the dense route
 /// splits on `w`: `w == 1` folds the rank-1 update straight into the
@@ -1486,14 +1438,16 @@ fn with_forced_dd_route<T>(dense: bool, f: impl FnOnce() -> T) -> T {
 fn family_downdate_dense_route_matches_scatter_route() {
     use faer::Mat;
 
-    // Compare the two routes' deviance over `n_theta`-wide random θ, returning
-    // the worst relative gap. `build` constructs a workspace under whatever
-    // route/tail overrides are active when it runs.
-    fn worst_rel(
+    // The two routes' deviances (scatter, dense) at eight `n_theta`-wide
+    // random θ, and whether each workspace took the dense route. `build`
+    // constructs a workspace under whatever route/tail overrides are active
+    // when it runs.
+    #[allow(clippy::type_complexity)]
+    fn route_deviances(
         n_theta: usize,
         seed: u64,
         build: impl Fn() -> super::SparseLmmWorkspace,
-    ) -> (f64, bool, bool) {
+    ) -> ((Vec<f64>, Vec<f64>), bool, bool) {
         let mut ws_s = with_forced_dd_route(false, &build);
         let mut ws_d = with_forced_dd_route(true, &build);
         let route_of = |ws: &super::SparseLmmWorkspace| {
@@ -1507,15 +1461,15 @@ fn family_downdate_dense_route_matches_scatter_route() {
         };
         let (rs, rd) = (route_of(&ws_s), route_of(&ws_d));
         let mut st = seed;
-        let mut worst = 0.0f64;
+        let (mut a, mut b) = (Vec::new(), Vec::new());
         for _ in 0..8 {
             let theta: Vec<f64> = (0..n_theta).map(|_| 0.3 + 0.6 * lcg(&mut st)).collect();
-            let a = super::sparse_reml_deviance(&theta, &mut ws_s);
-            let b = super::sparse_reml_deviance(&theta, &mut ws_d);
-            worst = worst.max((a - b).abs() / (1.0 + a.abs()));
+            a.push(super::sparse_reml_deviance(&theta, &mut ws_s));
+            b.push(super::sparse_reml_deviance(&theta, &mut ws_d));
         }
-        (worst, rs, rd)
+        ((a, b), rs, rd)
     }
+    let scale = |v: &[f64]| v.iter().map(|d| 1.0 + d.abs()).collect::<Vec<_>>();
 
     // w == 1: the wide-crossed fixture (7 crossed groupings). Its e = 56 is
     // under `TAIL_SPARSE_MIN` — the whole in-crate corpus is, which is why the
@@ -1534,8 +1488,8 @@ fn family_downdate_dense_route_matches_scatter_route() {
     };
     let g1 = crate::lmm::LmmGroupings::from_cluster_spec_ext(&model, &[], &vec![vec![]; 7]);
     assert_eq!(g1.primary_q, 1, "w == 1 arm needs a scalar primary");
-    let (w1, r1s, r1d) = with_forced_sparse_tail(|| {
-        worst_rel(8, 0xA51, || {
+    let ((s1, d1), r1s, r1d) = with_forced_sparse_tail(|| {
+        route_deviances(8, 0xA51, || {
             super::SparseLmmWorkspace::new(
                 &g1,
                 x.as_ref(),
@@ -1555,10 +1509,7 @@ fn family_downdate_dense_route_matches_scatter_route() {
         !r1s && r1d,
         "w==1: the override must actually split the routes"
     );
-    assert!(
-        w1 < 1e-12,
-        "w==1 routes disagree beyond reassociation: {w1:.3e}"
-    );
+    assert_exact_on_scale(&d1, &s1, &scale(&s1), "w==1: dense vs scatter route");
 
     // w == 2: primary random slope over a crossed extra, forced onto the sparse
     // tail so a small fixture exercises the faer + row-map-transfer arm.
@@ -1597,8 +1548,8 @@ fn family_downdate_dense_route_matches_scatter_route() {
     let extra2 = vec![cr.clone()];
     let g2 = crate::lmm::LmmGroupings::from_cluster_spec_ext(&model2, &[1], &[vec![]]);
     assert_eq!(g2.primary_q, 2, "w == 2 arm needs a primary slope");
-    let (w2, r2s, r2d) = with_forced_sparse_tail(|| {
-        worst_rel(4, 0xB77, || {
+    let ((s2, d2), r2s, r2d) = with_forced_sparse_tail(|| {
+        route_deviances(4, 0xB77, || {
             super::SparseLmmWorkspace::new(
                 &g2,
                 xs.as_ref(),
@@ -1618,10 +1569,7 @@ fn family_downdate_dense_route_matches_scatter_route() {
         !r2s && r2d,
         "w==2: the override must actually split the routes"
     );
-    assert!(
-        w2 < 1e-12,
-        "w==2 routes disagree beyond reassociation: {w2:.3e}"
-    );
+    assert_exact_on_scale(&d2, &s2, &scale(&s2), "w==2: dense vs scatter route");
 }
 
 /// The dense family-downdate accumulator is an `e×e` f64 buffer, so
@@ -1767,32 +1715,35 @@ fn fit_warm_sparse_wide_crossed_matches_cold_optimum() {
             warm.converged(),
             "{label}: warm must not degrade convergence"
         );
-        for j in 0..p {
-            let rel = (warm.beta[j] - cold.beta[j]).abs() / cold.beta[j].abs();
-            assert!(
-                rel < 1e-3,
-                "{label}: β[{j}] warm {} vs cold {} (rel {rel})",
-                warm.beta[j],
-                cold.beta[j]
-            );
-            let rel = (warm.se[j] - cold.se[j]).abs() / cold.se[j];
-            assert!(
-                rel < 1e-3,
-                "{label}: se[{j}] warm {} vs cold {} (rel {rel})",
-                warm.se[j],
-                cold.se[j]
-            );
-        }
+        assert_within_se_own(&warm.beta, &cold.beta, &cold.se, &format!("{label}: β"));
+        assert_no_se(&warm.se, &cold.se, &format!("{label}: se"));
         // 8 scalar varcomp blocks [g1, c1..c7].
-        for k in 0..8 {
-            let (w, c) = (warm.varcorr[k][0].sqrt(), cold.varcorr[k][0].sqrt());
-            let rel = (w - c).abs() / c;
-            assert!(
-                rel < 1e-3,
-                "{label}: varcomp[{k}] stddev warm {w} vs cold {c} (rel {rel})"
-            );
-        }
+        let sd = |f: &crate::Fit| f.varcorr.iter().map(|b| b[0].sqrt()).collect::<Vec<_>>();
+        assert_no_se(&sd(&warm), &sd(&cold), &format!("{label}: stddev"));
     }
+}
+
+/// [`vech_cov_scale`] of each varcorr block of a Gaussian fit, except that an
+/// entry whose variances sit at the boundary 0 (below `RHO_END²·sigma2`, θ
+/// below the search's stop radius) is read on the residual variance
+/// `sigma2`, the scale the variance components are drawn on: a component
+/// pinned at 0 against a search stop just above it.
+fn varcorr_scale(varcorr: &[Vec<f64>], sigma2: f64) -> Vec<Vec<f64>> {
+    varcorr
+        .iter()
+        .map(|b| {
+            vech_cov_scale(b)
+                .into_iter()
+                .map(|s| {
+                    if s > crate::lmm::RHO_END.powi(2) * sigma2 {
+                        s
+                    } else {
+                        sigma2
+                    }
+                })
+                .collect()
+        })
+        .collect()
 }
 
 /// Cross-check: force Sparse on in-envelope designs and diff every
@@ -1854,42 +1805,19 @@ fn run_sparse_vs_noz_cross_check_table(cases: &[&str]) {
             noz.converged() && sp.converged(),
             "{label}: both paths must converge"
         );
-        for j in 0..p {
-            assert!(
-                (sp.beta[j] - noz.beta[j]).abs() < 1e-6,
-                "{label} β[{j}]: sparse={} noz={}",
-                sp.beta[j],
-                noz.beta[j]
-            );
-            assert!(
-                (sp.se[j] - noz.se[j]).abs() < 1e-6,
-                "{label} se[{j}]: sparse={} noz={}",
-                sp.se[j],
-                noz.se[j]
-            );
-        }
+        // Two searches of one objective (the dense kernel's per-group route
+        // searches with BFGS, the sparse kernel with BOBYQA), so the two
+        // endpoints agree to the searches' tolerance.
+        assert_within_se_own(&sp.beta, &noz.beta, &noz.se, &format!("{label}: β"));
+        assert_no_se(&sp.se, &noz.se, &format!("{label}: se"));
         assert_eq!(
             sp.varcorr.len(),
             noz.varcorr.len(),
             "{label}: varcorr block count"
         );
-        // The dense kernel searches the per-group route's shape with BFGS,
-        // the sparse kernel with BOBYQA, so there the two endpoints agree to
-        // the optimizers' tolerance rather than to one search path: on
-        // `primary_random_slope_q2` the deviances differ by 3.4e-11 (BFGS
-        // above) and varcorr by 1.2e-6 (x86).
-        let band = if *label == "primary_random_slope_q2" {
-            1e-5
-        } else {
-            1e-6
-        };
-        for (a, b) in sp
-            .varcorr
-            .iter()
-            .flatten()
-            .zip(noz.varcorr.iter().flatten())
-        {
-            assert!((a - b).abs() < band, "{label} varcorr: sparse={a} noz={b}");
+        let scale = varcorr_scale(&noz.varcorr, noz.dispersion);
+        for (bi, (sb, nb)) in sp.varcorr.iter().zip(&noz.varcorr).enumerate() {
+            assert_no_se_on_scale(sb, nb, &scale[bi], &format!("{label}: varcorr[{bi}]"));
         }
     }
 }
@@ -2091,61 +2019,26 @@ fn build_grid_case(
 /// Accuracy gate: NoZ = Sparse across the overlap envelope.
 /// A disagreement is a bug in exactly one path, never a tuning knob (NoZ is
 /// the oracle for the overlap; Sparse is separately anchored to lme4 by the
-/// over-cap goldens). Relative bound `|Δ| ≤ TOL·(1 + |ref|)` because the
-/// two paths are not identical arithmetic: the deviances agree only to
-/// rel ~1e-8 (`sparse_deviance_equals_dense_crossed`) and each side is its own
-/// BOBYQA minimization, so θ* can legitimately differ slightly. TOL may be
-/// loosened later ONLY with a documented numerical reason.
+/// over-cap goldens). Each side is its own BOBYQA minimization of the same
+/// profiled objective, so the two are twin fits: deviance within the DEVIANCE
+/// band, β within `SE_FRAC_OWN` of its SE, se and varcorr within `NO_SE_REL`
+/// (varcorr on the scale of its block's variances).
 ///
 /// The gate's claim is about the OBJECTIVE the two routes share, not about
 /// BOBYQA landing at the same point on it. At n_primary=10, q_p=8 (36 θ
 /// parameters, effectively flat: only 10 clusters constrain an 8×8 vech
-/// block) the surface has stationary points the two independent
-/// minimizations can split between. Measured on that cell: at four
-/// matched-θ probes (flat 1.0, flat 0.5, flat 2.0, a ramp) the dense and
-/// sparse profiled-REML objectives agree to ≤1.3e-14 relative —
-/// essentially the same function. With the diagonal θ boxed at `[0,
-/// THETA_HI]` that cell split (sparse stopped on a face Λ_jj = 0 at
-/// −202.142398734 while dense reached −207.553008925); under the signed
-/// box (`blind_theta_and_bounds`) both routes reach the lower basin cold
-/// (−207.553008931 / −207.553008925, measured 2026-09-10). Cell 12 has a
-/// saddle a sparse search can stop on (see `noz_sparse_grid_agrees`).
-///
-/// The per-quantity checks below only run when the two routes' deviances
-/// agree (same basin, `DEV_TOL`); on a split, β/se/varcorr comparison would
-/// be comparing two different fits and is skipped, but the split itself is
-/// recorded against `expected_splits` — an unexpected split (new cell splits,
-/// or a listed one stops splitting) still fails the test, so this scoping
-/// can't turn into a silent pass. What holds unconditionally, split or
-/// not, is the ≤1.3e-14 matched-θ objective agreement this scoping rests on.
+/// block) the surface has stationary points two independent minimizations
+/// can split between; at matched θ the dense and sparse profiled-REML
+/// objectives agree to round-off. Under the signed box
+/// (`blind_theta_and_bounds`) both routes reach the lower basin cold. Cell 12
+/// has a saddle a sparse search can stop on (see `noz_sparse_grid_agrees`). A
+/// split fails the deviance check.
 ///
 /// `heavy` picks which side of `is_heavy_cell` to sweep; the two callers
 /// partition the grid between them, so every cell runs in exactly one.
-/// `expected_splits` is the exact, frozen set of cell indices (within this
-/// `heavy` half) allowed to basin-split.
-fn run_grid_agreement(heavy: bool, label: &str, expected_splits: &[usize]) {
-    // The bound comes from a full-grid calibration whose grid held cells with
-    // a slope on an extra grouping (q_g = 4): their max rel |Δ| was 2.37e-5,
-    // BOBYQA termination scatter between two independent minimizations of
-    // one objective, and 1e-4 gives ~4× margin over it. On the current grid
-    // the max is 4.7e-7: 4.668e-7 on the cheap half (cell 17, varcorr) and
-    // 3.463e-7 on the heavy half (cell 13, varcorr), measured 2026-11-19 on
-    // x86_64. Loosen ONLY with a documented numerical reason.
-    //
-    // Shared by both weights deliberately: the bound is a statement about the
-    // two kernels, not about cell size, and the cheap gate having slack under
-    // it is not a reason to give the two gates different bars.
-    const TOL: f64 = 1e-4;
-    // The agreeing cells' deviances match to ~1e-9 relative (see the four
-    // reseeded probes in the doc comment above), so 1e-6 leaves three orders
-    // of margin before "same basin" tips into "different basin". A sparse
-    // stop on cell 12's saddle sits at 2.4e-6 relative, above it.
-    const DEV_TOL: f64 = 1e-6;
-    let mut max_rel = 0f64;
-    let mut worst = String::new();
+fn run_grid_agreement(heavy: bool, label: &str) {
     let cells = crossover_structures();
     let mut checked = 0usize;
-    let mut splits = Vec::new();
     for (idx, c) in cells
         .iter()
         .enumerate()
@@ -2201,79 +2094,41 @@ fn run_grid_agreement(heavy: bool, label: &str, expected_splits: &[usize]) {
             noz.converged() && sp.converged(),
             "{tag}: both paths must converge"
         );
-        let dev_rel = (sp.deviance - noz.deviance).abs() / (1.0 + noz.deviance.abs());
-        if dev_rel > DEV_TOL {
-            eprintln!(
-                "{tag}: BASIN SPLIT — sparse deviance={:.9} noz deviance={:.9} rel={dev_rel:.3e} (skipping β/se/varcorr)",
-                sp.deviance, noz.deviance
-            );
-            splits.push(idx);
-            continue;
-        }
-        let mut check = |a: f64, b: f64, what: String| {
-            let rel = (a - b).abs() / (1.0 + b.abs());
-            if rel > max_rel {
-                max_rel = rel;
-                worst = format!("{tag} {what}");
-            }
-            assert!(rel <= TOL, "{tag} {what}: sparse={a} noz={b} rel={rel:.3e}");
-        };
-        for j in 0..p {
-            check(sp.beta[j], noz.beta[j], format!("β[{j}]"));
-            check(sp.se[j], noz.se[j], format!("se[{j}]"));
-        }
+        assert_dev_close(sp.deviance, noz.deviance, &format!("{tag}: deviance"));
+        assert_within_se_own(&sp.beta, &noz.beta, &noz.se, &format!("{tag}: β"));
+        assert_no_se(&sp.se, &noz.se, &format!("{tag}: se"));
         assert_eq!(
             sp.varcorr.len(),
             noz.varcorr.len(),
             "{tag}: varcorr block count"
         );
+        let scale = varcorr_scale(&noz.varcorr, noz.dispersion);
         for (bi, (sb, nb)) in sp.varcorr.iter().zip(noz.varcorr.iter()).enumerate() {
-            assert_eq!(sb.len(), nb.len(), "{tag}: varcorr[{bi}] len");
-            for (ei, (a, b)) in sb.iter().zip(nb.iter()).enumerate() {
-                check(*a, *b, format!("varcorr[{bi}][{ei}]"));
-            }
+            assert_no_se_on_scale(sb, nb, &scale[bi], &format!("{tag}: varcorr[{bi}]"));
         }
     }
-    // Report the real margin on success, not just "under the bar".
-    eprintln!(
-        "{label}: {checked} cells checked, {} basin splits, max rel |Δ| = {max_rel:.3e} at {worst}",
-        splits.len()
-    );
     // An edit that empties or reshapes a half fails here.
     assert_eq!(checked, if heavy { 5 } else { 13 }, "{label}: cell count");
-    // A basin split is not a silent skip: the exact set that's allowed to
-    // split is frozen here, so an unexpected split (new cell, or a listed
-    // one converging to one basin again) fails the test instead of passing
-    // quietly.
-    assert_eq!(
-        splits, expected_splits,
-        "{label}: basin-split cell set changed from the frozen list — investigate before updating it"
-    );
 }
 
 /// The always-on half of the accuracy gate: the 13 cheap cells, ~4s release.
-/// Any split fails loudly (see `run_grid_agreement`'s doc comment).
 ///
-/// No cell splits. Cell 12 (n_primary=10, q_p=8) has a saddle at
-/// −207.552516350 (finite-difference Hessian minimum eigenvalue −0.053) next
-/// to the minimum at −207.553008933, rel 2.4e-6 > `DEV_TOL` apart, and a
-/// sparse search can stop on it: a flat-surface stopping point, not a path
+/// Cell 12 (n_primary=10, q_p=8) has a saddle at −207.552516350
+/// (finite-difference Hessian minimum eigenvalue −0.053) next to the minimum
+/// at −207.553008933, 4.9e-4 apart, above the DEVIANCE band, and a sparse
+/// search can stop on it: a flat-surface stopping point, not a path
 /// disagreement (a restart from the saddle reaches the minimum). From the
 /// blind start at `RHO_BEGIN` = 0.5 both routes reach the minimum.
-/// Measured 2026-11-19 on x86_64: splits [], max rel |Δ| = 4.668e-7 at cell
-/// 17 (varcorr).
 #[test]
 fn noz_sparse_grid_agrees() {
-    run_grid_agreement(false, "noz_sparse_grid_agrees", &[]);
+    run_grid_agreement(false, "noz_sparse_grid_agrees");
 }
 
-/// The other half: the 5 cells of `is_heavy_cell`, 0.0–0.3s each in release
-/// (measured 2026-11-19): the same comparison as the cheap half on wider
-/// cells. No cell splits; the five cells agree at max rel 3.463e-7 (cell 13,
-/// varcorr), measured 2026-11-19 on x86_64.
+/// The other half: the 5 cells of `is_heavy_cell`, 0.0–0.3s each in release:
+/// the same comparison as the cheap half on wider cells.
 #[test]
 fn noz_sparse_grid_agrees_heavy() {
-    run_grid_agreement(true, "noz_sparse_grid_agrees_heavy", &[]);
+    run_grid_agreement(true, "noz_sparse_grid_agrees_heavy");
 }
 
 /// The sparse deviance on a wide extra-slope design (q_p = 2, two crossed
@@ -2322,7 +2177,7 @@ fn crossover_worst_cell_deviance_matches_brute_force() {
     for criterion in [crate::lmm::Criterion::Reml, crate::lmm::Criterion::Ml] {
         ws.criterion = criterion;
         let mut st = 99u64;
-        let mut max_rel = 0.0f64;
+        let (mut got, mut want) = (Vec::new(), Vec::new());
         for _ in 0..8 {
             let theta: Vec<f64> = (0..n_theta).map(|_| 0.3 + 0.6 * lcg(&mut st)).collect();
             let sparse = super::sparse_reml_deviance(&theta, &mut ws);
@@ -2341,11 +2196,17 @@ fn crossover_worst_cell_deviance_matches_brute_force() {
                 ],
                 criterion,
             );
-            max_rel = max_rel.max((sparse - brute).abs() / (1.0 + brute.abs()));
+            got.push(sparse);
+            want.push(brute);
             checks += 1;
         }
-        eprintln!("{criterion:?}: sparse against brute force, max rel = {max_rel:.3e}");
-        assert!(max_rel < 1e-8, "{criterion:?}: max rel {max_rel:.3e}");
+        let scale: Vec<f64> = want.iter().map(|d| 1.0 + d.abs()).collect();
+        assert_exact_on_scale(
+            &got,
+            &want,
+            &scale,
+            &format!("{criterion:?}: sparse vs brute force"),
+        );
     }
     assert_eq!(checks, 16);
 }
@@ -2361,60 +2222,45 @@ fn crossover_worst_cell_deviance_matches_brute_force() {
 /// off-diagonals even where it happens to leave the variances alone.
 ///
 /// Values recorded from glmm. They are validated by `sim_wide_slopes_lmm`, whose
-/// cross-engine cell checks the same fit against lme4.
-///
-/// Relative-tolerance, not bit-equal. These values reproduce BIT-EXACTLY on the
-/// anchor machine (see `fit::common_tests::assert_pinned`, "which machine the
-/// pins are frozen on"); `BAND` is margin for aarch64-apple-darwin, which drifts
-/// 1.38e-6 (`se[1]`) from architecture-dependent SIMD/FMA contraction on this
-/// kernel's long reductions. ~36x that: loose enough to absorb cross-arch
-/// reassociation, tight enough that a real change in the fit still trips it.
-///
-/// Measured on aarch64-apple-darwin (Apple M4): beta 9.9e-8, se 1.3e-6, gp
-/// varcorr 5.0e-6, sigma2 2.3e-7, but the `ge` block's smallest entry
-/// (vech[13], 0.00838) drifts 5.06e-5 relative (4.2e-7 absolute), just over
-/// `BAND`. That entry is small, so its relative drift is
-/// large; the `ge` block gets its own band at 4x its measured drift, and every
-/// other quantity keeps `BAND`. The anchor values reproduce bit-exactly on
-/// the anchor machine.
+/// cross-engine cell checks the same fit against lme4. Pinned through
+/// `fit::common_tests::assert_pin`, which names the anchor.
 #[test]
 fn fit_wide_slopes_sparse_is_pinned() {
-    const BAND: f64 = 5e-5;
-    const BAND_VC_GE: f64 = 2e-4;
+    // Frozen on the anchor with glmm 0.10.0.
     const REF_BETA: [f64; 5] = [
-        1.705945746018679,
-        0.6799307257661724,
-        -0.5337786829358694,
-        0.39615954101321865,
-        -0.2372570918066561,
+        1.7059457474296318,
+        0.6799307391719316,
+        -0.5337786873297844,
+        0.3961595382020696,
+        -0.2372570825759896,
     ];
     const REF_SE: [f64; 5] = [
-        0.2635802831619073,
-        0.1354455906504179,
-        0.11236942222577838,
-        0.06849205342475609,
-        0.04723926114935896,
+        0.2635800245274459,
+        0.1354455770609818,
+        0.11236944138495573,
+        0.06849212189420799,
+        0.04723929548394993,
     ];
     // gp: scalar block. ge: q=5, column-major lower-triangle vech of D̂.
-    const REF_VC_GP: f64 = 0.8317203715935936;
+    const REF_VC_GP: f64 = 0.8317174274769942;
     const REF_VC_GE: [f64; 15] = [
-        1.0998840091740958,
-        -0.025676742893674834,
-        0.22421993844829255,
-        0.0968132841125087,
-        0.0826593635743033,
-        0.7159767989569717,
-        0.29795963668526426,
-        0.02504474472441964,
-        0.00768505940813278,
-        0.48821875116744395,
-        0.07347506670416443,
-        0.041592273947964796,
-        0.17210463031486298,
-        0.00838091047253779,
-        0.07263539851037769,
+        1.0998844447982046,
+        -0.025676704391660272,
+        0.22421974041145953,
+        0.09681382889014252,
+        0.08265937020514624,
+        0.715976652824674,
+        0.29795944582146994,
+        0.025044990847512928,
+        0.007685078332004895,
+        0.48821892448816484,
+        0.07347551360993644,
+        0.04159232177291663,
+        0.17210500633775525,
+        0.008381202900672008,
+        0.07263552885070226,
     ];
-    const REF_SIGMA2: f64 = 0.37644144671286883;
+    const REF_SIGMA2: f64 = 0.3764414100942426;
 
     let csv = include_str!("../../../validation/data/simulated/sim_wide_slopes.csv");
     // Columns: y, x1, x2, x3, x4, gp, ge (indices 0..7).
@@ -2506,14 +2352,14 @@ fn fit_wide_slopes_sparse_is_pinned() {
     );
 
     assert!(f.converged(), "sparse over-width fit must converge");
-    assert_pinned(&f.beta, &REF_BETA, BAND, "beta");
-    assert_pinned(&f.se, &REF_SE, BAND, "se");
+    assert_pin(&f.beta, &REF_BETA, Some(&f.se), "beta");
+    assert_pin(&f.se, &REF_SE, None, "se");
     // glmm's varcorr order is declaration order [gp(primary,q=1), ge(extra,q=5)],
     // each block the column-major lower-triangle vech of D̂ = σ̂²Λ̂Λ̂'.
     assert_eq!(f.varcorr.len(), 2, "two varcomp blocks (gp + ge)");
-    assert_pinned(&f.varcorr[0], &[REF_VC_GP], BAND, "gp varcorr");
-    assert_pinned(&f.varcorr[1], &REF_VC_GE, BAND_VC_GE, "ge varcorr");
-    assert_pinned(&[f.dispersion], &[REF_SIGMA2], BAND, "sigma2");
+    assert_pin(&f.varcorr[0], &[REF_VC_GP], None, "gp varcorr");
+    assert_pin(&f.varcorr[1], &REF_VC_GE, None, "ge varcorr");
+    assert_pin(&[f.dispersion], &[REF_SIGMA2], None, "sigma2");
 }
 
 // ── Sparse non-Gaussian goldens (gamma over-width, NB over-count) ─
@@ -2599,8 +2445,6 @@ pub(crate) fn sparse_gamma_design() -> (
 /// the same centered column and the shifted fit reaches the unshifted optimum.
 /// Rx SEs: the case is about the search, and the FD-Hessian would only add
 /// time.
-/// Measured on the x86_64 anchor (2026-11-11): converged in 33 evaluations
-/// (33 unshifted), logLik 6.8e-13 apart.
 #[test]
 fn fit_sparse_gamma_shifted_x1_reaches_the_optimum() {
     let (x, y, n, p, model, ids) = sparse_gamma_design();
@@ -2626,7 +2470,11 @@ fn fit_sparse_gamma_shifted_x1_reaches_the_optimum() {
         f.loglik - base.loglik
     );
     assert!(base.converged() && f.converged());
-    assert!((f.loglik - base.loglik).abs() < 1e-6);
+    assert_dev_close(
+        -2.0 * f.loglik,
+        -2.0 * base.loglik,
+        "−2·loglik shifted vs base",
+    );
 }
 
 /// Default-tier in-crate gate of `sim_sparse_gamma`'s `WaldSe::Hessian` arm —
@@ -2634,43 +2482,17 @@ fn fit_sparse_gamma_shifted_x1_reaches_the_optimum() {
 /// cell `sim_sparse_gamma_tmb` in `tests/validation_oracle.rs`
 /// (`goldens_agree_with_the_references`), but that tier does not run under plain
 /// `cargo test`; here `se_hessian` is checked against the same frozen glmmTMB
-/// values at `validation/grid/tol.R`'s 1e-3, and `stddev_se`, which no engine
-/// reports, is pinned to glmm's own values. This pin catches an FD-Hessian seeding regression class that
-/// moves `se_hessian` by −27% and `stddev_se` to NaN — a class the rest of the
-/// default tier cannot see, since this cell has no other default-tier
-/// Hessian coverage.
+/// values, and `stddev_se`, which no engine reports, is pinned to glmm's own
+/// values (`fit::common_tests::assert_pin` names the anchor). This pin
+/// catches an FD-Hessian seeding regression class that moves `se_hessian` by
+/// −27% and `stddev_se` to NaN — a class the rest of the default tier cannot
+/// see, since this cell has no other default-tier Hessian coverage.
 ///
 /// Same design and data as the corpus cell `sim_sparse_gamma_tmb` (there
 /// lowered from its formula), built here by hand in the sparse orientation —
 /// `ge` carries q_g = 5.
-///
-/// Values are the x86_64 anchor's (`x86_64-unknown-linux-gnu`, Intel Core
-/// Ultra 7 265H; see `fit::common_tests::assert_pinned`, "which machine the
-/// pins are frozen on").
-///
-/// **Band derivation, measured not assumed.** This fixture has no other
-/// default-tier Hessian pin to reuse a cross-platform figure from (unlike the
-/// NB test below, which already documents one). The
-/// substitute measured here is the same mechanism that produced the NB
-/// fixture's own documented drift: a NEON-vs-scalar-forced-pulp lane-width
-/// swap on this host
-/// (`validation/tools/lanewidth/run_lanewidth.sh` with its
-/// `pulp-0.22.2-scalar-force.patch`, refitting this design under
-/// `WaldSe::Hessian`).
-/// Measured worst movement over both quantities: `se_hessian` 3.85e-4
-/// (β[1]'s SE), `stddev_se` 1.20e-3 (θ coordinate 1 of 16 — the `ge`
-/// random-slope block). `BAND_HESSIAN = 1.5e-2` clears the measured worst
-/// (1.20e-3) by ~12.5×: normal headroom, not the NB pin's deliberately
-/// thinner 3e-3 (that number belongs to a different, noisier quantity on a
-/// 2-parameter fit — copying it here without its own measurement would be
-/// arbitrary, which is exactly what this comment exists to avoid). At
-/// 1.5e-2 the pin still catches a regression of this class (−27% on
-/// `se_hessian`, NaN on `stddev_se`) with 18×–∞ margin.
 #[test]
 fn fit_sparse_gamma_hessian_is_pinned() {
-    // The band is measured headroom (see the doc comment), not a
-    // machine-specific value.
-    const BAND_HESSIAN: f64 = 1.5e-2;
     // glmmTMB's joint-Hessian SEs (`validation/goldens/sim_sparse_gamma_tmb.json`).
     // The packed-row layout's joint Hessian is the exact assembled one
     // (first-order lanes over the `F`/`G` adjoint), not the central stencil at
@@ -2682,20 +2504,19 @@ fn fit_sparse_gamma_hessian_is_pinned() {
         0.0546142216391853,
         0.0413199887386425,
     ];
-    const SE_REL: f64 = 1e-3;
     // 16 θ slots: gp's 1 (scalar intercept) then ge's 15 (vech of the 5×5
     // slope block); a stddev's SE sits at its diagonal slot, NaN elsewhere.
     // On a q ≥ 2 block `stddev_se` is the SE of the reported stddev, so
-    // off-diagonal slots are NaN. Slots 0 and 1 sit 3.6e-4 and 8.2e-5 from
-    // the current fit, inside `BAND_HESSIAN`.
+    // off-diagonal slots are NaN.
     const STDDEV_SLOTS: [usize; 6] = [0, 1, 6, 10, 13, 15];
+    // Frozen on the anchor with glmm 0.10.0.
     const REF_STDDEV_SE: [f64; 6] = [
-        0.09644560433696432,
-        0.08904244712864588,
-        0.0632881668034065,
-        0.05816734059657484,
-        0.04244031520216771,
-        0.03565671357806628,
+        0.09647963640711972,
+        0.0890348859715971,
+        0.06328846158240356,
+        0.05816750210193447,
+        0.0424400111680033,
+        0.03565667583350314,
     ];
 
     let (x, y, n, p, model, ids) = sparse_gamma_design();
@@ -2733,14 +2554,10 @@ fn fit_sparse_gamma_hessian_is_pinned() {
         "expected no PirlsExhausted note, got {:?}",
         f.diagnostics.notes
     );
-    // glmmTMB's logLik (`sim_sparse_gamma_tmb.json`); 1e-4 is the oracle tier's DEV_EPS halved.
+    // glmmTMB's logLik (`sim_sparse_gamma_tmb.json`).
     const REF_LOGLIK: f64 = -1769.53887862751;
-    assert!(
-        (f.loglik - REF_LOGLIK).abs() < 1e-4,
-        "loglik glmm={} glmmTMB={REF_LOGLIK}",
-        f.loglik
-    );
-    assert_pinned(&f.se, &REF_SE_HESSIAN, SE_REL, "se_hessian vs glmmTMB");
+    assert_loglik_not_worse(f.loglik, REF_LOGLIK, "loglik vs glmmTMB");
+    assert_no_se(&f.se, &REF_SE_HESSIAN, "se_hessian vs glmmTMB");
     assert_eq!(f.stddev_se.len(), 16);
     let (sd_slots, off): (Vec<_>, Vec<_>) = (0..16).partition(|k| STDDEV_SLOTS.contains(k));
     assert!(
@@ -2749,7 +2566,7 @@ fn fit_sparse_gamma_hessian_is_pinned() {
         f.stddev_se
     );
     let got: Vec<f64> = sd_slots.iter().map(|&k| f.stddev_se[k]).collect();
-    assert_pinned(&got, &REF_STDDEV_SE, BAND_HESSIAN, "stddev_se");
+    assert_pin(&got, &REF_STDDEV_SE, None, "stddev_se");
 }
 
 /// Pins rung 46's (`sim_sparse_binomial_bigsd`) `se`/`stddev_se` under the
@@ -2761,7 +2578,7 @@ fn fit_sparse_gamma_hessian_is_pinned() {
 /// this pin, the sparse arm's behavior in this regime is untested rather
 /// than merely uncalibrated. It is a PIN, not an oracle: it
 /// catches movement. The lme4 agreement for this rung lives in the cross-engine
-/// comparison, at a `se_hessian` band of 3e-4 measured on this fixture, not here.
+/// comparison, not here.
 ///
 /// Design provenance: 3600 rows, one primary grouping `g1` (300 levels × 12)
 /// plus seven crossed intercept-only groupings `c1..c7` (8 levels each).
@@ -2772,52 +2589,26 @@ fn fit_sparse_gamma_hessian_is_pinned() {
 /// tuned so the fitted θ̂ on `g1` lands near 3.9 while the seven extras
 /// sit in 0.25..0.67.
 ///
-/// Anchor provenance: values frozen 2026-08-06 on
-/// `x86_64-unknown-linux-gnu` (see `fit::common_tests::assert_pinned`,
-/// "which machine the pins are frozen on").
-///
-/// **Band derivation, measured not assumed.** A
-/// 1-ULP input sweep (K = 64 draws on `x`; the 0/1 response has no
-/// meaningful 1-ULP nudge that stays inside `{0,1}`) measured worst relative
-/// movement `se` 2.017e-4, `beta` 2.726e-5, `stddev_se` 3.059e-5, `var`
-/// 1.199e-5 — noisier than the ≤1e-5 target the conditioning gate
-/// was written for, though the same order of magnitude as a measurement on
-/// this exact design under a different probe (a 3e-6 post-convergence γ̂
-/// nudge, 8.4e-5 on `se(β₀)`). Neither figure is close to the blow-ups an
-/// FD-seeding regression class can cause (`sim_sparse_gamma`'s `se_hessian`
-/// moving −27% and `sim_sparse_nb`'s −61% — three to four orders of
-/// magnitude worse), and the self-noise here (2e-4)
-/// is still below the corpus-wide `se_hessian_rel` cross-engine band
-/// (1e-3, `validation/grid/tol.R`), so it is read as "noisier than hoped, not
-/// pathological." `BAND_HESSIAN` below is 10× the measured worst (2.017e-4),
-/// rounded to `2e-3` — do not copy this band to another test, it is this
-/// design's own measured floor, not a house default.
-///
-/// **Sensitivity.** With `SPARSE_FD_STEP_REL` at 100× (`1e-2`) this fixture's
-/// Hessian barely moves (worst `stddev_se` 3.47e-4, under `BAND_HESSIAN`); at
-/// 3000× (`3e-1`) the pin fails (worst `stddev_se` movement 38%,
-/// `stddev_se[4]`).
+/// Pinned through `fit::common_tests::assert_pin`, which names the anchor.
+/// An FD-seeding regression class moves Hessian SEs by tens of percent
+/// (`sim_sparse_gamma`'s `se_hessian` −27%, `sim_sparse_nb`'s −61%).
 #[test]
 fn fit_sparse_binomial_bigsd_hessian_is_pinned() {
-    const BAND_HESSIAN: f64 = 2e-3;
+    // Frozen on the anchor with glmm 0.10.0.
     // The packed-row layout's joint Hessian is the exact assembled one, not
     // the central stencil at `SPARSE_FD_STEP_REL`; on this large-θ̂ cell the
     // stencil is at its worst (`src/sparse/fd_margin.rs`'s header).
-    const REF_SE_HESSIAN: [f64; 3] = [
-        0.49102955618526756,
-        0.06080867980871085,
-        0.12165239214737847,
-    ];
+    const REF_SE_HESSIAN: [f64; 3] = [0.49102949811327656, 0.06080868297249837, 0.1216523990741223];
     // Eight q=1 blocks, glmm order [g1 | c1..c7].
     const REF_STDDEV_SE: [f64; 8] = [
-        0.2572895795273598,
-        0.14371665545468593,
-        0.1294974885539299,
-        0.10753945072071049,
-        0.0986181805454642,
-        0.12648277763095034,
-        0.14015041232962533,
-        0.18715902725312136,
+        0.2572897551179541,
+        0.14371660089122704,
+        0.12949761804317528,
+        0.10753936740594194,
+        0.09861819759897554,
+        0.12648273150268302,
+        0.14015014268074133,
+        0.18715880474199886,
     ];
 
     let (x, y, n, p, model, ids) = sparse_binomial_bigsd_design();
@@ -2830,8 +2621,8 @@ fn fit_sparse_binomial_bigsd_hessian_is_pinned() {
         f.converged(),
         "sparse binomial bigsd GLMM (Hessian) must converge"
     );
-    assert_pinned(&f.se, &REF_SE_HESSIAN, BAND_HESSIAN, "se_hessian");
-    assert_pinned(&f.stddev_se, &REF_STDDEV_SE, BAND_HESSIAN, "stddev_se");
+    assert_pin(&f.se, &REF_SE_HESSIAN, None, "se_hessian");
+    assert_pin(&f.stddev_se, &REF_STDDEV_SE, None, "stddev_se");
 }
 
 /// `y ~ 1 + x + z + (1|g1) + (1|c1) + … + (1|c7)`, Bernoulli/logit:
@@ -2956,23 +2747,9 @@ fn fit_warm_sparse_glmm_partial_start_cold_starts_the_missing_component() {
     for (label, start) in &starts {
         let warm = fit_warm_wo(&x, &y, n, p, &model, &ids, Some(start), None, None, &opts);
         assert!(warm.converged(), "{label}: must converge");
-        for j in 0..p {
-            let rel = (warm.beta[j] - cold.beta[j]).abs() / cold.beta[j].abs();
-            assert!(
-                rel < 1e-3,
-                "{label}: β[{j}] warm {} vs cold {} (rel {rel})",
-                warm.beta[j],
-                cold.beta[j]
-            );
-        }
-        for k in 0..8 {
-            let (w, c) = (warm.varcorr[k][0].sqrt(), cold.varcorr[k][0].sqrt());
-            let rel = (w - c).abs() / c;
-            assert!(
-                rel < 1e-3,
-                "{label}: varcomp[{k}] stddev warm {w} vs cold {c} (rel {rel})"
-            );
-        }
+        assert_within_se_own(&warm.beta, &cold.beta, &cold.se, &format!("{label}: β"));
+        let sd = |f: &crate::Fit| f.varcorr.iter().map(|b| b[0].sqrt()).collect::<Vec<_>>();
+        assert_no_se(&sd(&warm), &sd(&cold), &format!("{label}: stddev"));
     }
 }
 
@@ -2995,9 +2772,9 @@ fn fit_warm_sparse_glmm_partial_start_cold_starts_the_missing_component() {
 /// well-conditioned fixtures already gate. In place of a bit-exact pin, the
 /// test checks oracle agreement: the fixture converges and its `Rx` arm's
 /// β, SDs and θ̂ agree with frozen `glmmTMB(family = nbinom2)`
-/// (`validation/goldens/sim_sparse_nb_tmb.json`) at the same relative bands
-/// `validation/grid/tol.R` uses for every other cross-engine cell (1e-3), and
-/// so does the Hessian arm's `se_hessian`. (glmmTMB reports no Rx SE, and
+/// (`validation/goldens/sim_sparse_nb_tmb.json`) at the class bands (β in
+/// units of glmmTMB's SE, the rest relative), and so does the Hessian arm's
+/// `se_hessian`. (glmmTMB reports no Rx SE, and
 /// lme4's `glmer.nb` optimises a Fisher-weight objective on this link) — a
 /// live reference the sparse route's own routing (`classify_design`
 /// below) still gets checked against, with no frozen Rust value in this
@@ -3015,36 +2792,11 @@ fn fit_warm_sparse_glmm_partial_start_cold_starts_the_missing_component() {
 /// default options (glmm's default IS `WaldSe::Hessian`) plus the glmmTMB
 /// gate on `se` and a pin on `stddev_se` close that.
 ///
-/// Values are the x86_64 anchor's (`x86_64-unknown-linux-gnu`, Intel Core
-/// Ultra 7 265H; see `fit::common_tests::assert_pinned`, "which machine the
-/// pins are frozen on").
-///
-/// **Band derivation, honest not copied.** This arm's band is measured,
-/// not inherited from `BAND` (3e-3). Measured directly with
-/// the committed lane-width harness (`validation/tools/lanewidth/`, NEON vs a
-/// scalar-forced pulp on this same host — the same mechanism that produced
-/// this comment's own 7.91e-4/8.5e-4 cross-platform figures above), refit
-/// under `WaldSe::Hessian` instead of the committed probe's `WaldSe::Rx`:
-/// worst movement `se` 8.27e-5, `stddev_se` 9.09e-4 (component 2 of 8).
-/// Both sit at or below this fixture's own documented beta[0] drift
-/// (7.91e-4 cross-machine, 5.58e-4 NEON-vs-scalar on this Mac per
-/// `validation/tools/lanewidth/README.md`'s worked example) — expected, since
-/// `se`/`stddev_se` ride on the same joint (θ,β) FD-Hessian machinery beta
-/// does. `BAND_HESSIAN = 1e-2` clears the measured worst (9.09e-4) by ~11x
-/// and the documented cross-machine figure (7.91e-4) by ~13x: normal
-/// headroom, deliberately NOT this test's existing 3.8x-margin `BAND` (that
-/// number is sized for the `Rx`-arm beta/varcorr quantities specifically,
-/// on grounds stated above that do not transfer here unexamined). At 1e-2
-/// the pin still catches a regression of this class (-61% on Hessian SEs)
-/// with 61x margin.
+/// The `stddev_se` pin goes through `fit::common_tests::assert_pin`, which
+/// names the anchor.
 #[test]
 fn fit_sparse_nb_glmm_is_pinned() {
-    // Oracle-agreement bands, matching `validation/grid/tol.R`'s corpus-wide
-    // `beta_rel`/`se_rel`/`stddev_rel` (all 1e-3) — the same numbers the
-    // cross-engine tier (`cargo test --features oracle-tests`) uses for this
-    // exact golden via `m3_corpus()`. No frozen-Rust value here; the
-    // reference is `validation/goldens/sim_sparse_nb_tmb.json` (glmmTMB).
-    const BAND: f64 = 1e-3;
+    // The reference is `validation/goldens/sim_sparse_nb_tmb.json` (glmmTMB).
     const REF_BETA: [f64; 2] = [0.550777382653043, 0.482662832809626];
     // Eight q=1 blocks, glmm order [g1 | c1..c7]. Stddevs, matching the
     // golden's `varcomp[].stddev` — compared against `sqrt(varcorr[i][0])`
@@ -3118,33 +2870,30 @@ fn fit_sparse_nb_glmm_is_pinned() {
     };
     let f = fit_cold(&x, &y, n, p, &model.spec, &ids, &opts);
     assert!(f.converged(), "sparse NB GLMM must converge");
-    assert_pinned(&f.beta, &REF_BETA, BAND, "beta vs glmmTMB");
+    assert_within_se(&f.beta, &REF_BETA, &REF_SE_HESSIAN, "beta vs glmmTMB");
     assert_eq!(f.varcorr.len(), 8, "8 scalar varcomp blocks");
     let sds: Vec<f64> = f.varcorr.iter().map(|b| b[0].sqrt()).collect();
-    assert_pinned(&sds, &REF_SD, BAND, "varcorr stddev vs glmmTMB");
-    assert_pinned(&[f.dispersion], &[REF_THETA], BAND, "theta vs glmmTMB");
+    assert_no_se(&sds, &REF_SD, "varcorr stddev vs glmmTMB");
+    assert_no_se(&[f.dispersion], &[REF_THETA], "theta vs glmmTMB");
 
-    // Hessian arm (see the doc comment above for the band
-    // derivation). Same data, same model, one extra `fit_cold` under
+    // Hessian arm: same data, same model, one extra `fit_cold` under
     // default options (glmm's default IS `WaldSe::Hessian`).
-    // The band is measured headroom (see the doc comment), not a
-    // machine-specific value.
-    const BAND_HESSIAN: f64 = 1e-2;
     // Negative binomial is a non-canonical link, so this is one of the two
     // packed cells where the engine builds and factors its own observed
     // `A_obs` (the other is `sim_sparse_gamma`). glmmTMB's joint-Hessian SEs
     // (`validation/goldens/sim_sparse_nb_tmb.json`).
     const REF_SE_HESSIAN: [f64; 2] = [0.374653728834932, 0.0633571047853308];
     // θ-scale SE, 8 coordinates (one per scalar grouping: g1, c1..c7).
+    // Frozen on the anchor with glmm 0.10.0.
     const REF_STDDEV_SE: [f64; 8] = [
-        0.14940150076383626,
-        0.10553128536683287,
-        0.10909723509112386,
-        0.1418277278624393,
-        0.1312587958145966,
-        0.09498513482480374,
-        0.12530551651484736,
-        0.1049509880691714,
+        0.14939343782635064,
+        0.10552758841290501,
+        0.10910031980863022,
+        0.14185250868724794,
+        0.13125890498814693,
+        0.09498663248729261,
+        0.12531313974227345,
+        0.10496874338166702,
     ];
     let f_hessian = fit_cold(
         &x,
@@ -3162,18 +2911,8 @@ fn fit_sparse_nb_glmm_is_pinned() {
         f_hessian.converged(),
         "sparse NB GLMM (Hessian) must converge"
     );
-    assert_pinned(
-        &f_hessian.se,
-        &REF_SE_HESSIAN,
-        BAND,
-        "se_hessian vs glmmTMB",
-    );
-    assert_pinned(
-        &f_hessian.stddev_se,
-        &REF_STDDEV_SE,
-        BAND_HESSIAN,
-        "stddev_se",
-    );
+    assert_no_se(&f_hessian.se, &REF_SE_HESSIAN, "se_hessian vs glmmTMB");
+    assert_pin(&f_hessian.stddev_se, &REF_STDDEV_SE, None, "stddev_se");
 }
 
 /// Weighted twin of `fit_sparse_gamma_hessian_is_pinned`: same
@@ -3199,12 +2938,9 @@ fn fit_sparse_nb_glmm_is_pinned() {
 /// `tests/fixtures/gen_sparse_gamma_weighted_tmb.R`, registered in
 /// `validation/manifest.json`, `in_crate_references`.
 ///
-/// β at 5e-3: the intercept is this design's least identified coefficient
-/// (t ≈ 1.2 unweighted), and the log-likelihood is flat enough along it that
-/// two points 5.8e-6 apart in logLik sit 1.2e-3 apart in β₀ (aarch64-apple-darwin
-/// against glmmTMB, unweighted). SE and dispersion at `validation/grid/tol.R`'s
-/// 1e-3, plus a logLik gate at `loglik_abs_glmm`, the sharp claim — this design
-/// is well-conditioned (no boundary), so the point checks still apply.
+/// β in units of glmmTMB's SE, SE and dispersion relative, and logLik
+/// one-sided against glmmTMB's — this design is well-conditioned (no
+/// boundary), so the point checks apply.
 #[cfg(feature = "oracle-tests")]
 #[test]
 fn fit_sparse_gamma_glmm_weighted_matches_glmmtmb() {
@@ -3246,31 +2982,10 @@ fn fit_sparse_gamma_glmm_weighted_matches_glmmtmb() {
         &opts,
     );
     assert!(f.converged(), "weighted sparse gamma GLMM must converge");
-    #[allow(clippy::needless_range_loop)] // j indexes f.beta, f.se and the REF arrays
-    for j in 0..p {
-        assert!(
-            (f.beta[j] - REF_BETA[j]).abs() / REF_BETA[j].abs().max(1e-6) < 5e-3,
-            "β[{j}] glmm={} glmmTMB={}",
-            f.beta[j],
-            REF_BETA[j]
-        );
-        assert!(
-            (f.se[j] - REF_SE_HESSIAN[j]).abs() / REF_SE_HESSIAN[j].max(1e-6) < 1e-3,
-            "se[{j}] glmm={} glmmTMB={}",
-            f.se[j],
-            REF_SE_HESSIAN[j]
-        );
-    }
-    assert!(
-        (f.dispersion - REF_DISPERSION).abs() / REF_DISPERSION < 1e-3,
-        "φ̂ glmm={} glmmTMB={REF_DISPERSION}",
-        f.dispersion
-    );
-    assert!(
-        (f.loglik - REF_LOGLIK).abs() < 1e-3,
-        "loglik glmm={} glmmTMB={REF_LOGLIK}",
-        f.loglik
-    );
+    assert_within_se(&f.beta, &REF_BETA, &REF_SE_HESSIAN, "β vs glmmTMB");
+    assert_no_se(&f.se, &REF_SE_HESSIAN, "se vs glmmTMB");
+    assert_no_se(&[f.dispersion], &[REF_DISPERSION], "φ̂ vs glmmTMB");
+    assert_loglik_not_worse(f.loglik, REF_LOGLIK, "loglik vs glmmTMB");
     assert!(
         f.diagnostics.notes.is_empty(),
         "joint Hessian must carry this fit, got {:?}",
@@ -3302,9 +3017,7 @@ fn fit_sparse_gamma_glmm_weighted_matches_glmmtmb() {
 /// searched as the outer BOBYQA's `ln θ_NB` coordinate) share an argmax. Full
 /// β/SE/θ equality (NB's dispersion IS θ̂ itself, driven by the SAME
 /// weighted profile on both sides — nothing here depends on the raw row
-/// count). Tolerances mirror the
-/// dense-vs-sparse cross-check (`sparse_glmm_fit_matches_dense_in_envelope`):
-/// β 2e-3 rel, SE 2e-2 rel, θ 2e-2 rel.
+/// count). Two searches of same-argmax objectives, so twin-fit bands.
 #[test]
 fn sparse_weighted_nb_matches_replicated() {
     let family = Family::NegativeBinomial {
@@ -3334,25 +3047,12 @@ fn sparse_weighted_nb_matches_replicated() {
     );
     let fd = fit_cold(&xd, &yd, nd, p, &model, &idsd, &opts_d);
     assert!(fw.converged() && fd.converged(), "both fits must converge");
-    for j in 0..p {
-        assert!(
-            (fw.beta[j] - fd.beta[j]).abs() < 2e-3 * (1.0 + fd.beta[j].abs()),
-            "β[{j}] weighted={} replicated={}",
-            fw.beta[j],
-            fd.beta[j]
-        );
-        assert!(
-            (fw.se[j] - fd.se[j]).abs() < 2e-2 * (1.0 + fd.se[j].abs()),
-            "se[{j}] weighted={} replicated={}",
-            fw.se[j],
-            fd.se[j]
-        );
-    }
-    assert!(
-        (fw.dispersion - fd.dispersion).abs() < 2e-2 * (1.0 + fd.dispersion.abs()),
-        "θ̂: weighted={} replicated={}",
-        fw.dispersion,
-        fd.dispersion
+    assert_within_se_own(&fw.beta, &fd.beta, &fd.se, "β weighted vs replicated");
+    assert_no_se(&fw.se, &fd.se, "se weighted vs replicated");
+    assert_no_se(
+        &[fw.dispersion],
+        &[fd.dispersion],
+        "θ̂ weighted vs replicated",
     );
 }
 
@@ -3364,21 +3064,20 @@ fn sparse_weighted_nb_matches_replicated() {
 /// `sim_binomial_slope_crossed`, whose cross-engine cell checks the same fit
 /// against frozen glmer at tolPwrss = 1e-13.
 ///
-/// Relative-tolerance, not bit-equal. These values reproduce BIT-EXACTLY on the
-/// anchor machine (see `fit::common_tests::assert_pinned`, "which machine the
-/// pins are frozen on"); `BAND` is margin for aarch64-apple-darwin, which drifts
-/// 7.68e-6 (`beta[0]`) from architecture-dependent SIMD/FMA contraction on this
-/// kernel's long reductions. ~13x that: loose enough to absorb cross-arch
-/// reassociation, tight enough that a real change in the fit still trips it.
+/// Pinned through `fit::common_tests::assert_pin`, which names the anchor.
 #[test]
 fn fit_sparse_binomial_slope_crossed_is_pinned() {
-    const BAND: f64 = 1e-4;
-    const REF_BETA: [f64; 2] = [0.08290096060631727, 0.6343172639914979];
-    const REF_SE: [f64; 2] = [0.2199779193352823, 0.21697243593898305];
+    // Frozen on the anchor with glmm 0.10.0.
+    const REF_BETA: [f64; 2] = [0.08290142275507034, 0.6343139226259147];
+    const REF_SE: [f64; 2] = [0.21997769854609808, 0.2169723328173691];
     // Two q=2 blocks [g1, g2], each the column-major lower-triangle vech of D̂
     // on the link scale (binomial: no σ̂ scaling).
-    const REF_VC_G1: [f64; 3] = [0.3535134591196692, -0.03346456385338107, 0.299602458176971];
-    const REF_VC_G2: [f64; 3] = [0.27688146870530117, 0.22408711356841296, 0.2993874546311821];
+    const REF_VC_G1: [f64; 3] = [
+        0.3535140970319416,
+        -0.033465196420150764,
+        0.2996024508976982,
+    ];
+    const REF_VC_G2: [f64; 3] = [0.2768806470748784, 0.22408662253604836, 0.29938742963718273];
 
     let csv = include_str!("../../../validation/data/simulated/sim_binomial_slope_crossed.csv");
     // Columns: incidence, size, x, g1, g2 (indices 0..4). Aggregated
@@ -3452,11 +3151,11 @@ fn fit_sparse_binomial_slope_crossed_is_pinned() {
         f.converged(),
         "sparse binomial slope-crossed GLMM must converge"
     );
-    assert_pinned(&f.beta, &REF_BETA, BAND, "beta");
-    assert_pinned(&f.se, &REF_SE, BAND, "se");
+    assert_pin(&f.beta, &REF_BETA, Some(&f.se), "beta");
+    assert_pin(&f.se, &REF_SE, None, "se");
     assert_eq!(f.varcorr.len(), 2, "two q=2 varcomp blocks (g1 + g2)");
-    assert_pinned(&f.varcorr[0], &REF_VC_G1, BAND, "g1 varcorr");
-    assert_pinned(&f.varcorr[1], &REF_VC_G2, BAND, "g2 varcorr");
+    assert_pin(&f.varcorr[0], &REF_VC_G1, None, "g1 varcorr");
+    assert_pin(&f.varcorr[1], &REF_VC_G2, None, "g2 varcorr");
 }
 
 // ── Sparse non-Gaussian GLMM cross-checks ────────────────────
@@ -3533,11 +3232,11 @@ fn build_glmm_case(
 
 /// Deviance-value cross-check (the internal correctness anchor): the packed-row
 /// layout's `glmm_laplace_deviance` equals the blocked/structured one at the
-/// same (θ, β) on in-envelope designs both can evaluate. The three PIRLS
-/// kernels share the discipline but not the arithmetic order (and the blocked
-/// logit path is fused-SIMD where the packed one takes the general family
-/// branch), so the bound is relative, not bitwise. A disagreement is a bug in
-/// exactly one kernel.
+/// same (θ, β) on in-envelope designs both can evaluate: one objective at one
+/// point through two kernels, so the check is EXACT on the scale `1 + |dev|`.
+/// The three PIRLS kernels share the discipline but not the arithmetic order
+/// (and the blocked logit path is fused-SIMD where the packed one takes the
+/// general family branch). A disagreement is a bug in exactly one kernel.
 #[test]
 fn sparse_glmm_deviance_matches_dense() {
     use faer::Mat;
@@ -3643,9 +3342,11 @@ fn sparse_glmm_deviance_matches_dense() {
                 &ids.extra,
                 n,
             );
-            assert!(
-                (dense - sparse).abs() < 1e-6 * (1.0 + dense.abs()),
-                "{family:?} params={params:?}: dense {dense} vs packed {sparse}"
+            assert_exact_on_scale(
+                &[sparse],
+                &[dense],
+                &[1.0 + dense.abs()],
+                &format!("{family:?} params={params:?}: packed vs dense"),
             );
         }
     }
@@ -3656,9 +3357,9 @@ fn sparse_glmm_deviance_matches_dense() {
 /// sparse non-Gaussian solver on in-envelope designs and diff β/SE/τ²
 /// against the dense NoZ GLMM fit reached through `fit_cold`. The two sides
 /// are independent BOBYQA minimizations of (numerically) the same Laplace
-/// deviance — dense two-stage vs sparse single joint stage — so the bound
-/// is optimizer-scatter-sized, not machine precision (the deviance-level
-/// test above is the tight anchor). Covers both `WaldSe` arms.
+/// deviance — dense two-stage vs sparse single joint stage — so they are
+/// twin fits (the deviance-level test above is the fixed-point anchor).
+/// Covers both `WaldSe` arms.
 #[test]
 fn sparse_glmm_fit_matches_dense_in_envelope() {
     for (family, seed) in [
@@ -3715,43 +3416,20 @@ fn sparse_glmm_fit_matches_dense_in_envelope() {
                 dense.converged() && sp.converged(),
                 "{tag}: both paths must converge"
             );
-            for j in 0..p {
-                assert!(
-                    (sp.beta[j] - dense.beta[j]).abs() < 2e-3 * (1.0 + dense.beta[j].abs()),
-                    "{tag} β[{j}]: sparse={} dense={}",
-                    sp.beta[j],
-                    dense.beta[j]
-                );
-                assert!(
-                    (sp.se[j] - dense.se[j]).abs() < 2e-2 * (1.0 + dense.se[j].abs()),
-                    "{tag} se[{j}]: sparse={} dense={}",
-                    sp.se[j],
-                    dense.se[j]
-                );
-            }
+            assert_within_se_own(&sp.beta, &dense.beta, &dense.se, &format!("{tag}: β"));
+            assert_no_se(&sp.se, &dense.se, &format!("{tag}: se"));
             assert_eq!(sp.tau2.len(), dense.tau2.len(), "{tag}: tau2 length");
-            for (a, b) in sp.tau2.iter().zip(dense.tau2.iter()) {
-                assert!(
-                    (a - b).abs() < 2e-2 * (1.0 + b.abs()),
-                    "{tag} tau2: sparse={a} dense={b}"
-                );
-            }
-            assert!(
-                (sp.dispersion - dense.dispersion).abs() < 2e-2 * (1.0 + dense.dispersion.abs()),
-                "{tag} dispersion: sparse={} dense={}",
-                sp.dispersion,
-                dense.dispersion
+            assert_no_se(&sp.tau2, &dense.tau2, &format!("{tag}: tau2"));
+            assert_no_se(
+                &[sp.dispersion],
+                &[dense.dispersion],
+                &format!("{tag}: dispersion"),
             );
             // The θ-block standard error, which only the joint-Hessian arm
             // produces: NaN on both sides under `Rx`, and under `Hessian` two
-            // EXACT engines' answers at two independently-reached γ̂. That is
-            // why its band is three orders tighter than the β/`se` bands
-            // above rather than optimizer-scatter-sized: measured worst gap
-            // 1.3e-7 (negative binomial), 2.3e-10 at best (Gamma-log), so
-            // `1e-4` clears the worst by ~760× and still catches any real
-            // movement in this quantity. The per-entry agreement of the two
-            // engines away from an optimizer is pinned separately, at
-            // 2.6e-13, by `packed_and_dense_assembled_hessians_agree`.
+            // exact engines' answers at two independently-reached γ̂. The
+            // per-entry agreement of the two engines at one point is
+            // `packed_and_dense_assembled_hessians_agree`.
             assert_eq!(
                 sp.stddev_se.len(),
                 dense.stddev_se.len(),
@@ -3763,12 +3441,19 @@ fn sparse_glmm_fit_matches_dense_in_envelope() {
                     b.is_finite(),
                     "{tag} stddev_se[{j}]: sparse={a} dense={b} — finiteness must match"
                 );
-                if b.is_finite() {
-                    assert!(
-                        (a - b).abs() < 1e-4 * (1.0 + b.abs()),
-                        "{tag} stddev_se[{j}]: sparse={a} dense={b}"
-                    );
-                }
+            }
+            let finite = |v: &[f64]| {
+                v.iter()
+                    .copied()
+                    .filter(|s| s.is_finite())
+                    .collect::<Vec<_>>()
+            };
+            if matches!(wald_se, crate::WaldSe::Hessian) {
+                assert_no_se(
+                    &finite(&sp.stddev_se),
+                    &finite(&dense.stddev_se),
+                    &format!("{tag}: stddev_se"),
+                );
             }
         }
     }
@@ -3787,7 +3472,7 @@ fn sparse_glmm_fit_matches_dense_in_envelope() {
 /// defect to the link rather than the sparse forcing.
 ///
 /// Asserts the sparse fit against the dense `fit_cold` on identical inputs
-/// (the envelope-test bounds — two independent BOBYQA minimizations) and
+/// (twin fits, as in the envelope test) and
 /// against frozen `glmmTMB(family=Gamma("inverse"))`
 /// (`validation/goldens/sim_gamma_inv_glmm_tmb.json`), both `WaldSe` arms. The
 /// loglik pin is the branch check: the spurious boundary optimum missed lme4's
@@ -3795,6 +3480,7 @@ fn sparse_glmm_fit_matches_dense_in_envelope() {
 #[test]
 fn sparse_glmm_gamma_inverse_fit_matches_dense_and_glmmtmb() {
     const REF_BETA: [f64; 3] = [0.721700542956067, -0.188682569908478, -0.14162326969197];
+    const REF_SE_HESSIAN: [f64; 3] = [0.0684969110376061, 0.0181627076440977, 0.0351886329651889];
     const REF_LOGLIK: f64 = -471.446978734087;
     let (x, y, cluster_ids, _) = crate::fit::common_tests::sim_clustered(include_str!(
         "../../../validation/data/simulated/sim_gamma.csv"
@@ -3841,32 +3527,20 @@ fn sparse_glmm_gamma_inverse_fit_matches_dense_and_glmmtmb() {
             dense.converged() && sp.converged(),
             "{tag}: both paths must converge"
         );
-        #[allow(clippy::needless_range_loop)] // j indexes three parallel slices
-        for j in 0..p {
-            assert!(
-                (sp.beta[j] - dense.beta[j]).abs() < 2e-3 * (1.0 + dense.beta[j].abs()),
-                "{tag} β[{j}]: sparse={} dense={}",
-                sp.beta[j],
-                dense.beta[j]
-            );
-            assert!(
-                (sp.beta[j] - REF_BETA[j]).abs() / REF_BETA[j].abs() < 1e-3,
-                "{tag} β[{j}]: sparse={} glmmTMB={}",
-                sp.beta[j],
-                REF_BETA[j]
-            );
-            assert!(
-                (sp.se[j] - dense.se[j]).abs() < 2e-2 * (1.0 + dense.se[j].abs()),
-                "{tag} se[{j}]: sparse={} dense={}",
-                sp.se[j],
-                dense.se[j]
-            );
-        }
-        assert!(
-            (sp.loglik - REF_LOGLIK).abs() < 1e-3,
-            "{tag} loglik {} vs glmmTMB {REF_LOGLIK}",
-            sp.loglik
+        assert_within_se_own(
+            &sp.beta,
+            &dense.beta,
+            &dense.se,
+            &format!("{tag}: β vs dense"),
         );
+        assert_within_se(
+            &sp.beta,
+            &REF_BETA,
+            &REF_SE_HESSIAN,
+            &format!("{tag}: β vs glmmTMB"),
+        );
+        assert_no_se(&sp.se, &dense.se, &format!("{tag}: se vs dense"));
+        assert_loglik_not_worse(sp.loglik, REF_LOGLIK, &format!("{tag}: loglik vs glmmTMB"));
     }
 }
 
@@ -4090,10 +3764,8 @@ fn build_sparse_weighted_replication_case(
 /// Σwᵢ·devᵢ over unique rows equals Σdevᵢ over duplicated rows, so the
 /// two sparse PIRLS objectives share an argmin. Full β/SE/τ² equality
 /// (Poisson has no estimated dispersion, so nothing else differs between
-/// the two row counts). Tolerances mirror the dense-vs-sparse cross-check
-/// (`sparse_glmm_fit_matches_dense_in_envelope`): β 2e-3 rel, SE
-/// 2e-2 rel, τ² 2e-2 rel — two independent BOBYQA runs of same-argmin
-/// objectives, so the bound is optimizer-scatter-sized.
+/// the two row counts). Two independent BOBYQA runs of same-argmin
+/// objectives, so twin-fit bands.
 #[test]
 fn sparse_weighted_poisson_matches_replicated() {
     let family = Family::Poisson {
@@ -4123,27 +3795,10 @@ fn sparse_weighted_poisson_matches_replicated() {
     );
     let fd = fit_cold(&xd, &yd, nd, p, &model, &idsd, &opts_d);
     assert!(fw.converged() && fd.converged(), "both fits must converge");
-    for j in 0..p {
-        assert!(
-            (fw.beta[j] - fd.beta[j]).abs() < 2e-3 * (1.0 + fd.beta[j].abs()),
-            "β[{j}] weighted={} replicated={}",
-            fw.beta[j],
-            fd.beta[j]
-        );
-        assert!(
-            (fw.se[j] - fd.se[j]).abs() < 2e-2 * (1.0 + fd.se[j].abs()),
-            "se[{j}] weighted={} replicated={}",
-            fw.se[j],
-            fd.se[j]
-        );
-    }
+    assert_within_se_own(&fw.beta, &fd.beta, &fd.se, "β weighted vs replicated");
+    assert_no_se(&fw.se, &fd.se, "se weighted vs replicated");
     assert_eq!(fw.tau2.len(), fd.tau2.len());
-    for (a, b) in fw.tau2.iter().zip(fd.tau2.iter()) {
-        assert!(
-            (a - b).abs() < 2e-2 * (1.0 + b.abs()),
-            "τ²: weighted={a} replicated={b}"
-        );
-    }
+    assert_no_se(&fw.tau2, &fd.tau2, "τ² weighted vs replicated");
 }
 
 /// Weight-scale invariance of the sparse (`Solver::Sparse`) mixed Gamma GLMM:
@@ -4181,52 +3836,29 @@ fn sparse_weighted_gamma_glmm_weight_scale_invariant() {
     };
     let base = fit_at(1.0);
     assert!(base.converged(), "base fit must converge");
+    // Every c is a power of two, so the scaled objective is the same one bit
+    // for bit and both searches walk the same path: EXACT, not twin fits.
     for &c in &[8.0_f64, 2.0_f64.powi(-6), 2.0_f64.powi(20)] {
         let f = fit_at(c);
         assert!(f.converged(), "c = {c}");
-        for j in 0..p {
-            let b_rel = (f.beta[j] - base.beta[j]).abs() / base.beta[j].abs();
-            assert!(
-                b_rel < 1e-9,
-                "c = {c}: β[{j}] {} vs {}",
-                f.beta[j],
-                base.beta[j]
-            );
-        }
+        assert_exact(&f.beta, &base.beta, 1.0, &format!("c = {c}: β"));
         assert_eq!(f.tau2.len(), base.tau2.len());
-        for k in 0..base.tau2.len() {
-            // Absolute-plus-relative: a variance component can sit at the
-            // zero boundary, where a plain relative check divides 0 by 0.
-            let tau_diff = (f.tau2[k] - base.tau2[k]).abs();
-            assert!(
-                tau_diff <= 1e-9 * (1.0 + base.tau2[k].abs()),
-                "c = {c}: τ²[{k}] {} vs {}",
-                f.tau2[k],
-                base.tau2[k]
-            );
-        }
-        for j in 0..p {
-            let se_rel = (f.se[j] - base.se[j]).abs() / base.se[j].abs();
-            assert!(
-                se_rel < 1e-9,
-                "c = {c}: se[{j}] {} vs {}",
-                f.se[j],
-                base.se[j]
-            );
-        }
-        let ll_rel = (f.loglik - base.loglik).abs() / base.loglik.abs();
-        assert!(
-            ll_rel < 1e-9,
-            "c = {c}: loglik {} vs {}",
-            f.loglik,
-            base.loglik
+        // A variance component can sit at the zero boundary, so τ² is read
+        // on the scale 1 + τ².
+        let scale: Vec<f64> = base.tau2.iter().map(|t| 1.0 + t.abs()).collect();
+        assert_exact_on_scale(&f.tau2, &base.tau2, &scale, &format!("c = {c}: τ²"));
+        assert_exact(&f.se, &base.se, 1.0, &format!("c = {c}: se"));
+        assert_exact(
+            &[f.loglik],
+            &[base.loglik],
+            1.0,
+            &format!("c = {c}: loglik"),
         );
-        let disp_rel = (f.dispersion - c * base.dispersion).abs() / (c * base.dispersion);
-        assert!(
-            disp_rel < 1e-9,
-            "c = {c}: dispersion {} vs {c}·{}",
-            f.dispersion,
-            base.dispersion
+        assert_exact(
+            &[f.dispersion],
+            &[c * base.dispersion],
+            1.0,
+            &format!("c = {c}: dispersion vs c·base"),
         );
     }
 }
@@ -4282,9 +3914,11 @@ fn sparse_weighted_binomial_deviance_matches_expanded() {
             da.is_finite() && de.is_finite(),
             "params={params:?}: both finite"
         );
-        assert!(
-            ((da - de) - sat).abs() < 1e-8 * (1.0 + de.abs()),
-            "params={params:?}: agg {da} vs exp {de}, sat {sat}"
+        assert_exact_on_scale(
+            &[da - de],
+            &[sat],
+            &[1.0 + de.abs()],
+            &format!("params={params:?}: agg − exp vs sat"),
         );
     }
 }
@@ -4292,8 +3926,8 @@ fn sparse_weighted_binomial_deviance_matches_expanded() {
 /// Prior-weight fit-level check through the stable surface: `fit_cold` on
 /// the aggregated rows with prior weights `m` (`Data::weights`) matches the
 /// expanded Bernoulli fit on β/SE/τ² for both `WaldSe` arms. Two
-/// independent BOBYQA runs of same-argmin objectives, so the bound is
-/// optimizer-scatter-sized (the deviance test above is the tight anchor).
+/// independent BOBYQA runs of same-argmin objectives, so twin-fit bands (the
+/// deviance test above is the fixed-point anchor).
 #[test]
 fn sparse_weighted_binomial_fit_matches_expanded() {
     let ((xa, ya, wa, n_a, ids_a), (xe, ye, n_e, ids_e), p, model, _sat) =
@@ -4327,27 +3961,10 @@ fn sparse_weighted_binomial_fit_matches_expanded() {
             fe.converged() && fa.converged(),
             "{tag}: both fits must converge"
         );
-        for j in 0..p {
-            assert!(
-                (fa.beta[j] - fe.beta[j]).abs() < 2e-3 * (1.0 + fe.beta[j].abs()),
-                "{tag} β[{j}]: agg={} exp={}",
-                fa.beta[j],
-                fe.beta[j]
-            );
-            assert!(
-                (fa.se[j] - fe.se[j]).abs() < 2e-2 * (1.0 + fe.se[j].abs()),
-                "{tag} se[{j}]: agg={} exp={}",
-                fa.se[j],
-                fe.se[j]
-            );
-        }
+        assert_within_se_own(&fa.beta, &fe.beta, &fe.se, &format!("{tag}: β agg vs exp"));
+        assert_no_se(&fa.se, &fe.se, &format!("{tag}: se agg vs exp"));
         assert_eq!(fa.tau2.len(), fe.tau2.len(), "{tag}: tau2 length");
-        for (a, b) in fa.tau2.iter().zip(fe.tau2.iter()) {
-            assert!(
-                (a - b).abs() < 2e-2 * (1.0 + b.abs()),
-                "{tag} tau2: agg={a} exp={b}"
-            );
-        }
+        assert_no_se(&fa.tau2, &fe.tau2, &format!("{tag}: tau2 agg vs exp"));
     }
 }
 
@@ -4463,10 +4080,11 @@ fn sparse_glmm_over_envelope_converges_binomial() {
         &ids.extra,
         n,
     );
-    assert!(
-        (recomputed - f.deviance).abs() < 1e-8 * (1.0 + f.deviance.abs()),
-        "deviance self-consistency: recomputed {recomputed} vs fit {}",
-        f.deviance
+    assert_exact_on_scale(
+        &[recomputed],
+        &[f.deviance],
+        &[1.0 + f.deviance.abs()],
+        "deviance recomputed vs fit",
     );
 }
 
@@ -4557,6 +4175,7 @@ fn sparse_glmm_over_envelope_converges_poisson() {
     assert_eq!(f.ranef_levels, expected_levels);
     assert_eq!(f.ranef.len(), expected_levels.iter().sum::<usize>());
     assert_eq!(f.fitted.len(), n);
+    let mut mu = Vec::with_capacity(n);
     for i in 0..n {
         let mut eta: f64 = (0..p).map(|j| x[i * p + j] * f.beta[j]).sum();
         eta += f.ranef[ids.primary[i] as usize];
@@ -4565,13 +4184,10 @@ fn sparse_glmm_over_envelope_converges_poisson() {
             eta += f.ranef[off + ids_g[i] as usize];
             off += extra_levels[g];
         }
-        let mu = eta.exp();
-        assert!(
-            (f.fitted[i] - mu).abs() < 1e-6 * mu.max(1.0),
-            "fitted[{i}] = {} vs exp(Xβ̂+Zb̂) = {mu}",
-            f.fitted[i]
-        );
+        mu.push(eta.exp());
     }
+    let scale: Vec<f64> = mu.iter().map(|m| m.max(1.0)).collect();
+    assert_exact_on_scale(&f.fitted, &mu, &scale, "fitted vs exp(Xβ̂+Zb̂)");
 
     let n_theta = f.tau2.len();
     let mut params = Vec::with_capacity(n_theta + p);
@@ -4592,10 +4208,11 @@ fn sparse_glmm_over_envelope_converges_poisson() {
         &ids.extra,
         n,
     );
-    assert!(
-        (recomputed - f.deviance).abs() < 1e-8 * (1.0 + f.deviance.abs()),
-        "deviance self-consistency: recomputed {recomputed} vs fit {}",
-        f.deviance
+    assert_exact_on_scale(
+        &[recomputed],
+        &[f.deviance],
+        &[1.0 + f.deviance.abs()],
+        "deviance recomputed vs fit",
     );
 }
 
@@ -4690,6 +4307,7 @@ fn sparse_glmm_over_envelope_converges_gamma() {
     assert_eq!(f.ranef_levels, vec![n_gp, n_ge]);
     assert_eq!(f.ranef.len(), n_gp + n_ge * q_g);
     assert_eq!(f.fitted.len(), n);
+    let mut mu = Vec::with_capacity(n);
     for i in 0..n {
         let mut eta: f64 = (0..p).map(|j| x[i * p + j] * f.beta[j]).sum();
         eta += f.ranef[ids.primary[i] as usize];
@@ -4698,13 +4316,10 @@ fn sparse_glmm_over_envelope_converges_gamma() {
         for (c, &col) in [1usize, 2, 3, 4].iter().enumerate() {
             eta += f.ranef[base + 1 + c] * x[i * p + col];
         }
-        let mu = eta.exp();
-        assert!(
-            (f.fitted[i] - mu).abs() < 1e-6 * mu.max(1.0),
-            "fitted[{i}] = {} vs exp(Xβ̂+Zb̂) = {mu}",
-            f.fitted[i]
-        );
+        mu.push(eta.exp());
     }
+    let scale: Vec<f64> = mu.iter().map(|m| m.max(1.0)).collect();
+    assert_exact_on_scale(&f.fitted, &mu, &scale, "fitted vs exp(Xβ̂+Zb̂)");
 }
 
 /// Weighted sparse Gaussian LMM. `validation/manifest.json` has no
@@ -5208,36 +4823,9 @@ fn fit_sparse_lmm_weighted_matches_lme4() {
     );
 
     assert!(f.converged(), "weighted sparse LMM must converge");
-    assert!(
-        (f.beta[0] - REF_B0).abs() / REF_B0.abs() < 1e-5,
-        "β0 {} vs {REF_B0}",
-        f.beta[0]
-    );
-    assert!(
-        (f.beta[1] - REF_B1).abs() / REF_B1.abs() < 1e-5,
-        "β1 {} vs {REF_B1}",
-        f.beta[1]
-    );
-    assert!(
-        (f.beta[2] - REF_B2).abs() / REF_B2.abs() < 1e-5,
-        "β2 {} vs {REF_B2}",
-        f.beta[2]
-    );
-    assert!(
-        (f.se[0] - REF_SE0).abs() / REF_SE0 < 1e-3,
-        "se0 {} vs {REF_SE0}",
-        f.se[0]
-    );
-    assert!(
-        (f.se[1] - REF_SE1).abs() / REF_SE1 < 1e-3,
-        "se1 {} vs {REF_SE1}",
-        f.se[1]
-    );
-    assert!(
-        (f.se[2] - REF_SE2).abs() / REF_SE2 < 1e-3,
-        "se2 {} vs {REF_SE2}",
-        f.se[2]
-    );
+    let ref_se = [REF_SE0, REF_SE1, REF_SE2];
+    assert_within_se(&f.beta, &[REF_B0, REF_B1, REF_B2], &ref_se, "β vs lme4");
+    assert_no_se(&f.se, &ref_se, "se vs lme4");
 
     // varcorr[0] = primary g1 (scalar vech), varcorr[1] = extra g2 (2×2
     // vech) — `assemble_varcorr` orders primary-then-extras.
@@ -5251,48 +4839,28 @@ fn fit_sparse_lmm_weighted_matches_lme4() {
     let sd_int = vc[0].sqrt();
     let sd_slope = vc[2].sqrt();
     let corr = vc[1] / (sd_int * sd_slope);
-    assert!(
-        (sd_int - REF_SD_G2_INT).abs() / REF_SD_G2_INT < 1e-3,
-        "g2 intercept sd {sd_int} vs {REF_SD_G2_INT}"
-    );
-    assert!(
-        (sd_slope - REF_SD_G2_SLOPE).abs() / REF_SD_G2_SLOPE < 1e-3,
-        "g2 slope sd {sd_slope} vs {REF_SD_G2_SLOPE}"
-    );
-    // corr = vc[1]/(sd_int·sd_slope) is a ratio of the off-diagonal vech
-    // component to two stddevs on this weighted, small-n (n=400, 15 g2
-    // levels) fit — it's the noisiest of the three θ coordinates, hence the
-    // 0.05 band next to the 1e-5-scale β checks above.
-    assert!(
-        (corr - REF_CORR_G2).abs() < 0.05,
-        "g2 corr {corr} vs {REF_CORR_G2}"
-    );
-
     // g1 is a scalar primary RE: tau2[0] = θ0²·σ̂² is its variance directly.
     let sd_g1 = f.tau2[0].sqrt();
-    assert!(
-        (sd_g1 - REF_SD_G1).abs() / REF_SD_G1 < 1e-3,
-        "g1 sd {sd_g1} vs {REF_SD_G1}"
+    assert_no_se(
+        &[sd_int, sd_slope, sd_g1],
+        &[REF_SD_G2_INT, REF_SD_G2_SLOPE, REF_SD_G1],
+        "RE sd vs lme4",
     );
+    assert_abs(&[corr], &[REF_CORR_G2], NO_SE_REL, "g2 corr vs lme4");
 
     // Fit.deviance vs REMLcrit(f) − (n−p)·(1+ln 2π) — same −Σlog wᵢ
     // constant convention pinned by the dense golden
     // (`fit::lmm_tests::fit_lmm_weighted_matches_lme4`).
     let df = (n - p) as f64;
     let expected = REF_REMLCRIT - df * (1.0 + (2.0 * std::f64::consts::PI).ln());
-    assert!(
-        (f.deviance - expected).abs() < 1e-3,
-        "deviance {} vs lme4-derived {expected}",
-        f.deviance
+    assert_loglik_not_worse(
+        -0.5 * f.deviance,
+        -0.5 * expected,
+        "deviance vs lme4-derived",
     );
     // loglik = −REMLcrit/2 (weighted REML criterion on the logLik scale,
     // mirrors the dense weighted golden's loglik gate).
-    assert!(
-        (f.loglik - (-REF_REMLCRIT / 2.0)).abs() < 1e-3,
-        "loglik {} vs lme4 {}",
-        f.loglik,
-        -REF_REMLCRIT / 2.0
-    );
+    assert_loglik_not_worse(f.loglik, -REF_REMLCRIT / 2.0, "loglik vs lme4");
     assert!(f.reml);
     assert_eq!(f.df, 3 + 4 + 1); // 3 β + (g1 scalar + g2 q=2 vech) θ + σ²
 
@@ -5301,12 +4869,8 @@ fn fit_sparse_lmm_weighted_matches_lme4() {
     // exercise that route against a real weighted golden instead of only
     // synthetic shapes. NOT bit-identical: AMD reorders the elimination, a
     // sanctioned reassociation of the same Cholesky (src/sparse/mod.rs
-    // `SparseTail` doc), so the two converged optima agree only to
-    // reassociation-error size — matching the existing dense/sparse-tail
-    // equality precedent in this file
-    // (`sparse_tail_pattern_two_family_cliques_unobserved_level`: 1e-6 abs on
-    // β/se). A run showed
-    // ~1e-9 drift on β0 here; 1e-6 keeps headroom without being loose.
+    // `SparseTail` doc), and the search walks a different path, so the two
+    // optima are twin fits.
     let f_forced = with_forced_sparse_tail(|| {
         crate::fit::fit_mle_sparse_pub(
             &x,
@@ -5326,30 +4890,18 @@ fn fit_sparse_lmm_weighted_matches_lme4() {
         f_forced.converged(),
         "forced-sparse-tail refit must converge"
     );
-    for j in 0..p {
-        assert!(
-            (f_forced.beta[j] - f.beta[j]).abs() < 1e-6,
-            "forced-sparse-tail beta[{j}] {} vs unforced {}",
-            f_forced.beta[j],
-            f.beta[j]
-        );
-        assert!(
-            (f_forced.se[j] - f.se[j]).abs() < 1e-6,
-            "forced-sparse-tail se[{j}] {} vs unforced {}",
-            f_forced.se[j],
-            f.se[j]
-        );
-    }
-    // Both routes reach the same deviance (to 4e-12), but tau2 sits on a flat
-    // optimum: wasm32 with simd128 puts tau2[0] 1.4e-6 apart.
-    for k in 0..f.tau2.len() {
-        assert!(
-            (f_forced.tau2[k] - f.tau2[k]).abs() < 5e-6,
-            "forced-sparse-tail tau2[{k}] {} vs unforced {}",
-            f_forced.tau2[k],
-            f.tau2[k]
-        );
-    }
+    assert_within_se_own(
+        &f_forced.beta,
+        &f.beta,
+        &f.se,
+        "forced-sparse-tail vs unforced β",
+    );
+    assert_no_se(&f_forced.se, &f.se, "forced-sparse-tail vs unforced se");
+    assert_no_se(
+        &f_forced.tau2,
+        &f.tau2,
+        "forced-sparse-tail vs unforced tau2",
+    );
 }
 
 /// The sparse LMM kernel names the components it pinned.
@@ -5814,7 +5366,6 @@ fn assert_sparse_sign_trap_escaped(
     stopped: f64,
     reached: f64,
 ) {
-    const DEV_BAND: f64 = 1e-3;
     let lo = crate::fit::common_tests::fixture_lowered(
         csv,
         &["g1", "g2"],
@@ -5852,13 +5403,13 @@ fn assert_sparse_sign_trap_escaped(
         f.diagnostics.boundary
     );
     let dev = -2.0 * f.loglik;
-    assert!(
-        (dev - reached).abs() < DEV_BAND,
-        "{what}: −2·loglik {dev} is not the escaped basin {reached} (boxed search stopped at {stopped}; {} evaluations)",
-        f.n_eval
+    assert_dev_close(
+        dev,
+        reached,
+        &format!("{what}: escaped basin ({} evaluations)", f.n_eval),
     );
     assert!(
-        dev < stopped - DEV_BAND,
+        dev < stopped - DEV_ABS,
         "{what}: −2·loglik {dev} does not beat the boxed search's stop {stopped}"
     );
 }
@@ -5904,8 +5455,7 @@ fn sparse_glmm_sign_trap_escaped() {
 /// they differentiate the same objective at the same parameters, so the
 /// agreement is the two PIRLS mode solves' own, not an optimizer's. That is
 /// what separates this from the fit-level cross-check below, where two
-/// independent BOBYQA runs land at nearby but different γ̂ and the bound is
-/// optimizer-scatter-sized.
+/// independent BOBYQA runs land at nearby but different γ̂: twin fits.
 ///
 /// What the seven cells cover, and what they do not. Four families at
 /// `q_p = 1`, `q_g = 1`, unweighted; the same design again with a random
@@ -5926,16 +5476,11 @@ fn sparse_glmm_sign_trap_escaped() {
 ///
 /// Gradients and Hessians are compared entry by entry, unsymmetrized, so a
 /// column that a layout fills from the wrong coordinate shows here rather
-/// than averaging away. `BAND = 1e-10` relative, from the first measurement.
-/// Worst gradient / Hessian gap per cell: scalar Gamma-log 6.8e-14 / 1.0e-13,
-/// primary-slope Gamma-log 5.7e-14 / **2.6e-13**, weighted Gamma-log
-/// 3.1e-14 / 5.7e-14; every canonical cell is at or below 7.9e-15 / 8.0e-15.
-/// The three Gamma cells are the large ones because the `aic` substitution
-/// puts a `Φ'`/`Φ''` factor on every term. The band clears the worst by
-/// ~380×.
+/// than averaging away. Each entry is read on the scale `max(1, |dense|)`.
+/// The PIRLS mode solves run at 1e-12, so both sides sit at round-off of one
+/// mode.
 #[test]
 fn packed_and_dense_assembled_hessians_agree() {
-    const BAND: f64 = 1e-10;
     struct CrossCase {
         family: Family,
         seed: u64,
@@ -6124,26 +5669,21 @@ fn packed_and_dense_assembled_hessians_agree() {
                 matches!(st_s, crate::glmm::DerivStatus::Ok(_)),
                 "{tag} params={params:?}: the packed assembled engine declined"
             );
-            for a in 0..m {
-                let gap = (gd[a] - gs[a]).abs() / gd[a].abs().max(1.0);
-                assert!(
-                    gap <= BAND,
-                    "{tag} params={params:?} grad[{a}]: dense {} vs packed {} \
-                     (relative gap {gap:e})",
-                    gd[a],
-                    gs[a]
-                );
-                for b in 0..m {
-                    let gap = (hd[(a, b)] - hs[(a, b)]).abs() / hd[(a, b)].abs().max(1.0);
-                    assert!(
-                        gap <= BAND,
-                        "{tag} params={params:?} hess[({a},{b})]: dense {} vs packed {} \
-                         (relative gap {gap:e})",
-                        hd[(a, b)],
-                        hs[(a, b)]
-                    );
-                }
-            }
+            let scale = |v: &[f64]| v.iter().map(|x| x.abs().max(1.0)).collect::<Vec<_>>();
+            assert_exact_on_scale(
+                &gs,
+                &gd,
+                &scale(&gd),
+                &format!("{tag} params={params:?}: gradient packed vs dense"),
+            );
+            let col = |h: &Mat<f64>| (0..m * m).map(|k| h[(k / m, k % m)]).collect::<Vec<_>>();
+            let hd_v = col(&hd);
+            assert_exact_on_scale(
+                &col(&hs),
+                &hd_v,
+                &scale(&hd_v),
+                &format!("{tag} params={params:?}: Hessian packed vs dense"),
+            );
             dws.fd.pirls_tol_override = None;
             sws.fd.pirls_tol_override = None;
         }

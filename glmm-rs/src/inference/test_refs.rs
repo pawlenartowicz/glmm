@@ -213,8 +213,9 @@ pub struct DivEntry {
     /// `df`, `p_value`, `lrt`, `f` and `confint` end to end; `df_at_lme4`,
     /// `dendf_at_lme4` and `f_at_lme4` for gate 1 at lme4's θ̂.
     pub quantities: Vec<String>,
-    /// The largest relative difference it covers.
-    pub max_rel: f64,
+    /// The largest difference it covers, per quantity, in the unit the
+    /// quantity's driver compares it in.
+    pub max_rel: std::collections::BTreeMap<String, f64>,
 }
 
 /// The `oracle-tier` entries of `validation/grid/divergences.json`, in file
@@ -274,12 +275,16 @@ pub fn covers(entries: &[DivEntry], cell: &str, quantity: &str, observed_rel: f6
     else {
         return Coverage::NotCovered;
     };
-    if observed_rel <= e.max_rel {
+    let max_rel = *e
+        .max_rel
+        .get(quantity)
+        .unwrap_or_else(|| panic!("divergence entry {}: no max_rel for {quantity}", e.id));
+    if observed_rel <= max_rel {
         Coverage::Within { id: e.id.clone() }
     } else {
         Coverage::Exceeds {
             id: e.id.clone(),
-            max_rel: e.max_rel,
+            max_rel,
         }
     }
 }

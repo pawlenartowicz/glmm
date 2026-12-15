@@ -6,26 +6,41 @@ use super::*;
 use crate::test_support::{fit_cold, fit_warm_wo};
 use crate::{BinomialLink, Family, GroupIds, ModelSpec, NegBinomialLink, Note, ReStructure};
 
-use super::common_tests::{assert_pinned, lcg, sim_clustered, PIN_REL_OLS};
+use super::common_tests::{
+    assert_dev_close, assert_exact, assert_exact_on_scale, assert_loglik_not_worse, assert_no_se,
+    assert_no_se_with_ref_error, assert_pin, assert_within_se, assert_within_se_own, lcg,
+    sim_clustered,
+};
 
-/// SE agreement band against R/MASS for the φ≡1 GLM families (binomial,
-/// Poisson): dispersion is held fixed at 1, so SE is the closed-form
-/// √((XᵀWX)⁻¹) off the converged IRLS/Fisher-scoring weights with no moment
-/// estimate in the way. `3e-5` = ceil-to-one-significant-figure(2 × 1.4441e-5),
-/// the worst measured relative gap (`fit_glm_cloglog_matches_r`); the gap comes
-/// from the IRLS/Fisher-scoring stopping tolerance, not from rounding, so it
-/// sits well above machine epsilon.
-const SE_REL_PHI1: f64 = 3e-5;
+// The frozen R and MASS references carry R's own stopping error: at R's
+// default tolerance `summary.glm` builds φ̂ and the SEs from the working
+// weights of the iterate before the last, and `glm.nb` stops θ̂ at
+// `theta.ml`'s default tolerance. A test that gates SEs, φ̂ or θ̂ against such
+// a reference names that error in an `R_*_STOP_REL` constant: the largest
+// relative distance between the frozen value and the same fit refit tight
+// with R 4.5.3 (`glm.control(epsilon = 1e-15)`; for NB, that fixed-θ fit
+// alternated with `theta.ml(eps = 1e-15)` until θ̂ stops moving). A reference
+// gets no constant when the tight refit reproduces it to round-off, or to the
+// refit's own resolution: the NB loop resolves θ̂ to about 3e-11 relative, and
+// to about 1e-9 on the flat profile of the high-θ fixture. Every constant and
+// every reference without one is printed by
+// `validation/tools/prep/glm_reference_error.R`.
 
-/// SE agreement band against R/MASS for GLM families whose dispersion is
-/// estimated rather than fixed — Gamma and inverse-Gaussian (post-fit Pearson
-/// φ̂) and negative-binomial (profile-likelihood θ̂): SE scales through the
-/// estimated dispersion on top of the same IRLS stopping-tolerance gap
-/// `SE_REL_PHI1` already carries, so it needs its own, looser floor. `7e-5` =
-/// ceil-to-one-significant-figure(2 × 3.2793e-5), the worst measured relative
-/// gap (`fit_glm_nb_theta_low_edge_matches_mass`, a heavily overdispersed
-/// fit).
-const SE_REL_DISPERSION: f64 = 7e-5;
+/// [`fit_glm_gamma_log_matches_r`]'s references at R's default tolerance:
+/// refit with `glm.control(epsilon = 1e-15)`, R gives φ̂ = 1.02866294640845
+/// and SEs 0.0818215335950132, 0.0596141465721296, 0.119864162425773, which
+/// is 1.55e-7 and 7.72e-8 relative from the frozen values.
+const GAMMA_LOG_R_DISP_STOP_REL: f64 = 1.55e-7;
+const GAMMA_LOG_R_SE_STOP_REL: f64 = 7.72e-8;
+
+/// [`fit_glm_igauss_matches_r`]'s references at R's default tolerance (see
+/// the note above): SEs up to 1.04e-5 and φ̂ 5.05e-6 relative.
+const IGAUSS_LOG_R_SE_STOP_REL: f64 = 1.04e-5;
+const IGAUSS_LOG_R_DISP_STOP_REL: f64 = 5.05e-6;
+
+/// [`fit_glm_nb_matches_mass`]'s θ̂ at `glm.nb`'s default tolerance (see the
+/// note above): 9.83e-10 relative.
+const NB_MASS_R_THETA_STOP_REL: f64 = 9.83e-10;
 
 /// Weighted Gamma(log) GLM vs R glm(weights=). Precision weights: row `i` has
 /// variance `φ·V(μᵢ)/wᵢ`. β is the same either way (the mean model doesn't
@@ -69,6 +84,8 @@ fn fit_glm_gamma_weighted_matches_r() {
     const REF_BETA: [f64; 2] = [0.4231977122620654, 0.8450820143603432];
     const REF_SE: [f64; 2] = [0.09604840928960116, 0.07639751297009528];
     const REF_DISPERSION: f64 = 0.885577425465437;
+    const R_SE_STOP_REL: f64 = 1.39e-9;
+    const R_DISP_STOP_REL: f64 = 2.78e-9;
     let n = 40;
     let mut x = Vec::with_capacity(n * 2);
     for &xi in &x1 {
@@ -97,19 +114,18 @@ fn fit_glm_gamma_weighted_matches_r() {
         &opts,
     );
     assert!(f.converged());
-    for j in 0..2 {
-        assert!((f.beta[j] - REF_BETA[j]).abs() < 1e-6, "beta[{j}]");
-        assert!((f.se[j] - REF_SE[j]).abs() < 1e-6, "se[{j}]");
-    }
-    assert!((f.dispersion - REF_DISPERSION).abs() / REF_DISPERSION < 1e-6);
+    assert_within_se(&f.beta, &REF_BETA, &REF_SE, "β vs R");
+    assert_no_se_with_ref_error(&f.se, &REF_SE, R_SE_STOP_REL, "se vs R");
+    assert_no_se_with_ref_error(
+        &[f.dispersion],
+        &[REF_DISPERSION],
+        R_DISP_STOP_REL,
+        "φ̂ vs R",
+    );
     // The maximised precision log-likelihood, cross-checked against
     // glmmTMB(dispformula = ~ offset(log(w))) at -47.268246110587896.
     const REF_LOGLIK: f64 = -47.26824611058739;
-    assert!(
-        (f.loglik - REF_LOGLIK).abs() < 1e-6,
-        "loglik {} vs R {REF_LOGLIK}",
-        f.loglik
-    );
+    assert_loglik_not_worse(f.loglik, REF_LOGLIK, "loglik vs R");
     assert_eq!(f.df, 3); // β0, β1, φ
     assert_eq!(f.fitted.len(), 40);
 }
@@ -120,10 +136,10 @@ fn fit_glm_gamma_weighted_matches_r() {
 /// weighted-least-squares argmin does not depend on the overall scale in
 /// exact arithmetic, for any positive `c`), and stops on `glm::DEVIANCE_TOL`'s
 /// RELATIVE rule, which is scale-free for `|deviance| ≫ 0.1` (true at every
-/// tested `c` here) — β/SE/dispersion agree to 1e-9 relative at every tested
-/// `c` (measured worst case ~2e-10). `loglik` — the
-/// closed-form ML φ̂ solve, which runs on the internal `ŵ` instead — agrees to
-/// 1e-9 relative too, since powers of two keep `ŵ` bit-exact. `2^20` also
+/// tested `c` here) — β/SE/dispersion agree to round-off at every tested
+/// `c`. `loglik` — the
+/// closed-form ML φ̂ solve, which runs on the internal `ŵ` instead — agrees
+/// too, since powers of two keep `ŵ` bit-exact. `2^20` also
 /// exercises the ML solver's start. Same x1/w/yg fixture as
 /// `fit_glm_gamma_weighted_matches_r`.
 #[test]
@@ -180,35 +196,19 @@ fn fit_glm_gamma_weight_scale_invariant() {
     for &c in &[8.0_f64, 2.0_f64.powi(-6), 2.0_f64.powi(20)] {
         let f = fit_at(c);
         assert!(f.converged(), "c = {c}");
-        for j in 0..2 {
-            let b_rel = (f.beta[j] - base.beta[j]).abs() / base.beta[j].abs();
-            assert!(
-                b_rel < 1e-9,
-                "c = {c}: β[{j}] {} vs {}",
-                f.beta[j],
-                base.beta[j]
-            );
-            let se_rel = (f.se[j] - base.se[j]).abs() / base.se[j].abs();
-            assert!(
-                se_rel < 1e-9,
-                "c = {c}: se[{j}] {} vs {}",
-                f.se[j],
-                base.se[j]
-            );
-        }
-        let ll_rel = (f.loglik - base.loglik).abs() / base.loglik.abs();
-        assert!(
-            ll_rel < 1e-9,
-            "c = {c}: loglik {} vs {}",
-            f.loglik,
-            base.loglik
+        assert_exact(&f.beta, &base.beta, 1.0, &format!("c = {c}: β"));
+        assert_exact(&f.se, &base.se, 1.0, &format!("c = {c}: se"));
+        assert_exact(
+            &[f.loglik],
+            &[base.loglik],
+            1.0,
+            &format!("c = {c}: loglik"),
         );
-        let disp_rel = (f.dispersion - c * base.dispersion).abs() / (c * base.dispersion);
-        assert!(
-            disp_rel < 1e-9,
-            "c = {c}: dispersion {} vs {c}·{}",
-            f.dispersion,
-            base.dispersion
+        assert_exact(
+            &[f.dispersion],
+            &[c * base.dispersion],
+            1.0,
+            &format!("c = {c}: dispersion"),
         );
     }
 }
@@ -279,6 +279,11 @@ fn fit_glm_binomial_weighted_aggregated_matches_r() {
     ];
     const REF_BETA: [f64; 2] = [0.512593391575506, 0.822576961628648];
     const REF_SE: [f64; 2] = [0.181425472435286, 0.170693131259756];
+    // R's default `glm` builds the SEs from the working weights of the iterate
+    // before its last, so `REF_SE` carries R's stopping error. Refit with
+    // `glm.control(epsilon = 1e-14)`, R gives SEs 0.181425804215859 and
+    // 0.170693801349557, 1.83e-6 and 3.93e-6 relative from `REF_SE`.
+    const R_SE_STOP_REL: f64 = 3.93e-6;
     let n = 40;
     let mut x = Vec::with_capacity(n * 2);
     for &xi in &x1 {
@@ -307,19 +312,13 @@ fn fit_glm_binomial_weighted_aggregated_matches_r() {
         &opts,
     );
     assert!(f.converged());
-    for j in 0..2 {
-        assert!((f.beta[j] - REF_BETA[j]).abs() < 1e-6, "beta[{j}]");
-        assert!((f.se[j] - REF_SE[j]).abs() < 1e-6, "se[{j}]");
-    }
+    assert_within_se(&f.beta, &REF_BETA, &REF_SE, "β vs R");
+    assert_no_se_with_ref_error(&f.se, &REF_SE, R_SE_STOP_REL, "se vs R");
     // logLik(fb)/df from the same R run — includes the ln C(mᵢ,sᵢ) binomial
     // coefficients (dbinom on the aggregated counts), the exact quantity the
     // saturated-constant restoration must reproduce under weights.
     const REF_LOGLIK: f64 = -46.8334270981151;
-    assert!(
-        (f.loglik - REF_LOGLIK).abs() < 1e-6,
-        "loglik {} vs R {REF_LOGLIK}",
-        f.loglik
-    );
+    assert_loglik_not_worse(f.loglik, REF_LOGLIK, "loglik vs R");
     assert_eq!(f.df, 2); // β only; binomial has no free dispersion
 }
 
@@ -354,7 +353,7 @@ fn fit_glm_smoke() {
         &model,
         &GroupIds::default(),
         &FitOptions {
-            se_for: SeFor::Only(vec![1]),
+            se_for: SeFor::Only(vec![0, 1]),
             ..FitOptions::default()
         },
     );
@@ -370,8 +369,8 @@ fn fit_glm_smoke() {
     // that finiteness/sign-only checks would let through.
     const REF_BETA: [f64; 2] = [0.491837142677357, 0.872230971652398];
     const REF_SE1: f64 = 0.187677151494303;
-    assert_pinned(&f.beta, &REF_BETA, PIN_REL_OLS, "beta");
-    assert_pinned(&f.se[1..2], &[REF_SE1], PIN_REL_OLS, "se");
+    assert_pin(&f.beta, &REF_BETA, Some(&f.se), "beta");
+    assert_pin(&f.se[1..2], &[REF_SE1], None, "se");
     assert!(f.tau2.is_empty(), "GLM has no variance components");
 }
 
@@ -388,6 +387,7 @@ fn fit_glm_poisson_matches_r() {
         -1.68514104774929,
         -0.0214518421117811,
     ];
+    const R_SE_STOP_REL: f64 = 2.68e-7;
     const REF_SE: [f64; 4] = [
         0.0401455805199035,
         0.0453477934183976,
@@ -432,33 +432,15 @@ fn fit_glm_poisson_matches_r() {
         },
     );
     assert!(f.converged(), "poisson GLM must converge");
-    assert!((f.dispersion - 1.0).abs() < 1e-12, "poisson φ≡1");
+    assert_exact(&[f.dispersion], &[1.0], 1.0, "poisson φ≡1");
     assert!(f.tau2.is_empty(), "GLM has no variance components");
-    for j in 0..p {
-        let b_rel = (f.beta[j] - REF_BETA[j]).abs() / REF_BETA[j].abs();
-        assert!(
-            b_rel < 1e-3,
-            "β[{j}] = {} vs R {} (rel {b_rel})",
-            f.beta[j],
-            REF_BETA[j]
-        );
-        let se_rel = (f.se[j] - REF_SE[j]).abs() / REF_SE[j];
-        assert!(
-            se_rel < SE_REL_PHI1,
-            "se[{j}] = {} vs R {} (rel {se_rel})",
-            f.se[j],
-            REF_SE[j]
-        );
-    }
+    assert_within_se(&f.beta, &REF_BETA, &REF_SE, "β vs R");
+    assert_no_se_with_ref_error(&f.se, &REF_SE, R_SE_STOP_REL, "se vs R");
     // R logLik on the same fit: glm(TICKS ~ factor(YEAR) + cHEIGHT, poisson)
     // on validation/data/empirical/grouseticks.csv → logLik −2187.40552083455,
     // df 4 (φ≡1: no dispersion parameter).
     const REF_LOGLIK: f64 = -2187.40552083455;
-    assert!(
-        (f.loglik - REF_LOGLIK).abs() < 1e-3,
-        "loglik {} vs R {REF_LOGLIK}",
-        f.loglik
-    );
+    assert_loglik_not_worse(f.loglik, REF_LOGLIK, "loglik vs R");
     assert_eq!(f.df, 4);
 }
 
@@ -515,23 +497,14 @@ fn fit_glm_poisson_offset_matches_r() {
         },
     );
     assert!(f.converged(), "poisson GLM with offset must converge");
-    for (j, (&b, &r)) in f.beta.iter().zip(&REF_BETA).enumerate() {
-        let b_rel = (b - r).abs() / r.abs();
-        assert!(b_rel < 1e-3, "β[{j}] = {b} vs R {r} (rel {b_rel})");
-    }
-    assert!(
-        (f.loglik - REF_LOGLIK).abs() < 1e-3,
-        "loglik {} vs R {REF_LOGLIK}",
-        f.loglik
-    );
+    // The R oracle has no SEs, so β is gated in units of glmm's own SE.
+    assert_within_se(&f.beta, &REF_BETA, &f.se, "β vs R");
+    assert_loglik_not_worse(f.loglik, REF_LOGLIK, "loglik vs R");
     // fitted = exp(o + Xβ̂): the offset is part of the mean, not of β.
-    for i in 0..n.min(20) {
-        let eta: f64 = o[i] + (0..p).map(|j| x[i * p + j] * f.beta[j]).sum::<f64>();
-        assert!(
-            (f.fitted[i] - eta.exp()).abs() < 1e-8 * eta.exp().max(1.0),
-            "fitted[{i}]"
-        );
-    }
+    let want: Vec<f64> = (0..n.min(20))
+        .map(|i| (o[i] + (0..p).map(|j| x[i * p + j] * f.beta[j]).sum::<f64>()).exp())
+        .collect();
+    assert_exact(&f.fitted[..want.len()], &want, 1.0, "fitted vs exp(o + Xβ̂)");
 }
 
 /// `x1` and `y` of `fit_glm_poisson_weighted_matches_r` (R `set.seed(43)`).
@@ -565,6 +538,7 @@ fn fit_glm_poisson_weighted_matches_r() {
     ];
     let y = POIS_W_Y.to_vec();
     const REF_BETA: [f64; 2] = [0.543560457232364, 0.506189423172992];
+    const R_SE_STOP_REL: f64 = 3.60e-7;
     const REF_SE: [f64; 2] = [0.0863317392574266, 0.0761557350301788];
     const REF_LOGLIK: f64 = -151.640748208627;
     let n = 40;
@@ -595,28 +569,10 @@ fn fit_glm_poisson_weighted_matches_r() {
         &opts,
     );
     assert!(f.converged(), "weighted poisson GLM must converge");
-    assert!((f.dispersion - 1.0).abs() < 1e-12, "poisson φ≡1");
-    for j in 0..2 {
-        let b_rel = (f.beta[j] - REF_BETA[j]).abs() / REF_BETA[j].abs();
-        assert!(
-            b_rel < 1e-3,
-            "β[{j}] = {} vs R {} (rel {b_rel})",
-            f.beta[j],
-            REF_BETA[j]
-        );
-        let se_rel = (f.se[j] - REF_SE[j]).abs() / REF_SE[j];
-        assert!(
-            se_rel < SE_REL_PHI1,
-            "se[{j}] = {} vs R {} (rel {se_rel})",
-            f.se[j],
-            REF_SE[j]
-        );
-    }
-    assert!(
-        (f.loglik - REF_LOGLIK).abs() < 1e-3,
-        "loglik {} vs R {REF_LOGLIK}",
-        f.loglik
-    );
+    assert_exact(&[f.dispersion], &[1.0], 1.0, "poisson φ≡1");
+    assert_within_se(&f.beta, &REF_BETA, &REF_SE, "β vs R");
+    assert_no_se_with_ref_error(&f.se, &REF_SE, R_SE_STOP_REL, "se vs R");
+    assert_loglik_not_worse(f.loglik, REF_LOGLIK, "loglik vs R");
     assert_eq!(f.df, 2); // β only; poisson has no free dispersion
 }
 
@@ -648,6 +604,7 @@ fn fit_glm_poisson_weighted_offset_matches_r() {
         0.0, 2.0, 3.0, 1.0,
     ];
     const REF_BETA: [f64; 2] = [0.0940812560237927, 0.6691944996210337];
+    const R_SE_STOP_REL: f64 = 2.59e-6;
     const REF_SE: [f64; 2] = [0.0859428695879596, 0.0494290057981252];
     const REF_LOGLIK: f64 = -157.855689341192;
     let n = 40;
@@ -679,27 +636,9 @@ fn fit_glm_poisson_weighted_offset_matches_r() {
         &opts,
     );
     assert!(f.converged(), "weighted+offset poisson GLM must converge");
-    for j in 0..2 {
-        let b_rel = (f.beta[j] - REF_BETA[j]).abs() / REF_BETA[j].abs();
-        assert!(
-            b_rel < 1e-3,
-            "β[{j}] = {} vs R {} (rel {b_rel})",
-            f.beta[j],
-            REF_BETA[j]
-        );
-        let se_rel = (f.se[j] - REF_SE[j]).abs() / REF_SE[j];
-        assert!(
-            se_rel < SE_REL_PHI1,
-            "se[{j}] = {} vs R {} (rel {se_rel})",
-            f.se[j],
-            REF_SE[j]
-        );
-    }
-    assert!(
-        (f.loglik - REF_LOGLIK).abs() < 1e-3,
-        "loglik {} vs R {REF_LOGLIK}",
-        f.loglik
-    );
+    assert_within_se(&f.beta, &REF_BETA, &REF_SE, "β vs R");
+    assert_no_se_with_ref_error(&f.se, &REF_SE, R_SE_STOP_REL, "se vs R");
+    assert_loglik_not_worse(f.loglik, REF_LOGLIK, "loglik vs R");
 }
 
 /// High-mean Poisson GLM through stable `fit` (re: None), gated against the
@@ -747,23 +686,9 @@ fn fit_glm_poisson_highmean_matches_r() {
         },
     );
     assert!(f.converged(), "high-mean poisson GLM must converge");
-    assert!((f.dispersion - 1.0).abs() < 1e-12, "poisson φ≡1");
-    for j in 0..p {
-        let b_rel = (f.beta[j] - REF_BETA[j]).abs() / REF_BETA[j].abs();
-        assert!(
-            b_rel < 1e-3,
-            "β[{j}] = {} vs R {} (rel {b_rel})",
-            f.beta[j],
-            REF_BETA[j]
-        );
-        let se_rel = (f.se[j] - REF_SE[j]).abs() / REF_SE[j];
-        assert!(
-            se_rel < SE_REL_PHI1,
-            "se[{j}] = {} vs R {} (rel {se_rel})",
-            f.se[j],
-            REF_SE[j]
-        );
-    }
+    assert_exact(&[f.dispersion], &[1.0], 1.0, "poisson φ≡1");
+    assert_within_se(&f.beta, &REF_BETA, &REF_SE, "β vs R");
+    assert_no_se(&f.se, &REF_SE, "se vs R");
 }
 
 /// Probit binomial GLM through stable `fit` (re: None), gated against frozen
@@ -779,6 +704,7 @@ fn fit_glm_probit_matches_r() {
         -0.693759371053835,
         -0.919560095621316,
     ];
+    const R_SE_STOP_REL: f64 = 9.71e-6;
     const REF_SE: [f64; 4] = [
         0.0839559752851447,
         0.150778883932662,
@@ -825,23 +751,9 @@ fn fit_glm_probit_matches_r() {
         },
     );
     assert!(f.converged(), "probit GLM must converge");
-    assert!((f.dispersion - 1.0).abs() < 1e-12, "probit φ≡1");
-    for j in 0..p {
-        let b_rel = (f.beta[j] - REF_BETA[j]).abs() / REF_BETA[j].abs();
-        assert!(
-            b_rel < 1e-3,
-            "β[{j}] = {} vs R {} (rel {b_rel})",
-            f.beta[j],
-            REF_BETA[j]
-        );
-        let se_rel = (f.se[j] - REF_SE[j]).abs() / REF_SE[j];
-        assert!(
-            se_rel < SE_REL_PHI1,
-            "se[{j}] = {} vs R {} (rel {se_rel})",
-            f.se[j],
-            REF_SE[j]
-        );
-    }
+    assert_exact(&[f.dispersion], &[1.0], 1.0, "probit φ≡1");
+    assert_within_se(&f.beta, &REF_BETA, &REF_SE, "β vs R");
+    assert_no_se_with_ref_error(&f.se, &REF_SE, R_SE_STOP_REL, "se vs R");
 }
 
 /// Weighted, aggregated, non-canonical-link (probit) binomial GLM vs R
@@ -909,6 +821,7 @@ fn fit_glm_probit_weighted_matches_r() {
         0.666666666666667,
     ];
     const REF_BETA: [f64; 2] = [0.148570258330836, 0.386380163829481];
+    const R_SE_STOP_REL: f64 = 9.07e-7;
     const REF_SE: [f64; 2] = [0.100794909899017, 0.108744926783315];
     let n = 40;
     let mut x = Vec::with_capacity(n * 2);
@@ -938,23 +851,9 @@ fn fit_glm_probit_weighted_matches_r() {
         &opts,
     );
     assert!(f.converged(), "weighted probit GLM must converge");
-    assert!((f.dispersion - 1.0).abs() < 1e-12, "probit φ≡1");
-    for j in 0..2 {
-        let b_rel = (f.beta[j] - REF_BETA[j]).abs() / REF_BETA[j].abs();
-        assert!(
-            b_rel < 1e-3,
-            "β[{j}] = {} vs R {} (rel {b_rel})",
-            f.beta[j],
-            REF_BETA[j]
-        );
-        let se_rel = (f.se[j] - REF_SE[j]).abs() / REF_SE[j];
-        assert!(
-            se_rel < SE_REL_PHI1,
-            "se[{j}] = {} vs R {} (rel {se_rel})",
-            f.se[j],
-            REF_SE[j]
-        );
-    }
+    assert_exact(&[f.dispersion], &[1.0], 1.0, "probit φ≡1");
+    assert_within_se(&f.beta, &REF_BETA, &REF_SE, "β vs R");
+    assert_no_se_with_ref_error(&f.se, &REF_SE, R_SE_STOP_REL, "se vs R");
 }
 
 /// Cloglog binomial GLM through stable `fit` (re: None), gated against frozen R
@@ -970,6 +869,7 @@ fn fit_glm_cloglog_matches_r() {
         0.192639099878277,
         -0.51719986105143,
     ];
+    const R_SE_STOP_REL: f64 = 1.45e-5;
     const REF_SE: [f64; 5] = [
         0.0199775612287933,
         0.0156164313872971,
@@ -1012,29 +912,17 @@ fn fit_glm_cloglog_matches_r() {
         },
     );
     assert!(f.converged(), "cloglog GLM must converge");
-    assert!((f.dispersion - 1.0).abs() < 1e-12, "cloglog φ≡1");
-    for j in 0..p {
-        let b_rel = (f.beta[j] - REF_BETA[j]).abs() / REF_BETA[j].abs();
-        assert!(
-            b_rel < 1e-3,
-            "β[{j}] = {} vs R {} (rel {b_rel})",
-            f.beta[j],
-            REF_BETA[j]
-        );
-        let se_rel = (f.se[j] - REF_SE[j]).abs() / REF_SE[j];
-        assert!(
-            se_rel < SE_REL_PHI1,
-            "se[{j}] = {} vs R {} (rel {se_rel})",
-            f.se[j],
-            REF_SE[j]
-        );
-    }
-    for (i, &mu) in f.fitted.iter().enumerate() {
-        let eta: f64 = (0..p).map(|j| x[i * p + j] * f.beta[j]).sum();
-        let want = crate::family::link_inv(model.family, eta);
-        assert!((mu - want).abs() < 1e-9, "μ[{i}] = {mu} vs {want}");
-        assert!(mu > 0.0 && mu < 1.0);
-    }
+    assert_exact(&[f.dispersion], &[1.0], 1.0, "cloglog φ≡1");
+    assert_within_se(&f.beta, &REF_BETA, &REF_SE, "β vs R");
+    assert_no_se_with_ref_error(&f.se, &REF_SE, R_SE_STOP_REL, "se vs R");
+    let want: Vec<f64> = (0..n)
+        .map(|i| {
+            let eta: f64 = (0..p).map(|j| x[i * p + j] * f.beta[j]).sum();
+            crate::family::link_inv(model.family, eta)
+        })
+        .collect();
+    assert_exact(&f.fitted, &want, 1.0, "μ vs the inverse link at Xβ̂");
+    assert!(f.fitted.iter().all(|&mu| mu > 0.0 && mu < 1.0));
     // y is 0/1, so the saturated log-likelihood is 0 and logLik is the Bernoulli
     // sum at the fitted means (`Fit.deviance` is NaN on the GLM route).
     let want_ll: f64 = y
@@ -1042,10 +930,11 @@ fn fit_glm_cloglog_matches_r() {
         .zip(&f.fitted)
         .map(|(&yi, &mu)| yi * mu.ln() + (1.0 - yi) * (1.0 - mu).ln())
         .sum();
-    assert!(
-        (f.loglik - want_ll).abs() <= 1e-9 * want_ll.abs(),
-        "logLik {} vs Bernoulli sum at the fitted means {want_ll}",
-        f.loglik
+    assert_exact(
+        &[f.loglik],
+        &[want_ll],
+        1.0,
+        "logLik vs the Bernoulli sum at the fitted means",
     );
 }
 
@@ -1100,32 +989,15 @@ fn fit_glm_gamma_log_matches_r() {
         },
     );
     assert!(f.converged(), "gamma-log GLM must converge");
-    let disp_rel = (f.dispersion - REF_DISP).abs() / REF_DISP;
-    assert!(
-        disp_rel < SE_REL_DISPERSION,
-        "φ = {} vs R {REF_DISP}",
-        f.dispersion
+    assert_no_se_with_ref_error(
+        &[f.dispersion],
+        &[REF_DISP],
+        GAMMA_LOG_R_DISP_STOP_REL,
+        "φ̂ vs R",
     );
-    assert!(
-        (f.loglik - REF_LOGLIK).abs() < 1e-8,
-        "loglik {} vs R {REF_LOGLIK}",
-        f.loglik
-    );
-    for j in 0..p {
-        assert!(
-            (f.beta[j] - REF_BETA[j]).abs() / REF_BETA[j].abs() < 1e-3,
-            "β[{j}] = {} vs R {}",
-            f.beta[j],
-            REF_BETA[j]
-        );
-        let se_rel = (f.se[j] - REF_SE[j]).abs() / REF_SE[j];
-        assert!(
-            se_rel < SE_REL_DISPERSION,
-            "se[{j}] = {} vs R {}",
-            f.se[j],
-            REF_SE[j]
-        );
-    }
+    assert_loglik_not_worse(f.loglik, REF_LOGLIK, "loglik vs R");
+    assert_within_se(&f.beta, &REF_BETA, &REF_SE, "β vs R");
+    assert_no_se_with_ref_error(&f.se, &REF_SE, GAMMA_LOG_R_SE_STOP_REL, "se vs R");
 }
 
 /// The Gamma-log and inverse-Gaussian-log goldens with the response in other
@@ -1147,6 +1019,9 @@ fn fit_glm_log_link_converges_in_any_response_units() {
     const IG_BETA: [f64; 3] = [0.388918465368179, 0.0547374103199151, 0.0848741285568016];
     const IG_SE: [f64; 3] = [0.020676393123407, 0.0149473668365438, 0.0298734973282543];
     const IG_DISP: f64 = 0.289727973895683;
+    // (φ̂, SE) stopping errors of the two R references.
+    const GAMMA_ERR: (f64, f64) = (GAMMA_LOG_R_DISP_STOP_REL, GAMMA_LOG_R_SE_STOP_REL);
+    const IG_ERR: (f64, f64) = (IGAUSS_LOG_R_DISP_STOP_REL, IGAUSS_LOG_R_SE_STOP_REL);
     let gamma = Family::Gamma {
         link: crate::GammaLink::Log,
     };
@@ -1154,15 +1029,15 @@ fn fit_glm_log_link_converges_in_any_response_units() {
         link: crate::InverseGaussianLink::Log,
     };
     let cases = [
-        (gamma, 1e-14, GAMMA_BETA, GAMMA_SE, GAMMA_DISP),
-        (gamma, 1e14, GAMMA_BETA, GAMMA_SE, GAMMA_DISP),
-        (gamma, 1e-250, GAMMA_BETA, GAMMA_SE, GAMMA_DISP),
-        (ig, 1e-14, IG_BETA, IG_SE, IG_DISP),
-        (ig, 1e14, IG_BETA, IG_SE, IG_DISP),
-        (ig, 1e-120, IG_BETA, IG_SE, IG_DISP),
-        (ig, 1e99, IG_BETA, IG_SE, IG_DISP),
+        (gamma, 1e-14, GAMMA_BETA, GAMMA_SE, GAMMA_DISP, GAMMA_ERR),
+        (gamma, 1e14, GAMMA_BETA, GAMMA_SE, GAMMA_DISP, GAMMA_ERR),
+        (gamma, 1e-250, GAMMA_BETA, GAMMA_SE, GAMMA_DISP, GAMMA_ERR),
+        (ig, 1e-14, IG_BETA, IG_SE, IG_DISP, IG_ERR),
+        (ig, 1e14, IG_BETA, IG_SE, IG_DISP, IG_ERR),
+        (ig, 1e-120, IG_BETA, IG_SE, IG_DISP, IG_ERR),
+        (ig, 1e99, IG_BETA, IG_SE, IG_DISP, IG_ERR),
     ];
-    for (family, c, ref_beta, ref_se, ref_disp) in cases {
+    for (family, c, ref_beta, ref_se, ref_disp, (disp_err, se_err)) in cases {
         let (x, y, n) = match family {
             Family::Gamma { .. } => sim_gamma_xy(),
             _ => sim_igauss_xy(),
@@ -1185,31 +1060,16 @@ fn fit_glm_log_link_converges_in_any_response_units() {
             Family::Gamma { .. } => f.dispersion,
             _ => f.dispersion * c,
         };
-        assert!(
-            (disp - ref_disp).abs() / ref_disp < 5e-3,
-            "{family:?}, y·{c:e}: φ = {} vs R {ref_disp}",
-            f.dispersion
+        let what = format!("{family:?}, y·{c:e}");
+        assert_no_se_with_ref_error(&[disp], &[ref_disp], disp_err, &format!("{what}: φ̂ vs R"));
+        let b = [f.beta[0] - c.ln(), f.beta[1], f.beta[2]];
+        assert_within_se(
+            &b,
+            &ref_beta,
+            &ref_se,
+            &format!("{what}: β vs R (intercept shifted by ln c)"),
         );
-        for j in 0..3 {
-            let b = if j == 0 {
-                f.beta[0] - c.ln()
-            } else {
-                f.beta[j]
-            };
-            assert!(
-                (b - ref_beta[j]).abs() / ref_beta[j].abs() < 1e-3,
-                "{family:?}, y·{c:e}: β[{j}] = {} vs R {} (intercept shifted by ln c)",
-                f.beta[j],
-                ref_beta[j]
-            );
-            let se_rel = (f.se[j] - ref_se[j]).abs() / ref_se[j];
-            assert!(
-                se_rel < SE_REL_DISPERSION,
-                "{family:?}, y·{c:e}: se[{j}] = {} vs R {}",
-                f.se[j],
-                ref_se[j]
-            );
-        }
+        assert_no_se_with_ref_error(&f.se, &ref_se, se_err, &format!("{what}: se vs R"));
     }
 }
 
@@ -1264,19 +1124,13 @@ fn fit_glm_dispersion_family_stop_rule_is_scale_free() {
             f.converged(),
             "{family:?}, y·{c:e}, w = {k:?}: must converge"
         );
-        for j in 0..3 {
-            let b = if j == 0 {
-                f.beta[0] - c.ln()
-            } else {
-                f.beta[j]
-            };
-            assert!(
-                (b - base.beta[j]).abs() / base.beta[j].abs() < 1e-10,
-                "{family:?}, y·{c:e}, w = {k:?}: β[{j}] = {} vs {} (intercept shifted by ln c)",
-                f.beta[j],
-                base.beta[j]
-            );
-        }
+        let b = [f.beta[0] - c.ln(), f.beta[1], f.beta[2]];
+        assert_exact(
+            &b,
+            &base.beta,
+            1.0,
+            &format!("{family:?}, y·{c:e}, w = {k:?}: β (intercept shifted by ln c)"),
+        );
     }
 }
 
@@ -1316,19 +1170,13 @@ fn fit_glm_poisson_small_mean_stop_rule_is_scale_free() {
     for c in [1e-7, 1e-10, 1e-13, 1e-16, 1e-20] {
         let f = fit_with(c);
         assert!(f.converged(), "Poisson on y·{c:e} must converge");
-        for j in 0..3 {
-            let b = if j == 0 {
-                f.beta[0] - c.ln()
-            } else {
-                f.beta[j]
-            };
-            assert!(
-                (b - base.beta[j]).abs() / base.beta[j].abs() < 1e-10,
-                "Poisson on y·{c:e}: β[{j}] = {} vs {} (intercept shifted by ln c)",
-                f.beta[j],
-                base.beta[j]
-            );
-        }
+        let b = [f.beta[0] - c.ln(), f.beta[1], f.beta[2]];
+        assert_exact(
+            &b,
+            &base.beta,
+            1.0,
+            &format!("Poisson on y·{c:e}: β (intercept shifted by ln c)"),
+        );
     }
 }
 
@@ -1380,20 +1228,8 @@ fn fit_glm_small_unit_weights_converge() {
         },
     );
     assert!(f.converged(), "Poisson with exposure 1e-7: must converge");
-    for j in 0..2 {
-        assert!(
-            (f.beta[j] - POIS_BETA[j]).abs() / POIS_BETA[j].abs() < 1e-10,
-            "Poisson: β[{j}] = {} vs R {}",
-            f.beta[j],
-            POIS_BETA[j]
-        );
-        assert!(
-            (f.se[j] - POIS_SE[j]).abs() / POIS_SE[j] < SE_REL_PHI1,
-            "Poisson: se[{j}] = {} vs R {}",
-            f.se[j],
-            POIS_SE[j]
-        );
-    }
+    assert_within_se(&f.beta, &POIS_BETA, &POIS_SE, "Poisson: β vs R");
+    assert_no_se(&f.se, &POIS_SE, "Poisson: se vs R");
 
     const GAMMA_INV_BETA: [f64; 3] = [0.629151640871097, -0.198980738259224, -0.176508060896549];
     const IG_INV_SQ_BETA: [f64; 3] = [0.459456921305253, -0.0419956854008115, -0.0679438262942649];
@@ -1438,27 +1274,14 @@ fn fit_glm_small_unit_weights_converge() {
             },
         );
         assert!(f.converged(), "{family:?}, y·{c:e}: must converge");
-        for (j, (&b, &r)) in f.beta.iter().zip(&ref_beta).enumerate() {
-            let want = r * beta_scale;
-            assert!(
-                (b - want).abs() / want.abs() < 1e-3,
-                "{family:?}, y·{c:e}: β[{j}] = {b} vs R {want}"
-            );
-        }
+        let what = format!("{family:?}, y·{c:e}");
+        let want = ref_beta.map(|r| r * beta_scale);
+        // Not every case has the R SEs, so β is gated in units of glmm's own SE.
+        assert_within_se(&f.beta, &want, &f.se, &format!("{what}: β vs R"));
         if let Some((ref_se, ref_disp)) = se_and_disp {
-            let disp_rel = (f.dispersion - ref_disp).abs() / ref_disp;
-            assert!(
-                disp_rel < 5e-3,
-                "{family:?}, y·{c:e}: φ = {} vs R {ref_disp}",
-                f.dispersion
-            );
-            for (j, (&s, &r)) in f.se.iter().zip(&ref_se).enumerate() {
-                let want = r * beta_scale;
-                assert!(
-                    (s - want).abs() / want < SE_REL_DISPERSION,
-                    "{family:?}, y·{c:e}: se[{j}] = {s} vs R {want}"
-                );
-            }
+            assert_no_se(&[f.dispersion], &[ref_disp], &format!("{what}: φ̂ vs R"));
+            let want_se = ref_se.map(|r| r * beta_scale);
+            assert_no_se(&f.se, &want_se, &format!("{what}: se vs R"));
         }
     }
 }
@@ -1468,7 +1291,7 @@ fn fit_glm_small_unit_weights_converge() {
 /// pass early as `separated` at every weight 1e-12 and Poisson 2e-5 short, and
 /// at 1e-100 Poisson and NB ended `separated` too. On NB the full fit also
 /// searches θ, whose stop (`NB_THETA_TOL`, 1e-6 relative) moves β by more
-/// than this test's 1e-9, so NB's β is compared at θ held at the unweighted
+/// than round-off, so NB's β is compared at θ held at the unweighted
 /// θ̂, on the fixed-θ IRLS the full fit runs each round.
 /// Fixture: `POIS_W_X1`/`POIS_W_Y`, binomial on `y ≥ 2`.
 #[test]
@@ -1546,14 +1369,7 @@ fn fit_glm_tiny_uniform_weights_match_unit_weights() {
             } else {
                 (f.beta.clone(), base.beta.clone())
             };
-            for j in 0..2 {
-                assert!(
-                    (got[j] - want[j]).abs() / want[j].abs() < 1e-9,
-                    "{family:?} w = {w:e}: β[{j}] {} vs {}",
-                    got[j],
-                    want[j]
-                );
-            }
+            assert_exact(&got, &want, 1.0, &format!("{family:?} w = {w:e}: β"));
         }
     }
 }
@@ -1613,20 +1429,13 @@ fn fit_glm_log_link_offset_units_do_not_matter() {
             },
         );
         assert!(f.converged(), "Poisson with exposure {e:e}: must converge");
-        for j in 0..2 {
-            assert!(
-                (f.beta[j] - ref_beta[j]).abs() / ref_beta[j].abs() < 1e-10,
-                "Poisson, exposure {e:e}: β[{j}] = {} vs R {}",
-                f.beta[j],
-                ref_beta[j]
-            );
-            assert!(
-                (f.se[j] - ref_se[j]).abs() / ref_se[j] < SE_REL_PHI1,
-                "Poisson, exposure {e:e}: se[{j}] = {} vs R {}",
-                f.se[j],
-                ref_se[j]
-            );
-        }
+        assert_within_se(
+            &f.beta,
+            &ref_beta,
+            &ref_se,
+            &format!("Poisson, exposure {e:e}: β vs R"),
+        );
+        assert_no_se(&f.se, &ref_se, &format!("Poisson, exposure {e:e}: se vs R"));
     }
 
     const GAMMA_BETA: [f64; 3] = [0.449945830683142, 0.565796931228723, 0.526238083012209];
@@ -1662,12 +1471,13 @@ fn fit_glm_log_link_offset_units_do_not_matter() {
             f.converged(),
             "Gamma/log with exposure {e:e}: must converge"
         );
-        for (j, (&b, &r)) in f.beta.iter().zip(&GAMMA_BETA).enumerate() {
-            assert!(
-                (b - r).abs() / r.abs() < 1e-4,
-                "Gamma/log, exposure {e:e}: β[{j}] = {b} vs R {r}"
-            );
-        }
+        // No R SEs here, so β is gated in units of glmm's own SE.
+        assert_within_se(
+            &f.beta,
+            &GAMMA_BETA,
+            &f.se,
+            &format!("Gamma/log, exposure {e:e}: β vs R"),
+        );
     }
 }
 
@@ -1710,14 +1520,12 @@ fn fit_glm_gamma_log_one_large_offset_converges() {
                 "{family:?}, o = {o0}: {:?}",
                 f.diagnostics.notes
             );
-            for j in 0..3 {
-                assert!(
-                    (f.beta[j] - base.beta[j]).abs() / base.beta[j].abs() < 1e-6,
-                    "{family:?}, o = {o0}: β[{j}] {} vs {}",
-                    f.beta[j],
-                    base.beta[j]
-                );
-            }
+            assert_exact(
+                &f.beta,
+                &base.beta,
+                1.0,
+                &format!("{family:?}, o = {o0}: β vs the twin"),
+            );
         }
     }
 }
@@ -1773,6 +1581,8 @@ fn fit_glm_poisson_one_large_offset_converges() {
                 Family::NegativeBinomial { .. } => f.dispersion,
                 _ => f64::INFINITY,
             };
+            // ACCURACY, not a class band: the score at the returned β is 0 to
+            // the IRLS stop's resolution, on the scale `s`.
             for j in 0..2 {
                 let score: f64 = (0..n)
                     .map(|i| x[i * 2 + j] * (y[i] - mu[i]) / (1.0 + mu[i] / shape))
@@ -1886,6 +1696,14 @@ fn fit_glm_gamma_inverse_matches_r() {
     const REF_SE: [f64; 3] = [0.0432089466672347, 0.0187898149082593, 0.04188122263817];
     const REF_DISP: f64 = 1.0354907206002;
     const REF_LOGLIK: f64 = -493.0941438528882;
+    // R's default `glm` builds φ̂ and the SEs from the working weights of the
+    // iterate before its last, so `REF_DISP` and `REF_SE` carry R's stopping
+    // error. Refit with `glm.control(epsilon = 1e-15)`, R gives φ̂ =
+    // 1.03543853339917 and SEs 0.0432085574458845, 0.0187897638615509,
+    // 0.0418804189317529: 5.04e-5 relative from `REF_DISP`, and up to 1.92e-5
+    // from `REF_SE`.
+    const R_DISP_STOP_REL: f64 = 5.05e-5;
+    const R_SE_STOP_REL: f64 = 1.92e-5;
     let (x, y, n) = sim_gamma_xy();
     let p = 3;
     let model = ModelSpec {
@@ -1907,32 +1725,10 @@ fn fit_glm_gamma_inverse_matches_r() {
         },
     );
     assert!(f.converged(), "gamma-inverse GLM must converge");
-    let disp_rel = (f.dispersion - REF_DISP).abs() / REF_DISP;
-    assert!(
-        disp_rel < SE_REL_DISPERSION,
-        "φ = {} vs R {REF_DISP}",
-        f.dispersion
-    );
-    assert!(
-        (f.loglik - REF_LOGLIK).abs() < 1e-8,
-        "loglik {} vs R {REF_LOGLIK}",
-        f.loglik
-    );
-    for j in 0..p {
-        assert!(
-            (f.beta[j] - REF_BETA[j]).abs() / REF_BETA[j].abs() < 1e-3,
-            "β[{j}] = {} vs R {}",
-            f.beta[j],
-            REF_BETA[j]
-        );
-        let se_rel = (f.se[j] - REF_SE[j]).abs() / REF_SE[j];
-        assert!(
-            se_rel < SE_REL_DISPERSION,
-            "se[{j}] = {} vs R {}",
-            f.se[j],
-            REF_SE[j]
-        );
-    }
+    assert_no_se_with_ref_error(&[f.dispersion], &[REF_DISP], R_DISP_STOP_REL, "φ̂ vs R");
+    assert_loglik_not_worse(f.loglik, REF_LOGLIK, "loglik vs R");
+    assert_within_se(&f.beta, &REF_BETA, &REF_SE, "β vs R");
+    assert_no_se_with_ref_error(&f.se, &REF_SE, R_SE_STOP_REL, "se vs R");
 }
 
 /// Gamma(log) GLM with a per-row offset, vs R `glm(Gamma("log"),
@@ -1950,6 +1746,8 @@ fn fit_glm_gamma_offset_matches_r() {
     //   `fit_glm_gamma_weighted_matches_r` (unweighted here, so it equals R's own)
     const REF_BETA: [f64; 3] = [0.200540179916345, 0.569394040617305, 0.455205206563064];
     const REF_SE: [f64; 3] = [0.0828872899140855, 0.0603906433037824, 0.1214254383261718];
+    const R_SE_STOP_REL: f64 = 7.05e-7;
+    const R_DISP_STOP_REL: f64 = 1.41e-6;
     const REF_DISP: f64 = 1.0556349151192;
     const REF_LOGLIK: f64 = -495.620364037027;
     let (x, y, n) = sim_gamma_xy();
@@ -1977,32 +1775,10 @@ fn fit_glm_gamma_offset_matches_r() {
         },
     );
     assert!(f.converged(), "gamma GLM with offset must converge");
-    let disp_rel = (f.dispersion - REF_DISP).abs() / REF_DISP;
-    assert!(
-        disp_rel < SE_REL_DISPERSION,
-        "φ = {} vs R {REF_DISP}",
-        f.dispersion
-    );
-    for j in 0..p {
-        assert!(
-            (f.beta[j] - REF_BETA[j]).abs() / REF_BETA[j].abs() < 1e-3,
-            "β[{j}] = {} vs R {}",
-            f.beta[j],
-            REF_BETA[j]
-        );
-        let se_rel = (f.se[j] - REF_SE[j]).abs() / REF_SE[j];
-        assert!(
-            se_rel < SE_REL_DISPERSION,
-            "se[{j}] = {} vs R {}",
-            f.se[j],
-            REF_SE[j]
-        );
-    }
-    assert!(
-        (f.loglik - REF_LOGLIK).abs() < 1e-3,
-        "loglik {} vs R {REF_LOGLIK}",
-        f.loglik
-    );
+    assert_no_se_with_ref_error(&[f.dispersion], &[REF_DISP], R_DISP_STOP_REL, "φ̂ vs R");
+    assert_within_se(&f.beta, &REF_BETA, &REF_SE, "β vs R");
+    assert_no_se_with_ref_error(&f.se, &REF_SE, R_SE_STOP_REL, "se vs R");
+    assert_loglik_not_worse(f.loglik, REF_LOGLIK, "loglik vs R");
 }
 
 /// `y ~ 1 + x + grp` design from the committed `sim_igauss.csv` (y,x,grp);
@@ -2053,28 +1829,18 @@ fn fit_glm_igauss_matches_r() {
     );
     assert!(f.converged(), "igauss-log GLM must converge");
     // The fitted means are the log link's inverse at the converged η.
-    for (i, &mu) in f.fitted.iter().enumerate() {
-        let eta: f64 = (0..p).map(|j| f.beta[j] * x[i * p + j]).sum();
-        let want = eta.exp();
-        assert!((mu - want).abs() / want < 1e-9, "μ[{i}] = {mu} vs {want}");
-    }
-    let disp_rel = (f.dispersion - REF_DISP).abs() / REF_DISP;
-    assert!(disp_rel < 5e-3, "φ = {} vs R {REF_DISP}", f.dispersion);
-    for j in 0..p {
-        assert!(
-            (f.beta[j] - REF_BETA[j]).abs() / REF_BETA[j].abs() < 1e-3,
-            "β[{j}] = {} vs R {}",
-            f.beta[j],
-            REF_BETA[j]
-        );
-        let se_rel = (f.se[j] - REF_SE[j]).abs() / REF_SE[j];
-        assert!(
-            se_rel < SE_REL_DISPERSION,
-            "se[{j}] = {} vs R {}",
-            f.se[j],
-            REF_SE[j]
-        );
-    }
+    let want: Vec<f64> = (0..n)
+        .map(|i| (0..p).map(|j| f.beta[j] * x[i * p + j]).sum::<f64>().exp())
+        .collect();
+    assert_exact(&f.fitted, &want, 1.0, "μ vs exp(Xβ̂)");
+    assert_no_se_with_ref_error(
+        &[f.dispersion],
+        &[REF_DISP],
+        IGAUSS_LOG_R_DISP_STOP_REL,
+        "φ̂ vs R",
+    );
+    assert_within_se(&f.beta, &REF_BETA, &REF_SE, "β vs R");
+    assert_no_se_with_ref_error(&f.se, &REF_SE, IGAUSS_LOG_R_SE_STOP_REL, "se vs R");
 }
 
 /// Inverse-Gaussian GLM, 1/μ² link, gated against frozen R
@@ -2108,23 +1874,9 @@ fn fit_glm_igauss_inverse_squared_matches_r() {
         },
     );
     assert!(f.converged(), "igauss-inverse_squared GLM must converge");
-    let disp_rel = (f.dispersion - REF_DISP).abs() / REF_DISP;
-    assert!(disp_rel < 5e-3, "φ = {} vs R {REF_DISP}", f.dispersion);
-    for j in 0..p {
-        assert!(
-            (f.beta[j] - REF_BETA[j]).abs() / REF_BETA[j].abs() < 1e-3,
-            "β[{j}] = {} vs R {}",
-            f.beta[j],
-            REF_BETA[j]
-        );
-        let se_rel = (f.se[j] - REF_SE[j]).abs() / REF_SE[j];
-        assert!(
-            se_rel < SE_REL_DISPERSION,
-            "se[{j}] = {} vs R {}",
-            f.se[j],
-            REF_SE[j]
-        );
-    }
+    assert_no_se(&[f.dispersion], &[REF_DISP], "φ̂ vs R");
+    assert_within_se(&f.beta, &REF_BETA, &REF_SE, "β vs R");
+    assert_no_se(&f.se, &REF_SE, "se vs R");
 }
 
 /// Inverse-Gaussian `1/μ²` on data where the first Fisher step from μ₀ = y,
@@ -2183,13 +1935,9 @@ fn fit_glm_igauss_inverse_squared_halves_a_first_step_out_of_the_domain() {
     };
     let x: Vec<f64> = rows.iter().flat_map(|r| [1.0, r[1], r[2]]).collect();
     let f = fit(&x, 3);
-    assert!(
-        f.converged() && (f.loglik - REF_LOGLIK).abs() < 1e-6,
-        "converged = {}, loglik {} (β = {:?}); the maximum is {REF_LOGLIK}",
-        f.converged(),
-        f.loglik,
-        f.beta
-    );
+    assert!(f.converged(), "loglik {} (β = {:?})", f.loglik, f.beta);
+    // R ran to epsilon 1e-14: an optimum glmm cannot beat, so two-sided.
+    assert_dev_close(-2.0 * f.loglik, -2.0 * REF_LOGLIK, "loglik vs R's maximum");
     let x: Vec<f64> = rows.iter().flat_map(|r| [r[1], r[2]]).collect();
     let f = fit(&x, 2);
     assert!(
@@ -2238,14 +1986,13 @@ fn fit_glm_reciprocal_links_converge_in_tiny_response_units() {
         let base = fit_at(1.0);
         let f = fit_at(c);
         assert!(f.converged(), "{family:?}, y·{c:e}: must converge");
-        for j in 0..3 {
-            let b = f.beta[j] * c.powi(k);
-            assert!(
-                (b - base.beta[j]).abs() / base.beta[j].abs() < 1e-10,
-                "{family:?}, y·{c:e}: β[{j}]·c^{k} = {b} vs {}",
-                base.beta[j]
-            );
-        }
+        let b: Vec<f64> = f.beta.iter().map(|b| b * c.powi(k)).collect();
+        assert_exact(
+            &b,
+            &base.beta,
+            1.0,
+            &format!("{family:?}, y·{c:e}: β·c^{k}"),
+        );
     }
 }
 
@@ -2306,14 +2053,10 @@ fn fit_glm_igauss_log_halves_a_runaway_step_to_the_maximum() {
         .zip(&f.fitted)
         .map(|(&yi, &mu)| (yi - mu) * (yi - mu) / (yi * mu * mu))
         .sum();
-    assert!(
-        (dev - REF_DEV).abs() / REF_DEV < 1e-9,
-        "deviance {dev} vs optim {REF_DEV}"
-    );
-    for (j, &r) in REF_BETA.iter().enumerate() {
-        let rel = (f.beta[j] - r).abs() / r.abs();
-        assert!(rel < 1e-5, "β[{j}] = {} vs optim {r}", f.beta[j]);
-    }
+    // optim ran to reltol 1e-16: an optimum glmm cannot beat, so two-sided.
+    assert_dev_close(dev, REF_DEV, "deviance vs optim");
+    // The optim reference has no SEs, so β is gated in units of glmm's own SE.
+    assert_within_se(&f.beta, &REF_BETA, &f.se, "β vs optim");
 }
 
 /// Gamma `1/μ` and inverse-Gaussian `1/μ²` with no intercept but a column
@@ -2396,14 +2139,13 @@ fn fit_glm_reciprocal_links_without_intercept_seed_on_a_positive_column() {
             },
         );
         assert!(f.converged(), "{family:?}: must converge; β = {:?}", f.beta);
-        for (j, &r) in ref_beta.iter().enumerate() {
-            let rel = (f.beta[j] - r).abs() / r.abs();
-            assert!(
-                rel < 1e-6,
-                "{family:?}: β[{j}] = {} vs optim {r}",
-                f.beta[j]
-            );
-        }
+        // The optim reference has no SEs, so β is gated in units of glmm's own SE.
+        assert_within_se(
+            &f.beta,
+            &ref_beta,
+            &f.se,
+            &format!("{family:?}: β vs optim"),
+        );
     }
 }
 
@@ -2485,14 +2227,10 @@ fn fit_glm_igauss_log_slow_fisher_surface_reaches_the_maximum() {
         .zip(&f.fitted)
         .map(|(&yi, &mu)| (yi - mu) * (yi - mu) / (yi * mu * mu))
         .sum();
-    assert!(
-        (dev - REF_DEV).abs() / REF_DEV < 1e-9,
-        "deviance {dev} vs optim {REF_DEV}"
-    );
-    for (j, &r) in REF_BETA.iter().enumerate() {
-        let rel = (f.beta[j] - r).abs() / r.abs();
-        assert!(rel < 1e-6, "β[{j}] = {} vs optim {r}", f.beta[j]);
-    }
+    // optim ran to reltol 1e-16: an optimum glmm cannot beat, so two-sided.
+    assert_dev_close(dev, REF_DEV, "deviance vs optim");
+    // The optim reference has no SEs, so β is gated in units of glmm's own SE.
+    assert_within_se(&f.beta, &REF_BETA, &f.se, "β vs optim");
 }
 
 /// Inverse-Gaussian(log) GLM with a per-row offset, vs R
@@ -2509,6 +2247,8 @@ fn fit_glm_igauss_offset_matches_r() {
     //   print(logLik(fi), digits = 15)
     const REF_BETA: [f64; 3] = [0.1538085257325026, 0.0622414458057679, 0.0737976388898105];
     const REF_SE: [f64; 3] = [0.0220286758020475, 0.0158884686612027, 0.0317295003334939];
+    const R_SE_STOP_REL: f64 = 1.55e-5;
+    const R_DISP_STOP_REL: f64 = 8.31e-6;
     const REF_DISP: f64 = 0.314469305573548;
     const REF_LOGLIK: f64 = -2458.48472319725;
     let (x, y, n) = sim_igauss_xy();
@@ -2536,28 +2276,10 @@ fn fit_glm_igauss_offset_matches_r() {
         },
     );
     assert!(f.converged(), "igauss GLM with offset must converge");
-    let disp_rel = (f.dispersion - REF_DISP).abs() / REF_DISP;
-    assert!(disp_rel < 5e-3, "φ = {} vs R {REF_DISP}", f.dispersion);
-    for j in 0..p {
-        assert!(
-            (f.beta[j] - REF_BETA[j]).abs() / REF_BETA[j].abs() < 1e-3,
-            "β[{j}] = {} vs R {}",
-            f.beta[j],
-            REF_BETA[j]
-        );
-        let se_rel = (f.se[j] - REF_SE[j]).abs() / REF_SE[j];
-        assert!(
-            se_rel < SE_REL_DISPERSION,
-            "se[{j}] = {} vs R {}",
-            f.se[j],
-            REF_SE[j]
-        );
-    }
-    assert!(
-        (f.loglik - REF_LOGLIK).abs() < 1e-3,
-        "loglik {} vs R {REF_LOGLIK}",
-        f.loglik
-    );
+    assert_no_se_with_ref_error(&[f.dispersion], &[REF_DISP], R_DISP_STOP_REL, "φ̂ vs R");
+    assert_within_se(&f.beta, &REF_BETA, &REF_SE, "β vs R");
+    assert_no_se_with_ref_error(&f.se, &REF_SE, R_SE_STOP_REL, "se vs R");
+    assert_loglik_not_worse(f.loglik, REF_LOGLIK, "loglik vs R");
 }
 
 /// `Dispersion::Fixed(v)` holds φ=v fixed (skips the ML estimate) and
@@ -2583,8 +2305,8 @@ fn fit_glm_gamma_fixed_dispersion_scales_se() {
     let f1 = fit_cold(&x, &y, n, p, &model, &GroupIds::default(), &opts(1.0));
     let f2 = fit_cold(&x, &y, n, p, &model, &GroupIds::default(), &opts(2.0));
     assert!(f1.converged() && f2.converged());
-    assert!((f2.dispersion - 2.0).abs() < 1e-12, "held φ must be 2.0");
-    assert!((f1.dispersion - 1.0).abs() < 1e-12);
+    assert_exact(&[f2.dispersion], &[2.0], 1.0, "held φ = 2");
+    assert_exact(&[f1.dispersion], &[1.0], 1.0, "held φ = 1");
     // logLik is evaluated at the held φ: holding the ML φ̂ (`free.dispersion`
     // is the Pearson moment, a different value — see
     // validation/goldens/sim_gamma_glm_ml.json) reproduces the free fit's
@@ -2611,23 +2333,16 @@ fn fit_glm_gamma_fixed_dispersion_scales_se() {
         &GroupIds::default(),
         &opts(ML_PHI_HAT),
     );
-    assert!(
-        (at_hat.loglik - free.loglik).abs() < 1e-9 * free.loglik.abs(),
-        "loglik at the held φ̂ {} vs the free fit's {}",
-        at_hat.loglik,
-        free.loglik
+    assert_dev_close(
+        -2.0 * at_hat.loglik,
+        -2.0 * free.loglik,
+        "loglik at the held φ̂ vs the free fit's",
     );
     assert!(f1.loglik < free.loglik && f2.loglik < free.loglik);
-    for j in 0..p {
-        assert!((f1.beta[j] - f2.beta[j]).abs() < 1e-12, "β φ-independent");
-        // SE(φ=2) = √2 · SE(φ=1) exactly (same (XᵀWX)⁻¹, different √φ).
-        assert!(
-            (f2.se[j] - 2.0_f64.sqrt() * f1.se[j]).abs() < 1e-12,
-            "se ratio at j={j}: {} vs {}",
-            f2.se[j],
-            2.0_f64.sqrt() * f1.se[j]
-        );
-    }
+    assert_exact(&f1.beta, &f2.beta, 1.0, "β φ-independent");
+    // SE(φ=2) = √2 · SE(φ=1) exactly (same (XᵀWX)⁻¹, different √φ).
+    let se2: Vec<f64> = f1.se.iter().map(|s| 2.0_f64.sqrt() * s).collect();
+    assert_exact(&f2.se, &se2, 1.0, "se ratio √2");
 }
 
 /// `Family::Gamma { .. } | Family::InverseGaussian { .. }` share one
@@ -2654,18 +2369,12 @@ fn fit_glm_igauss_fixed_dispersion_scales_se() {
     let f1 = fit_cold(&x, &y, n, p, &model, &GroupIds::default(), &opts(1.0));
     let f2 = fit_cold(&x, &y, n, p, &model, &GroupIds::default(), &opts(2.0));
     assert!(f1.converged() && f2.converged());
-    assert!((f2.dispersion - 2.0).abs() < 1e-12, "held φ must be 2.0");
-    assert!((f1.dispersion - 1.0).abs() < 1e-12);
-    for j in 0..p {
-        assert!((f1.beta[j] - f2.beta[j]).abs() < 1e-12, "β φ-independent");
-        // SE(φ=2) = √2 · SE(φ=1) exactly (same (XᵀWX)⁻¹, different √φ).
-        assert!(
-            (f2.se[j] - 2.0_f64.sqrt() * f1.se[j]).abs() < 1e-12,
-            "se ratio at j={j}: {} vs {}",
-            f2.se[j],
-            2.0_f64.sqrt() * f1.se[j]
-        );
-    }
+    assert_exact(&[f2.dispersion], &[2.0], 1.0, "held φ = 2");
+    assert_exact(&[f1.dispersion], &[1.0], 1.0, "held φ = 1");
+    assert_exact(&f1.beta, &f2.beta, 1.0, "β φ-independent");
+    // SE(φ=2) = √2 · SE(φ=1) exactly (same (XᵀWX)⁻¹, different √φ).
+    let se2: Vec<f64> = f1.se.iter().map(|s| 2.0_f64.sqrt() * s).collect();
+    assert_exact(&f2.se, &se2, 1.0, "se ratio √2");
     // `loglik` must actually READ the held φ, not silently profile its own
     // `D/n` regardless of what is held — reconstruct D independently from the
     // converged means and check the closed form at both held values.
@@ -2676,17 +2385,11 @@ fn fit_glm_igauss_fixed_dispersion_scales_se() {
     let expect_ll = |phi: f64| {
         -0.5 * (dev / phi + n as f64 * (2.0 * std::f64::consts::PI * phi).ln() + 3.0 * ln_y)
     };
-    assert!(
-        (f1.loglik - expect_ll(1.0)).abs() < 1e-6 * expect_ll(1.0).abs(),
-        "loglik(φ=1) {} vs closed form {}",
-        f1.loglik,
-        expect_ll(1.0)
-    );
-    assert!(
-        (f2.loglik - expect_ll(2.0)).abs() < 1e-6 * expect_ll(2.0).abs(),
-        "loglik(φ=2) {} vs closed form {}",
-        f2.loglik,
-        expect_ll(2.0)
+    assert_exact(
+        &[f1.loglik, f2.loglik],
+        &[expect_ll(1.0), expect_ll(2.0)],
+        1.0,
+        "loglik(φ = 1, 2) vs closed form",
     );
     // Pinned against R (`sim_igauss`'s design, μ̂ from this fit's own `f1.fitted`):
     //   sum(statmod::dinvgauss(y, mean = mu_hat, dispersion = 1, log = TRUE))
@@ -2696,21 +2399,15 @@ fn fit_glm_igauss_fixed_dispersion_scales_se() {
     // extra df) is 5713.660701935994.
     const REF_LOGLIK_PHI1: f64 = -2853.830350967997;
     const REF_LOGLIK_PHI2: f64 = -3389.827736208988;
-    assert!(
-        (f1.loglik - REF_LOGLIK_PHI1).abs() < 1e-6,
-        "loglik(φ=1) {} vs R {REF_LOGLIK_PHI1}",
-        f1.loglik
-    );
-    assert!(
-        (f2.loglik - REF_LOGLIK_PHI2).abs() < 1e-6,
-        "loglik(φ=2) {} vs R {REF_LOGLIK_PHI2}",
-        f2.loglik
-    );
+    // R evaluates the density at this fit's own μ̂, so the comparison is
+    // two-sided: glmm cannot beat an evaluation at its own point.
+    assert_dev_close(-2.0 * f1.loglik, -2.0 * REF_LOGLIK_PHI1, "loglik(φ=1) vs R");
+    assert_dev_close(-2.0 * f2.loglik, -2.0 * REF_LOGLIK_PHI2, "loglik(φ=2) vs R");
     const REF_AIC_PHI1: f64 = 5713.660701935994;
-    assert!(
-        (-2.0 * f1.loglik + 2.0 * f1.df as f64 - REF_AIC_PHI1).abs() < 1e-6,
-        "AIC(φ=1) {} vs R {REF_AIC_PHI1}",
-        -2.0 * f1.loglik + 2.0 * f1.df as f64
+    assert_dev_close(
+        -2.0 * f1.loglik + 2.0 * f1.df as f64,
+        REF_AIC_PHI1,
+        "AIC(φ=1) vs R",
     );
     assert!(
         f1.loglik != f2.loglik,
@@ -2725,6 +2422,7 @@ fn fit_glm_igauss_fixed_dispersion_scales_se() {
 #[test]
 fn fit_glm_nb_matches_mass() {
     const REF_BETA: [f64; 3] = [0.144166077871857, 0.619826870647895, 0.633686899496841];
+    const R_SE_STOP_REL: f64 = 3.39e-9;
     const REF_SE: [f64; 3] = [0.120690561977139, 0.0756442004078213, 0.155714256322938];
     const REF_THETA: f64 = 1.01052181546876;
     // sim_nb.csv: cluster,x,grp,y (y integer counts).
@@ -2760,27 +2458,14 @@ fn fit_glm_nb_matches_mass() {
         },
     );
     assert!(f.converged(), "NB GLM must converge");
-    let th_rel = (f.dispersion - REF_THETA).abs() / REF_THETA;
-    assert!(
-        th_rel < 2e-2,
-        "θ̂ = {} vs MASS {REF_THETA} (rel {th_rel})",
-        f.dispersion
+    assert_no_se_with_ref_error(
+        &[f.dispersion],
+        &[REF_THETA],
+        NB_MASS_R_THETA_STOP_REL,
+        "θ̂ vs MASS",
     );
-    for j in 0..p {
-        assert!(
-            (f.beta[j] - REF_BETA[j]).abs() / REF_BETA[j].abs() < 1e-3,
-            "β[{j}] = {} vs MASS {}",
-            f.beta[j],
-            REF_BETA[j]
-        );
-        let se_rel = (f.se[j] - REF_SE[j]).abs() / REF_SE[j];
-        assert!(
-            se_rel < SE_REL_DISPERSION,
-            "se[{j}] = {} vs MASS {}",
-            f.se[j],
-            REF_SE[j]
-        );
-    }
+    assert_within_se(&f.beta, &REF_BETA, &REF_SE, "β vs MASS");
+    assert_no_se_with_ref_error(&f.se, &REF_SE, R_SE_STOP_REL, "se vs MASS");
 }
 
 /// Weighted negative-binomial GLM vs `MASS::glm.nb(weights=)`. Convention:
@@ -2820,6 +2505,7 @@ fn fit_glm_nb_weighted_matches_mass() {
         1.0, 0.0, 0.0, 7.0, 1.0, 2.0,
     ];
     const REF_BETA: [f64; 2] = [0.448681810160982, 0.593940842956464];
+    const R_SE_STOP_REL: f64 = 3.25e-10;
     const REF_SE: [f64; 2] = [0.119405783091442, 0.112801176259142];
     const REF_THETA: f64 = 1.23453054082489;
     let n = 60;
@@ -2851,35 +2537,13 @@ fn fit_glm_nb_weighted_matches_mass() {
         &opts,
     );
     assert!(f.converged(), "weighted NB GLM must converge");
-    for j in 0..p {
-        assert!(
-            (f.beta[j] - REF_BETA[j]).abs() / REF_BETA[j].abs() < 1e-3,
-            "β[{j}] = {} vs MASS {}",
-            f.beta[j],
-            REF_BETA[j]
-        );
-        let se_rel = (f.se[j] - REF_SE[j]).abs() / REF_SE[j];
-        assert!(
-            se_rel < SE_REL_DISPERSION,
-            "se[{j}] = {} vs MASS {}",
-            f.se[j],
-            REF_SE[j]
-        );
-    }
-    let th_rel = (f.dispersion - REF_THETA).abs() / REF_THETA;
-    assert!(
-        th_rel < 1e-4,
-        "θ̂ = {} vs MASS {REF_THETA} (rel {th_rel})",
-        f.dispersion
-    );
+    assert_within_se(&f.beta, &REF_BETA, &REF_SE, "β vs MASS");
+    assert_no_se_with_ref_error(&f.se, &REF_SE, R_SE_STOP_REL, "se vs MASS");
+    assert_no_se(&[f.dispersion], &[REF_THETA], "θ̂ vs MASS");
     // logLik(f)/df from the same R run (`logLik.glm` on the glm.nb fit) — the
     // full NB density including the −lnΓ(yᵢ+1) count terms, weighted.
     const REF_LOGLIK: f64 = -220.733217667106;
-    assert!(
-        (f.loglik - REF_LOGLIK).abs() < 5e-4,
-        "loglik {} vs MASS {REF_LOGLIK}",
-        f.loglik
-    );
+    assert_loglik_not_worse(f.loglik, REF_LOGLIK, "loglik vs MASS");
     assert_eq!(f.df, 3); // β0, β1, θ
 }
 
@@ -2935,34 +2599,15 @@ fn fit_glm_nb_two_cycle_is_damped_to_the_mle() {
     };
     let f = fit_glm(family, 0.5, &x, &y, None, None, n, p, &opts);
     assert!(f.converged(), "damped IRLS must converge");
-    // Bands are 2 × the measured gap (β 1.14e-5, loglik 3.3e-12 relative). The
-    // halved steps converge linearly, so the relative-deviance stopping rule
-    // leaves more β residual than on an undamped fit: the deviance is flat to
-    // 1e-12 over that β gap (β₁ = 0.08 against an SE of 0.40). The step-halving
-    // on a deviance increase catches the rising two-cycle before the period-2
-    // detector does. The SEs sit 6e-11 away.
-    for j in 0..p {
-        let rel = (f.beta[j] - REF_BETA[j]).abs() / REF_BETA[j].abs();
-        assert!(
-            rel < 2.3e-5,
-            "β[{j}] = {} vs R {} (rel {rel:e})",
-            f.beta[j],
-            REF_BETA[j]
-        );
-        let se_rel = (f.se[j] - REF_SE[j]).abs() / REF_SE[j];
-        assert!(
-            se_rel < SE_REL_PHI1,
-            "se[{j}] = {} vs R {}",
-            f.se[j],
-            REF_SE[j]
-        );
-    }
-    let ll_rel = (f.loglik - REF_LOGLIK).abs() / REF_LOGLIK.abs();
-    assert!(
-        ll_rel < 7e-12,
-        "loglik {} vs R {REF_LOGLIK} (rel {ll_rel:e})",
-        f.loglik
-    );
+    // The halved steps converge linearly, so the relative-deviance stopping
+    // rule leaves more β residual than on an undamped fit: the deviance is
+    // flat along that residual (β₁ = 0.08 against an SE of 0.40). The
+    // step-halving on a deviance increase catches the rising two-cycle before
+    // the period-2 detector does.
+    assert_within_se(&f.beta, &REF_BETA, &REF_SE, "β vs R");
+    assert_no_se(&f.se, &REF_SE, "se vs R");
+    // R's 100 Newton steps reach the MLE to round-off: two-sided.
+    assert_dev_close(-2.0 * f.loglik, -2.0 * REF_LOGLIK, "loglik vs R");
 }
 
 /// NB GLM with a per-row offset has no R oracle (`MASS::glm.nb` takes no
@@ -3023,26 +2668,20 @@ fn fit_glm_nb_constant_offset_shifts_intercept() {
         base.converged() && shifted.converged(),
         "NB fits must converge"
     );
-    assert!(
-        (shifted.beta[0] - (base.beta[0] - c)).abs() < 2e-3,
-        "intercept {} vs base {} − {c}",
-        shifted.beta[0],
-        base.beta[0]
+    // Each fit runs its own θ search, so these are two searches on one model.
+    let mut want = base.beta.clone();
+    want[0] -= c;
+    assert_within_se_own(
+        &shifted.beta,
+        &want,
+        &base.se,
+        "β vs the base fit, intercept shifted by −c",
     );
-    for j in 1..p {
-        assert!(
-            (shifted.beta[j] - base.beta[j]).abs() < 2e-3,
-            "β[{j}] shifted {} vs base {}",
-            shifted.beta[j],
-            base.beta[j]
-        );
-    }
     // θ̂ is offset-invariant: the shape depends on the (unchanged) fitted means.
-    assert!(
-        (shifted.dispersion - base.dispersion).abs() / base.dispersion < 1e-2,
-        "θ̂ shifted {} vs base {}",
-        shifted.dispersion,
-        base.dispersion
+    assert_no_se(
+        &[shifted.dispersion],
+        &[base.dispersion],
+        "θ̂ vs the base fit",
     );
 }
 
@@ -3063,11 +2702,11 @@ fn nb_edge_data(csv: &str) -> (Vec<f64>, Vec<f64>, usize) {
     (x, y, n)
 }
 
-/// Fit the NB GLM on an edge dataset and gate against the frozen MASS
-/// reference (β rel 1e-3, SE rel `SE_REL_DISPERSION` — the
-/// `fit_glm_nb_matches_mass` bands). Returns the fit so the caller can pin its
-/// edge-specific θ̂ assertions. Shared by the two θ-bracket-edge tests.
-fn nb_edge_fit(csv: &str, ref_beta: &[f64; 3], ref_se: &[f64; 3]) -> Fit {
+/// Fit the NB GLM on an edge dataset and gate β and SE against the frozen
+/// MASS reference, whose SEs carry `ref_se_err` (an `R_*_STOP_REL`). Returns
+/// the fit so the caller can pin its edge-specific θ̂ assertions. Shared by
+/// the two θ-bracket-edge tests.
+fn nb_edge_fit(csv: &str, ref_beta: &[f64; 3], ref_se: &[f64; 3], ref_se_err: f64) -> Fit {
     let (x, y, n) = nb_edge_data(csv);
     let model = ModelSpec {
         family: Family::NegativeBinomial {
@@ -3088,21 +2727,8 @@ fn nb_edge_fit(csv: &str, ref_beta: &[f64; 3], ref_se: &[f64; 3]) -> Fit {
         },
     );
     assert!(f.converged(), "NB edge GLM must converge");
-    for j in 0..3 {
-        assert!(
-            (f.beta[j] - ref_beta[j]).abs() / ref_beta[j].abs() < 1e-3,
-            "β[{j}] = {} vs MASS {}",
-            f.beta[j],
-            ref_beta[j]
-        );
-        let se_rel = (f.se[j] - ref_se[j]).abs() / ref_se[j];
-        assert!(
-            se_rel < SE_REL_DISPERSION,
-            "se[{j}] = {} vs MASS {}",
-            f.se[j],
-            ref_se[j]
-        );
-    }
+    assert_within_se(&f.beta, ref_beta, ref_se, "β vs MASS");
+    assert_no_se_with_ref_error(&f.se, ref_se, ref_se_err, "se vs MASS");
     f
 }
 
@@ -3117,10 +2743,13 @@ fn fit_glm_nb_theta_low_edge_matches_mass() {
     const REF_BETA: [f64; 3] = [0.392948589321679, -1.19642377752834, 0.820910978622294];
     const REF_SE: [f64; 3] = [1.12744374740952, 0.781254798362756, 1.57118324159906];
     const REF_THETA: f64 = 0.00409762150621296;
+    const R_SE_STOP_REL: f64 = 3.36e-5;
+    const R_THETA_STOP_REL: f64 = 6.65e-5;
     let f = nb_edge_fit(
         include_str!("../../../validation/data/simulated/sim_nb_lowtheta.csv"),
         &REF_BETA,
         &REF_SE,
+        R_SE_STOP_REL,
     );
     assert!(
         f.dispersion > crate::consts::NB_THETA_LO && f.dispersion < 1e-2,
@@ -3135,12 +2764,7 @@ fn fit_glm_nb_theta_low_edge_matches_mass() {
         "an interior shape carries no limit note, notes {:?}",
         f.diagnostics.notes
     );
-    let th_rel = (f.dispersion - REF_THETA).abs() / REF_THETA;
-    assert!(
-        th_rel < 2e-2,
-        "θ̂ = {} vs MASS {REF_THETA} (rel {th_rel})",
-        f.dispersion
-    );
+    assert_no_se_with_ref_error(&[f.dispersion], &[REF_THETA], R_THETA_STOP_REL, "θ̂ vs MASS");
 }
 
 /// θ-bracket HIGH edge: near-Poisson NB GLM (θ̂ ≈ 5.3e2, pushed toward
@@ -3151,8 +2775,8 @@ fn fit_glm_nb_theta_low_edge_matches_mass() {
 /// IRLS cold-start divergence; both constraints are documented at the
 /// generator, `validation/tools/prep/export_data.R`). The profile is nearly flat in θ up
 /// here, yet both engines maximise the same profile on the same data, so
-/// θ̂ still gates at 1e-2 (measured ~2e-9); β/SE stay at the standard bands
-/// (β is θ-insensitive near the Poisson limit). The oracle is sacred.
+/// θ̂ is gated like β and SE (β is θ-insensitive near the Poisson limit).
+/// The oracle is sacred.
 #[test]
 fn fit_glm_nb_theta_high_edge_matches_mass() {
     const REF_BETA: [f64; 3] = [2.00540691601978, 0.596522354278958, 0.385922258588444];
@@ -3166,6 +2790,8 @@ fn fit_glm_nb_theta_high_edge_matches_mass() {
         include_str!("../../../validation/data/simulated/sim_nb_hightheta.csv"),
         &REF_BETA,
         &REF_SE,
+        // The tight refit reproduces these SEs to round-off.
+        0.0,
     );
     // Sane boundary behavior: large but interior (not clamped at NB_THETA_HI).
     assert!(
@@ -3181,24 +2807,18 @@ fn fit_glm_nb_theta_high_edge_matches_mass() {
         "an interior shape carries no limit note, notes {:?}",
         f.diagnostics.notes
     );
-    let th_rel = (f.dispersion - REF_THETA).abs() / REF_THETA;
-    assert!(
-        th_rel < 1e-2,
-        "θ̂ = {} vs MASS {REF_THETA} (rel {th_rel})",
-        f.dispersion
-    );
+    assert_no_se(&[f.dispersion], &[REF_THETA], "θ̂ vs MASS");
 }
 
-/// An NB(log) GLM through the matrix door with default options, and its
-/// |ln θ̂ − ln `limit`|.
-fn nb_glm_at(x: &[f64], y: &[f64], p: usize, limit: f64) -> (Fit, f64) {
+/// An NB(log) GLM through the matrix door with default options.
+fn nb_glm_at(x: &[f64], y: &[f64], p: usize) -> Fit {
     let model = ModelSpec {
         family: Family::NegativeBinomial {
             link: NegBinomialLink::Log,
         },
         re: None,
     };
-    let f = fit_cold(
+    fit_cold(
         x,
         y,
         y.len(),
@@ -3206,9 +2826,7 @@ fn nb_glm_at(x: &[f64], y: &[f64], p: usize, limit: f64) -> (Fit, f64) {
         &model,
         &GroupIds::default(),
         &FitOptions::default(),
-    );
-    let gap = (f.dispersion.ln() - limit.ln()).abs();
-    (f, gap)
+    )
 }
 
 /// Near-Poisson counts (`y = i mod 3 + 1`, variance below the mean): the
@@ -3219,9 +2837,13 @@ fn nb_glm_on_the_upper_shape_limit_carries_the_note() {
     let n = 40;
     let y: Vec<f64> = (0..n).map(|i| (i % 3) as f64 + 1.0).collect();
     let x: Vec<f64> = (0..n).flat_map(|i| [1.0, i as f64 / 40.0]).collect();
-    let (f, gap) = nb_glm_at(&x, &y, 2, crate::consts::NB_THETA_HI);
+    let f = nb_glm_at(&x, &y, 2);
     assert!(f.converged(), "the fit converges");
-    assert!(gap <= 1e-6, "θ̂ = {} must end on NB_THETA_HI", f.dispersion);
+    assert_no_se(
+        &[f.dispersion],
+        &[crate::consts::NB_THETA_HI],
+        "θ̂ ends on NB_THETA_HI",
+    );
     assert!(
         f.diagnostics.notes.iter().any(
             |n| matches!(n, Note::NbShapeAtLimit { limit } if *limit == crate::consts::NB_THETA_HI)
@@ -3236,10 +2858,8 @@ fn nb_glm_on_the_upper_shape_limit_carries_the_note() {
 /// maximum lies between 1e-6 and 1e-3, and the search reaches it. Reference:
 /// the base-R profile maximum printed by
 /// `validation/tools/prep/nb_tiny_shape_profile_reference.R` (manifest entry
-/// `nb_tiny_shape_profile`). Bands: θ̂ within 1e-6 relative (`NB_THETA_TOL`,
-/// the limit `optimize_nb_theta` states on θ̂'s distance from the joint
-/// maximum); loglik within 1e-9 absolute, since a 1e-6 relative error in θ̂
-/// and the IRLS stop move the loglik at second order only.
+/// `nb_tiny_shape_profile`). θ̂ is held to `NB_THETA_TOL` (1e-6 relative), the
+/// limit `optimize_nb_theta` states on θ̂'s distance from the joint maximum.
 #[test]
 fn nb_glm_tiny_shape_matches_the_base_r_profile() {
     const TINY_REF_THETA: f64 = 0.0005052793757600073;
@@ -3252,19 +2872,18 @@ fn nb_glm_tiny_shape_matches_the_base_r_profile() {
         x.extend([1.0, v[1]]);
     }
     assert_eq!(y.len(), 400);
-    let (f, _) = nb_glm_at(&x, &y, 2, crate::consts::NB_THETA_LO);
+    let f = nb_glm_at(&x, &y, 2);
     assert!(f.converged(), "the fit converges");
+    // ACCURACY, not a class band: `NB_THETA_TOL`, the limit
+    // `optimize_nb_theta` states on θ̂'s distance from the joint maximum.
     let th_rel = (f.dispersion / TINY_REF_THETA - 1.0).abs();
     assert!(
-        th_rel <= 1e-6,
+        th_rel <= super::glm::NB_THETA_TOL,
         "θ̂ = {} vs base R {TINY_REF_THETA} (rel {th_rel:e})",
         f.dispersion
     );
-    assert!(
-        (f.loglik - TINY_REF_LOGLIK).abs() <= 1e-9,
-        "loglik {} vs base R {TINY_REF_LOGLIK}",
-        f.loglik
-    );
+    // The base-R profile's log-likelihood is good to round-off: two-sided.
+    assert_dev_close(-2.0 * f.loglik, -2.0 * TINY_REF_LOGLIK, "loglik vs base R");
     assert!(
         !f.diagnostics
             .notes
@@ -3287,9 +2906,13 @@ fn nb_glm_on_the_lower_shape_limit_carries_the_note() {
     let mut y = vec![0.0; n];
     y[n - 1] = 1e9;
     let x = vec![1.0; n];
-    let (f, gap) = nb_glm_at(&x, &y, 1, crate::consts::NB_THETA_LO);
+    let f = nb_glm_at(&x, &y, 1);
     assert!(f.converged(), "the fit converges");
-    assert!(gap <= 1e-6, "θ̂ = {} must end on NB_THETA_LO", f.dispersion);
+    assert_no_se(
+        &[f.dispersion],
+        &[crate::consts::NB_THETA_LO],
+        "θ̂ ends on NB_THETA_LO",
+    );
     assert!(
         f.diagnostics.notes.iter().any(
             |n| matches!(n, Note::NbShapeAtLimit { limit } if *limit == crate::consts::NB_THETA_LO)
@@ -3303,9 +2926,8 @@ fn nb_glm_on_the_lower_shape_limit_carries_the_note() {
 /// `lnΓ(y+θ) − lnΓ(θ) − lnΓ(y+1) + θ·ln(θ/(θ+y)) + y·ln(y/(θ+y))`, against
 /// 50-digit values (mpmath `loggamma`) across the θ box and out to counts
 /// near 1e15. Its terms are of order `y·ln y` while the value is of order
-/// `ln y`, so formed term by term it keeps about 1e-5 absolute at `y = 1e10`;
-/// the band is 1e-12 absolute, the precision the NB marginal objective needs
-/// from each row.
+/// `ln y`, so formed term by term it keeps about 1e-5 absolute at `y = 1e10`,
+/// four decades outside the EXACT band.
 #[test]
 fn nb_saturated_loglik_is_accurate_at_any_count() {
     let nb = Family::NegativeBinomial {
@@ -3324,9 +2946,11 @@ fn nb_saturated_loglik_is_accurate_at_any_count() {
     ];
     for (y, theta, want) in refs {
         let got = crate::family::saturated_loglik(nb, theta, &[y], None);
-        assert!(
-            (got - want).abs() <= 1e-12,
-            "y = {y:e}, θ = {theta}: {got} vs 50-digit {want}"
+        assert_exact(
+            &[got],
+            &[want],
+            1.0,
+            &format!("y = {y:e}, θ = {theta}: vs 50-digit"),
         );
     }
 }
@@ -3349,10 +2973,14 @@ fn nb_saturated_loglik_grouped_matches_the_row_sum() {
             assert!(groups.windows(2).all(|g| g[0].0 < g[1].0), "ascending");
             let got = super::glm::nb_saturated_loglik_grouped(&groups, theta);
             let want = super::glm::nb_profile_loglik(&y, &y, theta, weights);
-            assert!(
-                (got - want).abs() <= 1e-13 * want.abs(),
-                "theta={theta}, weighted={}: grouped {got} vs rows {want}",
-                weights.is_some()
+            assert_exact(
+                &[got],
+                &[want],
+                1.0,
+                &format!(
+                    "theta={theta}, weighted={}: grouped vs rows",
+                    weights.is_some()
+                ),
             );
         }
         // One group at weight 1, every other at 0: the grouped sum is that
@@ -3463,33 +3091,27 @@ fn fit_glm_nb_outer_cap_semantics() {
     // One model, not two: β̂/SE are refit at the θ the fit reports, so a single
     // fixed-θ GLM at `f1.dispersion` (the test-only `fit_glm`, cold IRLS at
     // β = 0) reproduces them. The refit starts from the last round's β, so the
-    // two stop at different iterates of the same fit: 5e-7 apart here, against
-    // a fit left at the stale θ = 1e-3, whose β is far off.
+    // two stop at different iterates of the same fit and are compared as two
+    // searches, against a fit left at the stale θ = 1e-3, whose β is far off.
     assert!(f1.dispersion.is_finite());
     let family = Family::NegativeBinomial {
         link: NegBinomialLink::Log,
     };
     let at_theta = super::glm::fit_glm(family, f1.dispersion, &x, &y, None, None, n, p, &opts);
-    for j in 0..p {
-        assert!(
-            (f1.beta[j] - at_theta.beta[j]).abs() <= 1e-5 * at_theta.beta[j].abs(),
-            "β̂[{j}] {} must be the fit at the reported θ, {}",
-            f1.beta[j],
-            at_theta.beta[j]
-        );
-        assert!(
-            (f1.se[j] - at_theta.se[j]).abs() <= 1e-5 * at_theta.se[j],
-            "SE[{j}] {} must be the fit at the reported θ, {}",
-            f1.se[j],
-            at_theta.se[j]
-        );
-    }
+    assert_within_se_own(
+        &f1.beta,
+        &at_theta.beta,
+        &at_theta.se,
+        "β̂ vs the fit at the reported θ",
+    );
+    assert_no_se(&f1.se, &at_theta.se, "SE vs the fit at the reported θ");
     // Sanity: the uncapped path from the same seed reaches the MASS optimum
     // (`fit_glm_nb_matches_mass`'s reference θ̂).
-    assert!(
-        (full.dispersion - 1.01052181546876).abs() / 1.01052181546876 < 2e-2,
-        "full θ̂ = {} vs MASS 1.0105",
-        full.dispersion
+    assert_no_se_with_ref_error(
+        &[full.dispersion],
+        &[1.01052181546876],
+        NB_MASS_R_THETA_STOP_REL,
+        "full θ̂ vs MASS",
     );
 }
 
@@ -3505,6 +3127,7 @@ fn fit_glm_nb_outer_cap_semantics() {
 fn fit_glm_scale_variation_matches_r() {
     // From validation/goldens/sim_scale_logit_glm.json (estimates.beta / .se).
     const REF_BETA: [f64; 2] = [-0.311403810670574, 2.0819815005051];
+    const R_SE_STOP_REL: f64 = 1.29e-5;
     const REF_SE: [f64; 2] = [0.209439712908431, 0.268038942174326];
 
     // sim_scale_logit.csv cols: y,x,x_small,x_big
@@ -3550,22 +3173,18 @@ fn fit_glm_scale_variation_matches_r() {
         );
         let expect = [REF_BETA[0], REF_BETA[1] / scale];
         let expect_se = [REF_SE[0], REF_SE[1] / scale];
-        for j in 0..p {
-            let b_rel = (f.beta[j] - expect[j]).abs() / expect[j].abs();
-            assert!(
-                b_rel < 1e-3,
-                "scale {scale} β[{j}] = {} vs R {} (rel {b_rel})",
-                f.beta[j],
-                expect[j]
-            );
-            let se_rel = (f.se[j] - expect_se[j]).abs() / expect_se[j];
-            assert!(
-                se_rel < 1e-3,
-                "scale {scale} se[{j}] = {} vs R {} (rel {se_rel})",
-                f.se[j],
-                expect_se[j]
-            );
-        }
+        assert_within_se(
+            &f.beta,
+            &expect,
+            &expect_se,
+            &format!("scale {scale}: β vs R"),
+        );
+        assert_no_se_with_ref_error(
+            &f.se,
+            &expect_se,
+            R_SE_STOP_REL,
+            &format!("scale {scale}: se vs R"),
+        );
     }
 }
 
@@ -3729,6 +3348,7 @@ fn fit_glm_gamma_two_group_means_converge_on_an_ill_conditioned_gram() {
 fn fit_glm_gamma_inverse_small_mean_matches_r() {
     // From validation/goldens/sim_scale_gamma_inv_glm.json (SE at the Pearson φ̂).
     const REF_BETA: [f64; 2] = [99.8813244077148, -19.7574641575102];
+    const R_SE_STOP_REL: f64 = 3.35e-9;
     const REF_SE: [f64; 2] = [0.204076575867777, 0.711212166103063];
 
     let csv = include_str!("../../../validation/data/simulated/sim_scale_gamma_inv.csv");
@@ -3758,22 +3378,8 @@ fn fit_glm_gamma_inverse_small_mean_matches_r() {
         },
     );
     assert!(f.converged(), "small-mean Gamma inverse fit must converge");
-    for j in 0..2 {
-        let b_rel = (f.beta[j] - REF_BETA[j]).abs() / REF_BETA[j].abs();
-        assert!(
-            b_rel < 1e-3,
-            "β[{j}] = {} vs R {} (rel {b_rel})",
-            f.beta[j],
-            REF_BETA[j]
-        );
-        let se_rel = (f.se[j] - REF_SE[j]).abs() / REF_SE[j];
-        assert!(
-            se_rel < 1e-3,
-            "se[{j}] = {} vs R {} (rel {se_rel})",
-            f.se[j],
-            REF_SE[j]
-        );
-    }
+    assert_within_se(&f.beta, &REF_BETA, &REF_SE, "β vs R");
+    assert_no_se_with_ref_error(&f.se, &REF_SE, R_SE_STOP_REL, "se vs R");
 }
 
 /// Inverse-Gaussian precision weights: `wᵢ → c·wᵢ` leaves `loglik` invariant.
@@ -3786,7 +3392,7 @@ fn fit_glm_gamma_inverse_small_mean_matches_r() {
 /// checked too, as a sanity check alongside the loglik invariance this test
 /// targets. `glm::DEVIANCE_TOL`'s relative stopping rule is scale-free for
 /// `|deviance| ≫ 0.1` (true at every tested `c` here), so all three agree to
-/// 1e-9 relative at every tested `c` (see
+/// round-off at every tested `c` (see
 /// `fit_glm_gamma_weight_scale_invariant`'s doc for the mechanism). The
 /// data are 300 rows of `y = 1 + 0.5·x + 0.05·(i mod 7)`, `x = i/300`, with a
 /// row-varying `w`.
@@ -3833,37 +3439,24 @@ fn fit_glm_inverse_gaussian_weight_scale_invariant() {
     for &c in &[8.0_f64, 2.0_f64.powi(-6), 2.0_f64.powi(20)] {
         let f = fit_at(c);
         assert!(f.converged(), "c = {c}");
-        let ll_rel = (f.loglik - base.loglik).abs() / base.loglik.abs();
-        assert!(
-            ll_rel < 1e-9,
-            "c = {c}: loglik {} vs {}",
-            f.loglik,
-            base.loglik
+        // ±n·ln c enter the loglik rounded, so the two logliks are not
+        // bit-identical: EXACT on the scale of that term.
+        let scale = base.loglik.abs() + n as f64 * c.ln().abs();
+        assert_exact_on_scale(
+            &[f.loglik],
+            &[base.loglik],
+            &[scale],
+            &format!("c = {c}: loglik"),
         );
-        for j in 0..p {
-            let b_rel = (f.beta[j] - base.beta[j]).abs() / base.beta[j].abs();
-            // Raw-weight IRLS mean-model fit, same tolerance note as
-            // `fit_glm_gamma_weight_scale_invariant`.
-            assert!(
-                b_rel < 1e-9,
-                "c = {c}: β[{j}] {} vs {} rel {b_rel}",
-                f.beta[j],
-                base.beta[j]
-            );
-            let se_rel = (f.se[j] - base.se[j]).abs() / base.se[j].abs();
-            assert!(
-                se_rel < 1e-9,
-                "c = {c}: se[{j}] {} vs {} rel {se_rel}",
-                f.se[j],
-                base.se[j]
-            );
-        }
-        let disp_rel = (f.dispersion - c * base.dispersion).abs() / (c * base.dispersion);
-        assert!(
-            disp_rel < 1e-9,
-            "c = {c}: dispersion {} vs {c}·{} rel {disp_rel}",
-            f.dispersion,
-            base.dispersion
+        // Raw-weight IRLS mean-model fit, same note as
+        // `fit_glm_gamma_weight_scale_invariant`.
+        assert_exact(&f.beta, &base.beta, 1.0, &format!("c = {c}: β"));
+        assert_exact(&f.se, &base.se, 1.0, &format!("c = {c}: se"));
+        assert_exact(
+            &[f.dispersion],
+            &[c * base.dispersion],
+            1.0,
+            &format!("c = {c}: dispersion"),
         );
     }
 }
@@ -3939,20 +3532,8 @@ fn fit_glm_cloglog_with_most_rows_at_mu_one_converges() {
         f.converged(),
         "cloglog with most rows at μ = 1 must converge"
     );
-    for j in 0..2 {
-        assert!(
-            (f.beta[j] - BETA[j]).abs() / BETA[j].abs() < 1e-6,
-            "β[{j}] = {} vs R {}",
-            f.beta[j],
-            BETA[j]
-        );
-        assert!(
-            (f.se[j] - SE[j]).abs() / SE[j] < SE_REL_PHI1,
-            "se[{j}] = {} vs R {}",
-            f.se[j],
-            SE[j]
-        );
-    }
+    assert_within_se(&f.beta, &BETA, &SE, "β vs R");
+    assert_no_se(&f.se, &SE, "se vs R");
 }
 
 /// Poisson counts near 1e8: the deviance at float β carries round-off above
@@ -3991,6 +3572,9 @@ fn fit_glm_poisson_large_counts_converge_at_the_mle() {
         },
     );
     assert!(f.converged(), "Poisson at counts near 1e8 must converge");
+    // ACCURACY, not a class band: at counts near 1e8 the IRLS stop must still
+    // reach the MLE to round-off, which a band in SE units (about 1e-8
+    // relative here) would not show.
     for (j, (&b, &m)) in f.beta.iter().zip(&MLE).enumerate() {
         assert!(
             (b - m).abs() / m.abs() < 1e-12,
@@ -4005,8 +3589,9 @@ fn fit_glm_poisson_large_counts_converge_at_the_mle() {
 /// fit's mapped through the exact `1/δ`, on logit and on Poisson. Solving for
 /// β from the Gram each pass put an error of about 1e-3 into η every pass, so
 /// the deviance never settled and both fits ended not converged. The two fits
-/// stop at their own last iterate, and the SEs read that iterate's weights;
-/// measured agreement is about 1e-10.
+/// stop at their own last iterate, and the SEs read that iterate's weights.
+/// The design is ill-conditioned on purpose, so the band is EXACT scaled by
+/// its condition number.
 #[test]
 fn fit_glm_entangled_columns_keep_their_digits() {
     let n = 400;
@@ -4050,16 +3635,13 @@ fn fit_glm_entangled_columns_keep_their_digits() {
         let f = fit_cold(&x, &y, n, 3, &model, &GroupIds::default(), &opts);
         let r = fit_cold(&xr, &y, n, 3, &model, &GroupIds::default(), &opts);
         assert!(f.converged() && r.converged(), "{family:?}: must converge");
-        let (beta, se) = (r.beta[2] / delta, r.se[2] / delta);
-        assert!(
-            (f.beta[2] - beta).abs() <= 1e-8 * beta.abs(),
-            "{family:?}: β₂ {} against {beta}",
-            f.beta[2]
-        );
-        assert!(
-            (f.se[2] - se).abs() <= 1e-8 * se,
-            "{family:?}: se₂ {} against {se}",
-            f.se[2]
+        // κ = cond(X) after standardization, `entangled_dyadic_designs` at k = 20.
+        const KAPPA: f64 = 2e6;
+        assert_exact(
+            &[f.beta[2], f.se[2]],
+            &[r.beta[2] / delta, r.se[2] / delta],
+            KAPPA,
+            &format!("{family:?}: β₂, se₂ vs the [1, a, b] fit"),
         );
     }
 }
@@ -4072,8 +3654,8 @@ fn fit_glm_entangled_columns_keep_their_digits() {
 /// β, the alternation settles. Reference: the joint maximum of the NB
 /// log-likelihood over (β, θ), Newton's method at 60 digits (mpmath), β =
 /// (11.75102880807161, 0.4993818526636170, 0.6966203544243210), θ =
-/// 0.6580493939868556. θ̂ is not resolved to round-off: measured here, it
-/// ends 5.4e-8 relative off that maximum, and β at most 1.1e-8.
+/// 0.6580493939868556. θ̂ stops at its search tolerance, not at round-off, so
+/// β is a searched estimate against that maximum.
 #[test]
 fn fit_glm_nb_large_counts_settle_theta() {
     const MLE: [f64; 3] = [11.75102880807161, 0.499381852663617, 0.696620354424321];
@@ -4128,12 +3710,8 @@ fn fit_glm_nb_large_counts_settle_theta() {
         "θ must settle: {:?}",
         f.diagnostics.notes
     );
-    for (j, (&b, &m)) in f.beta.iter().zip(&MLE).enumerate() {
-        assert!(
-            (b - m).abs() / m.abs() < 2e-6,
-            "β[{j}] = {b} vs the joint maximum {m}"
-        );
-    }
+    // The reference has no SEs, so β is gated in units of glmm's own SE.
+    assert_within_se(&f.beta, &MLE, &f.se, "β vs the joint maximum");
 }
 
 /// Every coefficient's t test on a fit whose df is `nu`: `coef_df` is `nu`
@@ -4146,7 +3724,7 @@ fn assert_residual_t(f: &Fit, nu: f64) {
         e[j] = 1.0;
         let t = f.contrast_t(&e).expect("a residual df");
         assert_eq!(t.estimate, f.beta[j]);
-        assert!((t.se - f.se[j]).abs() <= 1e-12 * f.se[j], "se {j}");
+        assert_exact(&[t.se], &[f.se[j]], 1.0, &format!("se {j}"));
         assert_eq!(t.df, nu);
         assert_eq!(t.p_value, crate::inference::tails::t_two_sided_p(t.t, nu));
     }
@@ -4377,15 +3955,8 @@ fn fractional_logit_glm_matches_its_unit_weight_fit() {
     let opts = FitOptions::default();
     let a = crate::fit(&crate::Data::new(&x, &y, n, p), &spec, &opts).unwrap();
     let b = crate::fit(&crate::Data::new(&x, &y, n, p).weights(&ones), &spec, &opts).unwrap();
-    assert!(
-        (a.loglik - b.loglik).abs() <= 1e-9 * b.loglik.abs(),
-        "{} vs {}",
-        a.loglik,
-        b.loglik
-    );
-    for j in 0..p {
-        assert!((a.beta[j] - b.beta[j]).abs() <= 1e-8 * b.beta[j].abs().max(1.0));
-    }
+    assert_exact(&[a.loglik], &[b.loglik], 1.0, "loglik vs weights = 1");
+    assert_exact(&a.beta, &b.beta, 1.0, "β vs weights = 1");
 
     // `Fit::deviance` is NaN on a GLM: the deviances are read off the view.
     let x_mat = super::common::to_col_major(&x, n, p);
@@ -4409,12 +3980,7 @@ fn fractional_logit_glm_matches_its_unit_weight_fit() {
         [view.deviance, view.deviance_null]
     };
     let (va, vb) = (deviances(None), deviances(Some(&ones)));
-    for k in 0..2 {
-        assert!(
-            (va[k] - vb[k]).abs() <= 1e-9 * vb[k].abs(),
-            "{va:?} vs {vb:?}"
-        );
-    }
+    assert_exact(&va, &vb, 1.0, "deviance and null deviance vs weights = 1");
 }
 
 /// Gamma/log with x near 8e-155 and φ̂ near 4: (XᵀWX)⁻¹ at the slope is about

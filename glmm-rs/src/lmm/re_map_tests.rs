@@ -1,4 +1,5 @@
 use super::*;
+use crate::fit::common_tests::{assert_exact, assert_exact_on_scale, assert_no_se};
 use crate::fit::SizedSpec;
 use crate::standardize::ColumnScaling;
 use crate::{Family, ModelSpec, ReStructure};
@@ -60,20 +61,10 @@ fn theta_round_trip_is_the_identity_full_rank() {
     let mut back = [0.0; 6];
     g.theta_kernel_to_caller(&t, &mut back, &mut scratch, &cs);
     let (a, b) = (vech_to_sigma(&caller, 3), vech_to_sigma(&back, 3));
-    for k in 0..9 {
-        assert!(
-            (a[k] - b[k]).abs() <= 1e-10 * (1.0 + a[k].abs()),
-            "Σ[{k}] {} vs {}",
-            a[k],
-            b[k]
-        );
-    }
-    for k in 0..6 {
-        assert!(
-            (back[k] - caller[k]).abs() <= 1e-9 * (1.0 + caller[k].abs()),
-            "θ[{k}]"
-        );
-    }
+    let scale: Vec<f64> = a.iter().map(|v| 1.0 + v.abs()).collect();
+    assert_exact_on_scale(&b, &a, &scale, "Σ");
+    let scale: Vec<f64> = caller.iter().map(|v| 1.0 + v.abs()).collect();
+    assert_exact_on_scale(&back, &caller, &scale, "θ");
 }
 
 #[test]
@@ -124,9 +115,16 @@ fn full_rank_block_stays_full_rank_at_large_shifts() {
         let mut out = [0.0; 3];
         g.stddev_se_kernel_to_caller(&internal, cov.as_ref(), &mut out, &cs);
         // The pivot is a difference of numbers of size Σ₁₁, so it carries a
-        // relative error of about eps·Σ₁₁/pivot: 2e-6 at m/s = 1e5 with Σ̃ = I.
-        if (caller[2] - want).abs() > 1e-4 * want
-            || g.pinned_mask(&caller, true) != 0
+        // relative error of about eps·Σ₁₁/pivot: κ = Σ₁₁/pivot, 1e10 at
+        // m/s = 1e5 with Σ̃ = I.
+        let kappa = sig_t[3] / (want * want);
+        assert_exact(
+            &[caller[2]],
+            &[want],
+            kappa,
+            &format!("m/s = {r}: slope diagonal"),
+        );
+        if g.pinned_mask(&caller, true) != 0
             || ![out[0], out[2]].iter().all(|v| v.is_finite() && *v > 0.0)
         {
             misses.push((r, want, caller, out));
@@ -134,7 +132,7 @@ fn full_rank_block_stays_full_rank_at_large_shifts() {
     }
     assert!(
         misses.is_empty(),
-        "(m/s, slope diagonal wanted, θ, SE): {misses:?}"
+        "(m/s, slope diagonal, θ, SE): {misses:?}"
     );
 }
 
@@ -193,12 +191,10 @@ fn stddev_se_matches_finite_differences_of_the_reported_stddevs() {
                 .flat_map(|a| (0..6).map(move |c| (a, c)))
                 .map(|(a, c)| jac[k][a] * cov[(a, c)] * jac[k][c])
                 .sum();
-            assert!(
-                (got[slot] - v.sqrt()).abs() <= 1e-6 * v.sqrt(),
-                "shift {}: sd[{k}]: {} vs {}",
-                g.block_has_shift(0, &cs),
-                got[slot],
-                v.sqrt()
+            assert_no_se(
+                &got[slot..=slot],
+                &[v.sqrt()],
+                &format!("shift {}: sd[{k}] vs FD", g.block_has_shift(0, &cs)),
             );
         }
         assert!(
@@ -261,11 +257,11 @@ fn stddev_se_matches_finite_differences_of_the_reported_stddevs() {
             .flat_map(|a| [0, 2].into_iter().map(move |c| (a, c)))
             .map(|(a, c)| jac[k][a] * cov[(a, c)] * jac[k][c])
             .sum();
-        assert!(
-            v > 0.0 && (got[slot] - v.sqrt()).abs() <= 1e-6 * v.sqrt(),
-            "masked GLMM: sd[{k}]: {} vs {}",
-            got[slot],
-            v.sqrt()
+        assert!(v > 0.0, "masked GLMM: sd[{k}]");
+        assert_no_se(
+            &got[slot..=slot],
+            &[v.sqrt()],
+            &format!("masked GLMM: sd[{k}] vs FD"),
         );
         assert_eq!(got[slot], fit.stddev_se[slot], "masked GLMM: sd[{k}]");
     }
@@ -385,10 +381,11 @@ fn pinned_block_keeps_exact_zeros_at_small_shifts() {
                             .flat_map(|i| (0..q).map(move |j| (i, j)))
                             .map(|(i, j)| nm[r * q + i] * sig_t[i * q + j] * nm[c * q + j])
                             .sum();
-                        assert!(
-                            (sig_c[r * q + c] - want).abs() <= 1e-10 * (1.0 + want.abs()),
-                            "q={q} m/s={ms} draw {draw}: Σ[{r}][{c}] {} vs {want}",
-                            sig_c[r * q + c]
+                        assert_exact_on_scale(
+                            &[sig_c[r * q + c]],
+                            &[want],
+                            &[1.0 + want.abs()],
+                            &format!("q={q} m/s={ms} draw {draw}: Σ[{r}][{c}]"),
                         );
                     }
                 }
@@ -428,11 +425,7 @@ fn full_rank_block_keeps_a_last_pivot_below_the_column_floor() {
         let u1 = -l10 * u0 / l11;
         let u2 = (1.0 - l20 * u0 - l21 * u1) / l22;
         let want = 1.0 / (u0 * u0 + u1 * u1 + u2 * u2).sqrt();
-        assert!(
-            (caller[5] / want - 1.0).abs() <= 1e-10,
-            "λ₂₂ {l22}: caller {} against {want}",
-            caller[5]
-        );
+        assert_exact(&caller[5..], &[want], 1.0, &format!("λ₂₂ {l22}"));
         assert_eq!(g.pinned_mask(&caller, true), 0, "λ₂₂ {l22}: θ {caller:?}");
         checks += 1;
     }

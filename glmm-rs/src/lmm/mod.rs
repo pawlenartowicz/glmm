@@ -198,6 +198,30 @@ pub(crate) const PIN_PROBE_STEP: f64 = 1e-3;
 /// (`glmm::pin::post_pin`); the LMM's floor is this alone.
 pub(crate) const PIN_NOISE_ULPS: f64 = 64.0;
 
+/// The incumbent check of `fit_lmm` and the survey fit: whether a pinned
+/// endpoint whose objective is `dev` keeps its pin against the search's best
+/// `best`, both on the search's scale. False when `dev` is more than
+/// `PIN_DEVIANCE_SLACK` (or `PIN_NOISE_ULPS` ULPs of `best`) above `best`,
+/// and on a NaN `dev`.
+pub(crate) fn pin_kept(dev: f64, best: f64) -> bool {
+    dev <= best + PIN_DEVIANCE_SLACK.max(PIN_NOISE_ULPS * f64::EPSILON * best.abs())
+}
+
+/// BOBYQA's interpolation-set size for a profiled θ search over `n_theta`
+/// free entries: ⌈1.5n⌉+1 from n = 3 up, Powell's 2n+1 below. The mid model
+/// wins on every measured dim ≥ 3 (n=3 lmm_slope 1.06x / crossed_nested
+/// 1.05x, n=6 multislope 1.10x — mostly smaller kernel inner dims, evals/fit
+/// flat), while at n=2 the range collapses to n+2, which loses (lmm_nested
+/// 0.88x, evals 21.8→26.6). GLMM keeps 2n+1 — its sweep was
+/// mixed-to-negative (glmm.rs).
+pub(crate) fn theta_npt(n_theta: usize) -> usize {
+    if n_theta >= 3 {
+        (3 * n_theta).div_ceil(2) + 1
+    } else {
+        2 * n_theta + 1
+    }
+}
+
 /// Ill-conditioning DETECTION floor for the LMM and GLMM routes, on the
 /// scale-invariant per-column pivot ratio ([`crate::ols::min_pivot_ratio`]) of
 /// X'V⁻¹X at θ̂ on the LMM, and of the β information its SE arm factors on the
@@ -1374,21 +1398,10 @@ impl LmmWorkspace {
         // The search runs on the free θ (`search_theta`), so its solver is
         // sized by them; `theta` and the box keep the full layout.
         let n_theta = groupings.n_free_theta();
-        // npt: ⌈1.5n⌉+1 from n_theta = 3 up, Powell's 2n+1 below: the mid model
-        // wins on every measured dim ≥ 3
-        // (n=3 lmm_slope 1.06x / crossed_nested 1.05x, n=6 multislope 1.10x —
-        // mostly smaller kernel inner dims, evals/fit flat), while at n=2 the
-        // range collapses to n+2, which loses (lmm_nested 0.88x, evals 21.8→26.6).
-        // GLMM keeps 2n+1 — its sweep was mixed-to-negative (glmm.rs). LMM-only.
-        let npt = if n_theta >= 3 {
-            (3 * n_theta).div_ceil(2) + 1
-        } else {
-            2 * n_theta + 1
-        };
         let mut config = Config::new(n_theta);
         config.rho_begin = RHO_BEGIN;
         config.rho_end = RHO_END;
-        config.npt = npt;
+        config.npt = theta_npt(n_theta);
         apply_shipped_schedule(&mut config, n_theta);
         let (theta, lower, upper) = groupings.blind_theta_and_bounds();
         // The sparse kernel carries no dense O(K) suff-stats / fit scratch —
@@ -3038,9 +3051,7 @@ pub fn fit_lmm(
     // search's best is undone, and the fit is reported at the search's
     // endpoint. The GLMM's floor under the slack also carries `ε·tr_x`
     // (`PIN_NOISE_ULPS`); this one does not.
-    let slack = PIN_DEVIANCE_SLACK.max(PIN_NOISE_ULPS * f64::EPSILON * out.f.abs());
-    // False on a NaN deviance too.
-    let kept = dev <= out.f + slack;
+    let kept = pin_kept(dev, out.f);
     if flags.0 && !kept {
         theta.copy_from_slice(theta_endpoint);
         flags = (false, 0);

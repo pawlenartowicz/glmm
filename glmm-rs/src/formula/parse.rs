@@ -5,8 +5,8 @@
 //!
 //! `*` and `^` are desugared into main effects + interactions, a grouped fixed
 //! part (`a*(b + c)`) into the terms it stands for, `(x || g)` into one term
-//! per variable, and `A/B` into a nesting relation *while parsing* — there is
-//! no separate normalize pass.
+//! per variable, and `a/b` into the groupings it stands for (`a` and `a:b`)
+//! *while parsing* — there is no separate normalize pass.
 
 use super::error::ParseError;
 use regex::Regex;
@@ -36,14 +36,20 @@ macro_rules! ident {
     };
 }
 
+// A grouping spelling inside a regex: column names joined by `:` or `/`
+// (`g`, `a:b`, `a/b/c`). [`expand_grouping`] reads the groupings it stands for.
+macro_rules! grouping {
+    () => {
+        concat!(ident!(), r"(?:[:/]", ident!(), r")*")
+    };
+}
+
 // Random-effect regex tower — applied in this order so `zerocorr(...)` is
-// taken before the `( … | g)` inside it, `||` before the one-bar forms,
-// intercept-free `(0|g)` / `(-1|g)` before `(1|g)`, slopes before plain
-// intercepts, and the `A:B` crossed-interaction grouping (`RE_INTERACTION`)
-// before the plain intercept (`RE_INT`) — RE_INT's group-name class excludes
-// `:` so it can never match an interaction grouping, but the interaction step
-// still runs first for clarity. The `||` and `zerocorr` grouping class takes
-// any name, so a nested `A/B` there gets an error that names it.
+// taken before the `( … | g)` inside it, `||` before the one-bar forms, the
+// declared nest `(1|A/B)` before the plain intercept, intercept-free `(0|g)` /
+// `(-1|g)` before `(1|g)`, and slopes before plain intercepts. The `||` and
+// `zerocorr` grouping class takes anything, so a malformed grouping there gets
+// an error that names it ([`groupings`]).
 static RE_ZEROCORR: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?:^|\+)zerocorr\(((?:[^|()]|\([^|()]*\))+?)\|([^()|]*)\)").unwrap()
 });
@@ -52,7 +58,7 @@ static RE_DOUBLE_BAR: LazyLock<Regex> =
 static RE_NO_INTERCEPT: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(concat!(
         r"\(((?:0|-1)(?:\+(?:[^|()]|\([^|()]*\))*?)?)\|(",
-        ident!(),
+        grouping!(),
         r")\)"
     ))
     .unwrap()
@@ -65,7 +71,7 @@ static RE_NESTED: LazyLock<Regex> =
 static RE_SLOPE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(concat!(
         r"\(1\+((?:[^|()]|\([^|()]*\))+?)\|(",
-        ident!(),
+        grouping!(),
         r")\)"
     ))
     .unwrap()
@@ -75,19 +81,16 @@ static RE_ISLOPE: LazyLock<Regex> = LazyLock::new(|| {
         r"\((",
         ident_start!(),
         r"(?:[^|()]|\([^|()]*\))*?)\|(",
-        ident!(),
+        grouping!(),
         r")\)"
     ))
     .unwrap()
 });
 static RE_INT: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(concat!(r"\(1\|(", ident!(), r")\)")).unwrap());
-static RE_INTERACTION: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(concat!(r"\(1\|(", ident!(), "):(", ident!(), r")\)")).unwrap());
-// A one-bar term no stage above took: `RE_DOUBLE_BAR`'s pattern with one `|`,
-// so a grouping the tower refuses can be named in the error.
-static RE_LEFTOVER: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"\(((?:[^|()]|\([^|()]*\))+?)\|([^()|]*)\)").unwrap());
+    LazyLock::new(|| Regex::new(concat!(r"\(1\|(", grouping!(), r")\)")).unwrap());
+// A whole grouping spelling, for the `||` and `zerocorr` captures.
+static RE_GROUPING: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(concat!("^", grouping!(), "$")).unwrap());
 
 // `cbind(successes, failures)` LHS — a data-free syntax check only; the
 // two names are resolved against `data` in `materialize`.
@@ -174,12 +177,14 @@ pub enum Term {
     },
 }
 
-/// A random-effect term. `Intercept.parent` is set when the grouping factor is
-/// nested — `(1|A/B)` yields `Intercept{group:"A",parent:None}` then
-/// `Intercept{group:"A:B",parent:Some("A")}`. A crossed (non-nested) grouping
-/// keyed by two factors' combination — `(1|A:B)` — yields
-/// `Intercept{group:"A:B",parent:None}`: same `"A:B"` group-name shape as the
-/// nested inner, but `parent: None` marks it as crossed, not nested.
+/// A random-effect term. `Intercept.parent` is set only for the declared nest
+/// of the exact term `(1|A/B)`: it yields `Intercept{group:"A",parent:None}`
+/// then `Intercept{group:"A:B",parent:Some("A")}`. Every other grouping of
+/// several factors is crossed, keyed by the observed combination of its
+/// columns, and named by them joined with `:` in written order: `(1|A:B)`
+/// yields `Intercept{group:"A:B",parent:None}`, the same name as the nested
+/// inner with `parent: None`. A `/` stands for lme4's chain:
+/// `(x|A/B/C)` yields one `Slope` on each of `A`, `A:B` and `A:B:C`.
 ///
 /// Several terms may name one grouping factor; they are independent of each
 /// other. `(1 + x + f || g)` yields `Intercept{g}`, `NoIntercept{g,[x]}` and
@@ -188,7 +193,8 @@ pub enum Term {
 pub enum RandomEffect {
     /// Random intercept for `group`.
     Intercept {
-        /// Grouping factor name (`"A:B"` for a nested inner factor).
+        /// Grouping factor name (`"A:B"` for a nested inner factor or a
+        /// crossed combination).
         group: String,
         /// Parent grouping name when nested, else `None`.
         parent: Option<String>,
@@ -232,11 +238,10 @@ pub enum RandomEffect {
 ///   invalid characters), the formula ends with `+`, a `^` power is not an
 ///   integer of 2 or more, a group's parentheses are unbalanced or empty, a
 ///   group holds the intercept (`a*(b + 1)`), a random-effect term both writes
-///   and removes its intercept, `||` or `zerocorr` names anything but one
-///   grouping factor (`(x || A/B)`), a random-effect term follows a name
-///   (`foo(1 | g)`), a grouping joins three or more factors (`(1 | a/b/c)`,
-///   `(1 | a:b:c)`), or a term puts a slope on a two-factor grouping
-///   (`(1 + x | a:b)`, `(x | a/b)`).
+///   and removes its intercept, `||` or `zerocorr` names anything but column
+///   names joined by `:` or `/` (`(x || a//b)`), or a random-effect term
+///   follows a name (`foo(1 | g)`), or the response is also a fixed-effect
+///   term, part of an interaction or a random slope (`y ~ y + (1 | g)`).
 /// - [`ParseError::TermRemovalUnsupported`] if the formula contains a `-` term
 ///   removal (e.g. `y ~ x - z`).
 /// - [`ParseError::EmptySlopeTerm`] if a random-slope term has nothing but
@@ -375,6 +380,21 @@ pub fn parse(input: &str) -> Result<ParsedFormula, ParseError> {
         parse_rhs(&rhs_stripped)?
     };
 
+    // R's `model.matrix` drops such a term with a warning; a fit on it would
+    // explain the response by itself, so the parse refuses it instead.
+    let slopes = random_effects.iter().flat_map(|re| match re {
+        RandomEffect::Intercept { .. } => &[][..],
+        RandomEffect::Slope { vars, .. }
+        | RandomEffect::NoIntercept { vars, .. }
+        | RandomEffect::ZeroCorr { vars, .. } => &vars[..],
+    });
+    if cbind.is_none() && predictors.iter().chain(slopes).any(|v| *v == dep) {
+        return Err(ParseError::Syntax {
+            pos: 0,
+            msg: format!("the response '{dep}' is also a term on the right-hand side"),
+        });
+    }
+
     Ok(ParsedFormula {
         dependent: dep,
         predictors,
@@ -511,34 +531,71 @@ fn re_lhs(lhs: &str) -> Result<(bool, Vec<String>), ParseError> {
     Ok((!removed, distinct(vars)))
 }
 
-/// One random-effect term of `group`: a random intercept, slopes with or
-/// without it.
-///
-/// # Errors
-/// [`ParseError::EmptySlopeTerm`] when the term removes the intercept and
-/// has no slope.
-fn re_term(group: String, intercept: bool, vars: Vec<String>) -> Result<RandomEffect, ParseError> {
-    match (intercept, vars.is_empty()) {
-        (true, true) => Ok(RandomEffect::Intercept {
-            group,
-            parent: None,
-        }),
-        (false, true) => Err(ParseError::EmptySlopeTerm { group }),
-        (true, false) => Ok(RandomEffect::Slope { group, vars }),
-        (false, false) => Ok(RandomEffect::NoIntercept { group, vars }),
+/// The groupings a spelling stands for, by lme4's rule: `:` binds before
+/// `/`, and `a/b` is `a` plus `a:b`. Split on `/`, the first piece is the
+/// first grouping and each next grouping is the one before it plus `:` and the
+/// next piece. So `a/b/c` gives `a`, `a:b`, `a:b:c`; `a:b/c` gives `a:b`,
+/// `a:b:c`; and `a/b:c` gives `a`, `a:b:c`.
+fn expand_grouping(spelling: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for piece in spelling.split('/') {
+        let next = match out.last() {
+            Some(prev) => format!("{prev}:{piece}"),
+            None => piece.to_string(),
+        };
+        out.push(next);
     }
+    out
 }
 
-/// The grouping factor of a `what` term (`||`, `zerocorr`): one column name.
-fn single_grouping(group: &str, what: &str) -> Result<String, ParseError> {
-    if is_identifier(group) {
-        Ok(group.to_string())
+/// The groupings of a `what` term (`||`, `zerocorr`), whose regex takes any
+/// text as the grouping: column names joined by `:` or `/`, expanded by
+/// [`expand_grouping`].
+fn groupings(group: &str, what: &str) -> Result<Vec<String>, ParseError> {
+    if RE_GROUPING.is_match(group) {
+        Ok(expand_grouping(group))
     } else {
         Err(ParseError::Syntax {
             pos: 0,
-            msg: format!("{what} takes one grouping factor, got '{group}'"),
+            msg: format!("{what} takes column names joined by ':' or '/', got '{group}'"),
         })
     }
+}
+
+/// One random-effect term on the grouping `spelling`, one node per grouping
+/// it stands for, in chain order: a random intercept, slopes with or
+/// without it.
+///
+/// # Errors
+/// [`ParseError::EmptySlopeTerm`], naming the spelling as written, when the
+/// term removes the intercept and has no slope.
+fn re_terms(
+    spelling: &str,
+    intercept: bool,
+    vars: Vec<String>,
+) -> Result<Vec<RandomEffect>, ParseError> {
+    if !intercept && vars.is_empty() {
+        return Err(ParseError::EmptySlopeTerm {
+            group: spelling.to_string(),
+        });
+    }
+    Ok(expand_grouping(spelling)
+        .into_iter()
+        .map(|group| match (intercept, vars.is_empty()) {
+            (true, true) => RandomEffect::Intercept {
+                group,
+                parent: None,
+            },
+            (true, false) => RandomEffect::Slope {
+                group,
+                vars: vars.clone(),
+            },
+            (false, _) => RandomEffect::NoIntercept {
+                group,
+                vars: vars.clone(),
+            },
+        })
+        .collect())
 }
 
 fn extract_random_effects(rhs: &str) -> Result<(Vec<RandomEffect>, String), ParseError> {
@@ -547,16 +604,17 @@ fn extract_random_effects(rhs: &str) -> Result<(Vec<RandomEffect>, String), Pars
     let mut work = rhs.to_string();
 
     // Stage order below is load-bearing for MATCHING only (zerocorr and `||`
-    // before the one-bar forms, intercept-free before intercept, interaction
-    // before plain intercept, …); the final sort keyed `(rank, source
-    // position)` restores formula order. Rank 0 keeps a nested pair first
-    // regardless of where it was written: `NestedWithin` is interpreted
-    // relative to the PRIMARY grouping (`materialize.rs`), so a nested term
-    // must supply the primary — pure formula order would lower
-    // `y ~ (1|c1) + (1|g1/g2)` with `c1` primary and hand the kernel a nested
-    // extra whose parent is not the primary. Every other stage gets rank 1.
+    // before the one-bar forms, the declared nest before plain intercept,
+    // intercept-free before intercept, …); the final sort keyed `(rank, source
+    // position)` restores formula order. Rank 0 is only for the declared nest
+    // of the exact `(1|A/B)`, which keeps it first regardless of where it was
+    // written: `NestedWithin` is interpreted relative to the PRIMARY grouping
+    // (`materialize.rs`), so a nested term must supply the primary — pure
+    // formula order would lower `y ~ (1|c1) + (1|g1/g2)` with `c1` primary and
+    // hand the kernel a nested extra whose parent is not the primary. Every
+    // other stage gets rank 1, its groupings crossed, so formula order holds.
 
-    // 1. zerocorr(1+x|g): one node; the lowering splits it by column.
+    // 1. zerocorr(1+x|g): one node per grouping; the lowering splits it by column.
     extract_stage(
         rhs,
         1,
@@ -565,22 +623,25 @@ fn extract_random_effects(rhs: &str) -> Result<(Vec<RandomEffect>, String), Pars
         &mut effects,
         &RE_ZEROCORR,
         |m| {
-            let group = single_grouping(m.get(2).unwrap().as_str(), "zerocorr()")?;
+            let spelling = m.get(2).unwrap().as_str();
+            let groups = groupings(spelling, "zerocorr()")?;
             let (intercept, vars) = re_lhs(m.get(1).unwrap().as_str())?;
-            Ok(vec![if vars.is_empty() {
-                re_term(group, intercept, vars)?
-            } else {
-                RandomEffect::ZeroCorr {
+            if vars.is_empty() {
+                return re_terms(spelling, intercept, vars);
+            }
+            Ok(groups
+                .into_iter()
+                .map(|group| RandomEffect::ZeroCorr {
                     group,
-                    vars,
+                    vars: vars.clone(),
                     intercept,
-                }
-            }])
+                })
+                .collect())
         },
     )?;
 
     // 2. Double bar: (1+x+z||g) → (1|g) + (0+x|g) + (0+z|g), lme4's
-    // `expandDoubleVerts`; a factor's term stays one term.
+    // `expandDoubleVerts`, per grouping; a factor's term stays one term.
     extract_stage(
         rhs,
         1,
@@ -589,27 +650,30 @@ fn extract_random_effects(rhs: &str) -> Result<(Vec<RandomEffect>, String), Pars
         &mut effects,
         &RE_DOUBLE_BAR,
         |m| {
-            let group = single_grouping(m.get(2).unwrap().as_str(), "'||'")?;
+            let spelling = m.get(2).unwrap().as_str();
+            let groups = groupings(spelling, "'||'")?;
             let (intercept, vars) = re_lhs(m.get(1).unwrap().as_str())?;
             if vars.is_empty() {
-                return Ok(vec![re_term(group, intercept, vars)?]);
+                return re_terms(spelling, intercept, vars);
             }
-            let mut out: Vec<RandomEffect> = Vec::with_capacity(vars.len() + 1);
-            if intercept {
-                out.push(RandomEffect::Intercept {
+            let mut out: Vec<RandomEffect> = Vec::new();
+            for group in groups {
+                if intercept {
+                    out.push(RandomEffect::Intercept {
+                        group: group.clone(),
+                        parent: None,
+                    });
+                }
+                out.extend(vars.iter().map(|v| RandomEffect::NoIntercept {
                     group: group.clone(),
-                    parent: None,
-                });
+                    vars: vec![v.clone()],
+                }));
             }
-            out.extend(vars.into_iter().map(|v| RandomEffect::NoIntercept {
-                group: group.clone(),
-                vars: vec![v],
-            }));
             Ok(out)
         },
     )?;
 
-    // 3. Nested intercept: (1|A/B) → two entries, parent then joined-with-parent.
+    // 3. The declared nest (1|A/B) → two entries, parent then joined-with-parent.
     extract_stage(
         rhs,
         0,
@@ -642,9 +706,8 @@ fn extract_random_effects(rhs: &str) -> Result<(Vec<RandomEffect>, String), Pars
         &mut effects,
         &RE_NO_INTERCEPT,
         |m| {
-            let group = m.get(2).unwrap().as_str().to_string();
             let (intercept, vars) = re_lhs(m.get(1).unwrap().as_str())?;
-            Ok(vec![re_term(group, intercept, vars)?])
+            re_terms(m.get(2).unwrap().as_str(), intercept, vars)
         },
     )?;
 
@@ -659,12 +722,14 @@ fn extract_random_effects(rhs: &str) -> Result<(Vec<RandomEffect>, String), Pars
         &RE_SLOPE,
         |m| {
             let var_list_raw = m.get(1).unwrap().as_str();
-            let group = m.get(2).unwrap().as_str().to_string();
+            let spelling = m.get(2).unwrap().as_str();
             if var_list_raw.split('+').all(|s| s.trim().is_empty()) {
-                return Err(ParseError::EmptySlopeTerm { group });
+                return Err(ParseError::EmptySlopeTerm {
+                    group: spelling.to_string(),
+                });
             }
             let (intercept, vars) = re_lhs(&format!("1+{var_list_raw}"))?;
-            Ok(vec![re_term(group, intercept, vars)?])
+            re_terms(spelling, intercept, vars)
         },
     )?;
 
@@ -680,68 +745,19 @@ fn extract_random_effects(rhs: &str) -> Result<(Vec<RandomEffect>, String), Pars
         &mut effects,
         &RE_ISLOPE,
         |m| {
-            let group = m.get(2).unwrap().as_str().to_string();
             let (intercept, vars) = re_lhs(m.get(1).unwrap().as_str())?;
-            Ok(vec![re_term(group, intercept, vars)?])
+            re_terms(m.get(2).unwrap().as_str(), intercept, vars)
         },
     )?;
 
-    // 5.7. Crossed interaction grouping: (1|A:B) — a random intercept keyed by
-    // the combination of two existing factor columns (NOT nesting: parent stays
-    // None, unlike step 3's `(1|A/B)` inner term).
-    extract_stage(
-        rhs,
-        1,
-        &mut work,
-        &mut taken,
-        &mut effects,
-        &RE_INTERACTION,
-        |m| {
-            let lhs = m.get(1).unwrap().as_str();
-            let rhs = m.get(2).unwrap().as_str();
-            Ok(vec![RandomEffect::Intercept {
-                group: format!("{lhs}:{rhs}"),
-                parent: None,
-            }])
-        },
-    )?;
-
-    // 6. Random intercept: (1|g)
+    // 6. Random intercept: (1|g), and crossed (1|A:B), (1|A/B/C) and deeper.
     extract_stage(rhs, 1, &mut work, &mut taken, &mut effects, &RE_INT, |m| {
-        Ok(vec![RandomEffect::Intercept {
-            group: m.get(1).unwrap().as_str().to_string(),
-            parent: None,
-        }])
+        re_terms(m.get(1).unwrap().as_str(), true, Vec::new())
     })?;
 
-    // A term left over on a two-factor grouping is a shape the kernel's
-    // grouping model has no place for (a slope on a combined or nested
-    // factor, or a third factor); anything else falls through to
-    // `parse_rhs`'s plain syntax error.
-    for m in RE_LEFTOVER.captures_iter(&work) {
-        let text = m.get(0).unwrap().as_str();
-        let group = m.get(2).unwrap().as_str();
-        let joins = group.chars().filter(|c| matches!(c, ':' | '/')).count();
-        if joins >= 2 {
-            return Err(ParseError::Syntax {
-                pos: 0,
-                msg: format!("'{text}': a grouping takes at most two factors (`a:b` or `a/b`)"),
-            });
-        }
-        if joins == 1 && m.get(1).unwrap().as_str() != "1" {
-            return Err(ParseError::Syntax {
-                pos: 0,
-                msg: format!(
-                    "'{text}': a random slope on an interaction or nested grouping ('{group}') \
-                     is not supported; only a random intercept, `(1 | a:b)` or `(1 | a/b)`"
-                ),
-            });
-        }
-    }
-
     // Restore formula order (stable: a nested pair's parent stays immediately
-    // before its child, and a `||` term's parts stay in written order — each
-    // set carries one match's position).
+    // before its child, and the nodes of one match — a chain's groupings, a
+    // `||` term's parts — stay in emitted order, as they share one position).
     effects.sort_by_key(|(key, _)| *key);
     let effects = effects.into_iter().map(|(_, e)| e).collect();
 

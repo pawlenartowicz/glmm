@@ -1,4 +1,5 @@
 use super::*;
+use crate::fit::common_tests::{assert_exact, assert_exact_on_scale};
 use crate::test_support::TestWs;
 use faer::Mat;
 
@@ -80,8 +81,8 @@ fn aliased_columns_flags_only_the_later_dependent_column() {
 // ---------------------------------------------------------------------
 
 /// `add_rows`'s panel GEMM must match a per-row rank-1 triangle
-/// (inlined below as the oracle). X'X / X'y reassociate under the GEMM —
-/// band 1e-12 relative, measured max 2.0e-15; yty / sum_y stay scalar in
+/// (inlined below as the oracle). X'X / X'y reassociate under the GEMM, so
+/// they meet the EXACT band on `max(1, |entry|)`; yty / sum_y stay scalar in
 /// the original row order and must be bit-identical. n = 611 crosses two
 /// PANEL_ROWS=256 boundaries plus a 99-row tail; and a two-call split
 /// accumulates the same statistics.
@@ -119,24 +120,22 @@ fn add_rows_panel_matches_scalar_reference() {
         let mut s = suff_stats(&mut ws);
         s.add_rows(x.as_ref(), &y);
     }
-    for j in 0..p {
-        for i in j..p {
-            let (got, want) = (ws.suff_xtx[(i, j)], ref_xtx[(i, j)]);
-            assert!(
-                (got - want).abs() <= 1e-12 * want.abs().max(1.0),
-                "xtx[{i},{j}] = {got}, scalar reference {want}"
-            );
-        }
-    }
-    #[allow(clippy::needless_range_loop)]
-    for k in 0..p {
-        assert!(
-            (ws.suff_xty[k] - ref_xty[k]).abs() <= 1e-12 * ref_xty[k].abs().max(1.0),
-            "xty[{k}] = {}, scalar reference {}",
-            ws.suff_xty[k],
-            ref_xty[k]
-        );
-    }
+    // The lower triangle of an X'X, then X'y, as one vector.
+    let stats = |xtx: &Mat<f64>, xty: &[f64]| -> Vec<f64> {
+        (0..p)
+            .flat_map(|j| (j..p).map(move |i| (i, j)))
+            .map(|(i, j)| xtx[(i, j)])
+            .chain(xty.iter().copied())
+            .collect()
+    };
+    let want = stats(&ref_xtx, &ref_xty);
+    let scale: Vec<f64> = want.iter().map(|v| v.abs().max(1.0)).collect();
+    assert_exact_on_scale(
+        &stats(&ws.suff_xtx, &ws.suff_xty),
+        &want,
+        &scale,
+        "X'X, X'y",
+    );
     assert_eq!(
         ws.suff_yty.to_bits(),
         ref_yty.to_bits(),
@@ -156,20 +155,12 @@ fn add_rows_panel_matches_scalar_reference() {
         s.add_rows(x.as_ref().subrows(0, 300), &y[..300]);
         s.add_rows(x.as_ref().subrows(300, n - 300), &y[300..]);
     }
-    let close = |a: f64, b: f64| (a - b).abs() <= 1e-12 * b.abs().max(1.0);
-    for j in 0..p {
-        for i in j..p {
-            assert!(
-                close(ws2.suff_xtx[(i, j)], ref_xtx[(i, j)]),
-                "split xtx[{i},{j}]"
-            );
-        }
-        assert!(close(ws2.suff_xty[j], ref_xty[j]), "split xty[{j}]");
-    }
-    assert!(
-        close(ws2.suff_yty, ref_yty) && close(ws2.suff_sum_y, ref_sum_y),
-        "split yty/sum_y"
-    );
+    let mut got = stats(&ws2.suff_xtx, &ws2.suff_xty);
+    got.extend([ws2.suff_yty, ws2.suff_sum_y]);
+    let mut want = want;
+    want.extend([ref_yty, ref_sum_y]);
+    let scale: Vec<f64> = want.iter().map(|v| v.abs().max(1.0)).collect();
+    assert_exact_on_scale(&got, &want, &scale, "split X'X, X'y, yty, sum_y");
     assert_eq!(ws2.suff_n_rows, n);
     assert_eq!(ws.suff_n_rows, n);
 }
@@ -226,51 +217,21 @@ fn fit_suff_stats_golden_values() {
     let golden_betas = [0.7, 2.2];
     let golden_var = [0.63, 0.18];
     let golden_t_sq = [7.0 / 9.0, 242.0 / 9.0];
-    for (j, (&got, &want)) in res.betas.iter().zip(golden_betas.iter()).enumerate() {
-        assert!((got - want).abs() < 1e-9, "β̂[{j}] = {got}, golden {want}");
-    }
-    for k in 0..targets.len() {
-        assert!(
-            (res.var_diag[k] - golden_var[k]).abs() < 1e-9,
-            "var_diag[{k}] = {}, golden {}",
-            res.var_diag[k],
-            golden_var[k]
-        );
-        assert!(
-            (res.t_sq[k] - golden_t_sq[k]).abs() < 1e-9,
-            "t²[{k}] = {}, golden {}",
-            res.t_sq[k],
-            golden_t_sq[k]
-        );
-    }
-    assert!(
-        (res.rss - 1.8).abs() < 1e-9,
-        "rss = {}, golden 1.8",
-        res.rss
-    );
-    assert!(
-        (res.sst - 26.0).abs() < 1e-9,
-        "sst = {}, golden 26.0",
-        res.sst
-    );
-    assert!(
-        (res.sigma_sq - 0.9).abs() < 1e-9,
-        "σ̂² = {}, golden 0.9",
-        res.sigma_sq
+    assert_exact(res.betas, &golden_betas, 1.0, "β̂");
+    assert_exact(res.var_diag, &golden_var, 1.0, "var_diag");
+    assert_exact(res.t_sq, &golden_t_sq, 1.0, "t²");
+    assert_exact(
+        &[res.rss, res.sst, res.sigma_sq],
+        &[1.8, 26.0, 0.9],
+        1.0,
+        "rss, sst, σ̂²",
     );
 
     let mut cscratch = vec![0.0_f64; p];
     let t_sq = ols_contrast_t_sq(&res, 1, 0, &mut cscratch);
-    assert!(
-        (t_sq - 5.0 / 3.0).abs() < 1e-9,
-        "contrast t² = {t_sq}, golden 5/3"
-    );
     // Symmetric under swap — same golden, different code path through the sign.
     let rev = ols_contrast_t_sq(&res, 0, 1, &mut cscratch);
-    assert!(
-        (rev - 5.0 / 3.0).abs() < 1e-9,
-        "reversed t² = {rev}, golden 5/3"
-    );
+    assert_exact(&[t_sq, rev], &[5.0 / 3.0; 2], 1.0, "contrast t², reversed");
 }
 
 /// `sst` summed from the rows on y = 1e9 + {−1, 0, 1}: exactly 2, where the
@@ -482,10 +443,7 @@ fn triangular_solve_norm_sq_zero_diagonal_returns_nan() {
     factor[(1, 1)] = 1e-35;
     let got = triangular_solve_norm_sq(factor.as_ref(), b, &mut scratch, p, false);
     // u = (1/2, −(1/2)/1e-35): the second entry dominates ‖u‖².
-    assert!(
-        (got - 0.25e70).abs() <= 1e-15 * 0.25e70,
-        "a 1e-35 pivot must solve normally, got {got}"
-    );
+    assert_exact(&[got], &[0.25e70], 1.0, "a 1e-35 pivot must solve normally");
 }
 
 /// Warm-path allocation guard for the production suff-stats OLS fit

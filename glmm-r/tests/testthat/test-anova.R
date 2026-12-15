@@ -163,8 +163,8 @@ test_that("anova(m0, m1) on ML fits has lme4's columns and the Laplace label on 
   tab <- anova(m0, m1)
   expect_identical(names(tab), c("npar", "AIC", "BIC", "logLik", "Chisq", "Df", "Pr(>Chisq)"))
   expect_identical(attr(tab, "heading")[1L], "Model comparison: likelihood ratio test (ML)")
-  expect_equal(tab$AIC, c(AIC(m0), AIC(m1)))
-  expect_equal(tab$BIC, c(BIC(m0), BIC(m1)))
+  expect_rel(tab$AIC, c(AIC(m0), AIC(m1)), EXACT_REL)
+  expect_rel(tab$BIC, c(BIC(m0), BIC(m1)), EXACT_REL)
   expect_identical(tab$Df[2L], 2)
   expect_true(any(attr(tab, "heading") == "Reference: \u03c7\u00b2(2)."))
 
@@ -181,11 +181,11 @@ test_that("two OLS fits get anova.lm's F and columns", {
   ref <- anova(lm(y ~ x, d), lm(y ~ x + z + f, d))
   expect_identical(names(tab), names(ref))
   expect_equal(tab$Res.Df, ref$Res.Df)
-  expect_equal(tab$RSS, ref$RSS, tolerance = 1e-10)
+  expect_rel(tab$RSS, ref$RSS, EXACT_REL)
   expect_equal(tab$Df, ref$Df)
-  expect_equal(tab[["Sum of Sq"]], ref[["Sum of Sq"]], tolerance = 1e-8)
-  expect_equal(tab$F, ref$F, tolerance = 1e-8)
-  expect_equal(tab[["Pr(>F)"]], ref[["Pr(>F)"]], tolerance = 1e-8)
+  expect_rel(tab[["Sum of Sq"]], ref[["Sum of Sq"]], EXACT_REL)
+  expect_rel(tab$F, ref$F, EXACT_REL)
+  expect_rel(tab[["Pr(>F)"]], ref[["Pr(>F)"]], EXACT_REL)
   expect_true("Reference: F(3, 315)." %in% attr(tab, "heading"))
   # A residual df of 10000 or more is written out, never as 1e+04.
   set.seed(326)
@@ -839,6 +839,47 @@ test_that("contrast_test() refuses an L of the wrong shape or not finite", {
                fixed = TRUE)
 })
 
+test_that("contrast_test() passes rhs in the order of L's rows", {
+  d <- contrast_data()
+  m <- fastglmm(y ~ x + f, d)
+  L <- unit_rows(m, c("x", "fb"))
+  rhs <- c(0.3, -0.2)
+  # The F of beta[c(x, fb)] = rhs by hand, from the fit's own estimates and vcov.
+  dev <- unname(fixef(m)[c("x", "fb")]) - rhs
+  v <- unname(vcov(m)[c("x", "fb"), c("x", "fb")])
+  want <- drop(dev %*% solve(v, dev)) / 2
+  expect_rel(contrast_test(m, L, rhs = rhs)[["F value"]], want, EXACT_REL)
+})
+
+test_that("contrast_test() with rhs agrees with lmerTest's contestMD", {
+  skip_if_not_installed("lmerTest")
+  d <- lme4::sleepstudy
+  d$f <- factor(rep(c("a", "b", "c"), length.out = nrow(d)))
+  form <- Reaction ~ Days + f + (1 + Days | Subject)
+  ref_fit <- suppressMessages(lmerTest::lmer(form, d))
+  m <- fastglmm(form, d)
+  L <- rbind(c(0, 1, 0, 0), c(0, 0, 1, -1))
+  ref <- lmerTest::contestMD(ref_fit, L, rhs = c(8, 3))
+  got <- contrast_test(m, L, rhs = c(8, 3))
+  expect_rel(c(got[["F value"]], got$DenDF), c(ref[["F value"]], ref$DenDF), NO_SE_REL)
+})
+
+test_that("contrast_test() refuses an rhs of the wrong length, not finite or self-contradicting", {
+  d <- contrast_data()
+  m <- fastglmm(y ~ x + f, d)
+  L <- unit_rows(m, c("x", "fb"))
+  expect_error(contrast_test(m, L, rhs = 1), "rhs must have one value per row of L, 2; got 1",
+               fixed = TRUE)
+  expect_error(contrast_test(m, L, rhs = c(1, NA)), "rhs must be finite numbers, got NaN",
+               fixed = TRUE)
+  expect_error(contrast_test(m, L, rhs = c("a", "b")), "rhs must be NULL or a numeric vector",
+               fixed = TRUE)
+  expect_error(contrast_test(m, L, rhs = matrix(0, 2, 1)), "rhs must be NULL or a numeric vector",
+               fixed = TRUE)
+  expect_error(contrast_test(m, rbind(L, L[1, ]), rhs = c(1, 0, 2)), "contradicts itself",
+               fixed = TRUE)
+})
+
 test_that("Eta2_partial is on F tables only, and noted on Satterthwaite tables only", {
   d <- contrast_data()
   ols <- anova(fastglmm(y ~ x + f, d))
@@ -948,7 +989,7 @@ test_that("pairwise() columns follow the family", {
     expect_identical(all(is.infinite(tab$df)), identical(case[[1L]]$df_method, "none"))
   }
   pois <- pairwise(cases[[3L]][[1L]], "f")
-  expect_equal(pois$ratio, exp(pois$estimate), tolerance = 1e-15)
+  expect_rel(pois$ratio, exp(pois$estimate), EXACT_REL)
   out <- capture.output(print(pois))
   expect_identical(out[1L], "Pairwise comparisons of f")
   expect_identical(out[length(out)], "P value adjustment: holm method for 3 tests")
@@ -996,7 +1037,7 @@ test_that("confint() of a pairwise table follows its adjustment", {
   d$n <- rpois(nrow(d), exp(0.2 + 0.3 * d$x))
   ratio <- confint(pairwise(fastglmm(n ~ x + f + (1 | g), d, family = poisson()), "f"))
   expect_identical(names(ratio)[5:7], c("ratio", "ratio.lower.CL", "ratio.upper.CL"))
-  expect_equal(ratio$ratio.lower.CL, exp(ratio$lower.CL), tolerance = 1e-15)
+  expect_rel(ratio$ratio.lower.CL, exp(ratio$lower.CL), EXACT_REL)
   expect_error(confint(pairwise(m, "f"), level = 1),
                "level must be a number strictly between 0 and 1", fixed = TRUE)
   expect_identical(capture.output(print(ci))[1L], "Pairwise comparisons of f")

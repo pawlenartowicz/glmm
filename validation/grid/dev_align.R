@@ -423,10 +423,10 @@ align_status <- function() {
 # L_A L_A'. GLMMadaptive 0.9-7 (GHfun) places them in b-space at
 # b_hat + sqrt(2) R^{-1} z, with R = chol(H_b) upper and H_b = Z'WZ + D^{-1}. Both
 # are valid adaptive rules for the same integral, but at one point they differ by
-# 2.6e-4 (binb_q2s) and 7.4e-5 (pois_q2s), above dev_eps. There is no closed-form
-# constant between them, so gate 1 compares like for like instead: GLMMadaptive's
-# rule at glmm's point against GLMMadaptive's rule at GLMMadaptive's point (its
-# reported deviance).
+# 2.6e-4 (binb_q2s) and 7.4e-5 (pois_q2s), of the order of dev_eps. There is no
+# closed-form constant between them, so gate 1 compares like for like instead:
+# GLMMadaptive's rule at glmm's point against GLMMadaptive's rule at
+# GLMMadaptive's point (its reported deviance).
 #
 # Written in u-space so it needs no D^{-1}. GLMMadaptive's node matrix in u-space
 # is M = L_A^{-T} Q, where F = Lambda L_A^{-T} = U Q' is the RQ factorization of F

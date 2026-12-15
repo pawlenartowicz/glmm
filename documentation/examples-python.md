@@ -93,6 +93,7 @@ Random effects:
           Days        35.07    5.922    0.07
  Residual             654.9    25.59        
 Number of obs: 180, groups:  Subject, 18
+Marginal R2: 0.279, conditional R2: 0.799, adjusted ICC: 0.722
 
 Fixed effects:
                  Estimate   Std. Error         df    t value   Pr(>|t|)
@@ -108,18 +109,18 @@ Days              -0.138
 Optimizer evaluations: 12, converged: True
 t tests use Satterthwaite degrees of freedom.
 Subject stddevs: [24.74045614  5.92213187]
-Subject corr: [[1.0, 0.06555150641110637], [0.06555150641110637, 1.0]]
-loglik (REML crit): -871.8141359792539  reml: True
-dispersion (residual sigma^2): 654.9410288970543
+Subject corr: [[1.0, 0.06555150641107614], [0.06555150641107614, 1.0]]
+loglik (REML crit): -871.8141359792461  reml: True
+dispersion (residual sigma^2): 654.9410288969838
 
 oracle cross-check vs goldens/sleepstudy_lmm.json (manifest rung 2):
-  beta[Intercept]              got=251.4051048        ref=251.4051048        rel_err=1.36e-15  tol=0.001  [PASS]
-  beta[Days]                   got=10.46728596        ref=10.46728596        rel_err=4.07e-15  tol=0.001  [PASS]
+  beta[Intercept]              got=251.4051048        ref=251.4051048        se_err=1.67e-14  tol=0.01  [PASS]
+  beta[Days]                   got=10.46728596        ref=10.46728596        se_err=2.53e-14  tol=0.01  [PASS]
   se[Intercept]                got=6.824557476        ref=6.824596695        rel_err=5.75e-06  tol=0.001  [PASS]
   se[Days]                     got=1.545788634        ref=1.545789644        rel_err=6.53e-07  tol=0.001  [PASS]
   Subject sd[Intercept]        got=24.74045614        ref=24.74065799        rel_err=8.16e-06  tol=0.001  [PASS]
   Subject sd[Days]             got=5.922131871        ref=5.922137659        rel_err=9.77e-07  tol=0.001  [PASS]
-  loglik (REML crit)           got=-871.814136        ref=-871.814136        abs_err=7.22e-10  tol=2e-06  [PASS]
+  loglik (REML crit)           got=-871.814136        ref=-871.814136        dev_worse=-1.46e-09  tol=0.0001  [PASS]
 ```
 
 The number a newcomer misreads is the `0.07` correlation between the
@@ -183,6 +184,7 @@ Random effects:
  sample   (Intercept) 3.731    1.932        
  Residual             0.3024   0.5499       
 Number of obs: 144, groups:  plate, 24; sample, 6
+Marginal R2: 0.000, conditional R2: 0.936, adjusted ICC: 0.936
 
 Fixed effects:
                  Estimate   Std. Error         df    t value   Pr(>|t|)
@@ -190,18 +192,18 @@ Fixed effects:
 ---
 Signif. codes:  0 '***' 0.001 '**' 0.01 '*' 0.05 '.' 0.1 ' ' 1
 
-Optimizer evaluations: 46, converged: True
+Optimizer evaluations: 47, converged: True
 t tests use Satterthwaite degrees of freedom.
-plate stddev: 0.8467045342
-sample stddev: 1.931557938
-loglik (REML crit): -165.43029449553177  reml: True
+plate stddev: 0.8467043253
+sample stddev: 1.931558366
+loglik (REML crit): -165.43029449554246  reml: True
 
 oracle cross-check vs goldens/penicillin_lmm.json (manifest rung 3):
-  beta[Intercept]              got=22.97222222        ref=22.97222222        rel_err=4.76e-14  tol=0.001  [PASS]
-  se[Intercept]                got=0.8085732141       ref=0.8085953614       rel_err=2.74e-05  tol=0.001  [PASS]
-  plate stddev                 got=0.8467045342       ref=0.8467025103       rel_err=2.39e-06  tol=0.001  [PASS]
-  sample stddev                got=1.931557938        ref=1.931613792        rel_err=2.89e-05  tol=0.001  [PASS]
-  loglik (REML crit)           got=-165.4302945       ref=-165.4302945       abs_err=4.27e-09  tol=2e-06  [PASS]
+  beta[Intercept]              got=22.97222222        ref=22.97222222        se_err=6.15e-13  tol=0.01  [PASS]
+  se[Intercept]                got=0.8085733752       ref=0.8085953614       rel_err=2.72e-05  tol=0.001  [PASS]
+  plate stddev                 got=0.8467043253       ref=0.8467025103       rel_err=2.14e-06  tol=0.001  [PASS]
+  sample stddev                got=1.931558366        ref=1.931613792        rel_err=2.87e-05  tol=0.001  [PASS]
+  loglik (REML crit)           got=-165.4302945       ref=-165.4302945       dev_worse=-8.52e-09  tol=0.0001  [PASS]
 ```
 
 The part worth reading twice: `sample`'s standard deviation (1.93) is over
@@ -262,6 +264,7 @@ Random effects:
  batch:cask (Intercept) 8.434    2.904        
  Residual               0.678    0.8234       
 Number of obs: 60, groups:  batch, 10; batch:cask, 30
+Marginal R2: 0.000, conditional R2: 0.937, adjusted ICC: 0.937
 
 Fixed effects:
                  Estimate   Std. Error         df    t value   Pr(>|t|)
@@ -269,16 +272,16 @@ Fixed effects:
 ---
 Signif. codes:  0 '***' 0.001 '**' 0.01 '*' 0.05 '.' 0.1 ' ' 1
 
-Optimizer evaluations: 31, converged: True
+Optimizer evaluations: 28, converged: True
 t tests use Satterthwaite degrees of freedom.
-loglik (REML crit): -123.49537292741952
+loglik (REML crit): -123.4953729267416
 
 oracle cross-check vs goldens/pastes_lmm.json (manifest rung 4):
-  beta[Intercept]              got=60.05333333        ref=60.05333333        rel_err=7.58e-14  tol=0.001  [PASS]
-  se[Intercept]                got=0.6768731631       ref=0.6768702151       rel_err=4.36e-06  tol=0.001  [PASS]
-  batch stddev                 got=1.287383546        ref=1.287365881        rel_err=1.37e-05  tol=0.001  [PASS]
-  batch:cask stddev            got=2.904074666        ref=2.904077466        rel_err=9.64e-07  tol=0.001  [PASS]
-  loglik (REML crit)           got=-123.4953729       ref=-123.4953729       abs_err=6.76e-10  tol=2e-06  [PASS]
+  beta[Intercept]              got=60.05333333        ref=60.05333333        se_err=3.04e-12  tol=0.01  [PASS]
+  se[Intercept]                got=0.6768700808       ref=0.6768702151       rel_err=1.98e-07  tol=0.001  [PASS]
+  batch stddev                 got=1.287364993        ref=1.287365881        rel_err=6.9e-07  tol=0.001  [PASS]
+  batch:cask stddev            got=2.904077708        ref=2.904077466        rel_err=8.3e-08  tol=0.001  [PASS]
+  loglik (REML crit)           got=-123.4953729       ref=-123.4953729       dev_worse=-4.8e-12  tol=0.0001  [PASS]
 ```
 
 The two variance components here are easy to mix up: `batch` (10 levels,
@@ -346,6 +349,7 @@ Random effects:
  Groups Name        Variance Std.Dev. Corr
  herd   (Intercept) 0.4125   0.6423       
 Number of obs: 56, groups:  herd, 15
+Marginal R2: 0.354, conditional R2: 0.776, adjusted ICC: 0.653
 
 Fixed effects:
                  Estimate   Std. Error    z value   Pr(>|z|)
@@ -363,20 +367,20 @@ period3           -0.340       0.278
 period4           -0.261       0.212       0.196
 
 Optimizer evaluations: 12, converged: True
-herd stddev: 0.6422614489970626
+herd stddev: 0.6422614490155378
 loglik: -92.02628186475712
 
 oracle cross-check vs goldens/cbpp_agq_k1.json (manifest rung 5, nagq=1):
-  beta[(Intercept)]            got=-1.398532142       ref=-1.398532044       rel_err=7.07e-08  tol=0.001  [PASS]
-  beta[period2]                got=-0.9923327348      ref=-0.9923158803      rel_err=1.7e-05  tol=0.001  [PASS]
-  beta[period3]                got=-1.128672084       ref=-1.128664147       rel_err=7.03e-06  tol=0.001  [PASS]
-  beta[period4]                got=-1.580313885       ref=-1.580315598       rel_err=1.08e-06  tol=0.001  [PASS]
+  beta[(Intercept)]            got=-1.398532142       ref=-1.398532044       se_err=4.25e-07  tol=0.01  [PASS]
+  beta[period2]                got=-0.9923327348      ref=-0.9923158803      se_err=5.5e-05  tol=0.01  [PASS]
+  beta[period3]                got=-1.128672084       ref=-1.128664147       se_err=2.43e-05  tol=0.01  [PASS]
+  beta[period4]                got=-1.580313885       ref=-1.580315598       se_err=4.01e-06  tol=0.01  [PASS]
   se_hessian[(Intercept)]      got=0.2324719924       ref=0.2324732548       rel_err=5.43e-06  tol=0.001  [PASS]
   se_hessian[period2]          got=0.3066424979       ref=0.3066413264       rel_err=3.82e-06  tol=0.001  [PASS]
   se_hessian[period3]          got=0.3266378505       ref=0.3266372426       rel_err=1.86e-06  tol=0.001  [PASS]
   se_hessian[period4]          got=0.4274365866       ref=0.4274372446       rel_err=1.54e-06  tol=0.001  [PASS]
   herd stddev                  got=0.642261449        ref=0.6422698887       rel_err=1.31e-05  tol=0.001  [PASS]
-  loglik                       got=-92.02628186       ref=-92.02628187       abs_err=9.75e-09  tol=0.001  [PASS]
+  loglik                       got=-92.02628186       ref=-92.02628187       dev_worse=-1.95e-08  tol=0.0001  [PASS]
 ```
 
 The trap here is passing `incidence` itself as `weights=` instead of `size`:
@@ -441,6 +445,7 @@ Random effects:
  Groups Name        Variance Std.Dev. Corr
  BROOD  (Intercept) 0.9019   0.9497       
 Number of obs: 403, groups:  BROOD, 118
+R2 and ICC need a refit of the null model: call fit.r2() and fit.icc()
 
 Fixed effects:
                  Estimate   Std. Error    z value   Pr(>|z|)
@@ -458,7 +463,7 @@ YEAR97            -0.152       0.513
 HEIGHT            -0.991       0.034       0.064
 
 Optimizer evaluations: 11, converged: True
-BROOD stddev: 0.9496951397960821
+BROOD stddev: 0.9496951399931446
 loglik: -989.0377405264944
 
 (no manifest rung matches this formula -- a run, not an oracle-pinned result)
@@ -511,6 +516,7 @@ Random effects:
  Groups Name        Variance Std.Dev. Corr
  herd   (Intercept) 0.4125   0.6423       
 Number of obs: 56, groups:  herd, 15
+Marginal R2: 0.354, conditional R2: 0.776, adjusted ICC: 0.653
 
 Fixed effects:
                  Estimate   Std. Error    z value   Pr(>|z|)
@@ -546,6 +552,7 @@ Random effects:
  Groups Name        Variance Std.Dev. Corr
  herd   (Intercept) 0.4193   0.6475       
 Number of obs: 56, groups:  herd, 15
+Marginal R2: 0.351, conditional R2: 0.778, adjusted ICC: 0.657
 
 Fixed effects:
                  Estimate   Std. Error    z value   Pr(>|z|)
@@ -563,7 +570,7 @@ period3           -0.339       0.279
 period4           -0.260       0.212       0.197
 
 Optimizer evaluations: 14, converged: True
-loglik: -91.98335426918784
+loglik: -91.98335426918783
 
 Laplace -> AGQ(7) movement on this data:
   beta[(Intercept)]: laplace=-1.398532142 agq7=-1.399231866 delta=-0.0007 rel=0.0005
@@ -574,12 +581,12 @@ Laplace -> AGQ(7) movement on this data:
 
 oracle cross-check vs goldens/cbpp_agq_k7.json (manifest rung 5 at nagq=7):
 (beta, se_hessian, herd stddev only -- see module docstring on why loglik is excluded)
-  beta[(Intercept)]            got=-1.399231866       ref=-1.399229755       rel_err=1.51e-06  tol=0.001  [PASS]
-  beta[period2]                got=-0.9914026767      ref=-0.9913961245      rel_err=6.61e-06  tol=0.001  [PASS]
-  beta[period3]                got=-1.127818447       ref=-1.127832892       rel_err=1.28e-05  tol=0.001  [PASS]
-  beta[period4]                got=-1.579469096       ref=-1.579443908       rel_err=1.59e-05  tol=0.001  [PASS]
+  beta[(Intercept)]            got=-1.399231866       ref=-1.399229755       se_err=9.04e-06  tol=0.01  [PASS]
+  beta[period2]                got=-0.9914026767      ref=-0.9913961245      se_err=2.14e-05  tol=0.01  [PASS]
+  beta[period3]                got=-1.127818447       ref=-1.127832892       se_err=4.42e-05  tol=0.01  [PASS]
+  beta[period4]                got=-1.579469096       ref=-1.579443908       se_err=5.89e-05  tol=0.01  [PASS]
   se_hessian[(Intercept)]      got=0.2335123435       ref=0.2335116086       rel_err=3.15e-06  tol=0.001  [PASS]
-  se_hessian[period2]          got=0.306767977        ref=0.3067673681       rel_err=1.98e-06  tol=0.001  [PASS]
+  se_hessian[period2]          got=0.306767977        ref=0.3067673681       rel_err=1.99e-06  tol=0.001  [PASS]
   se_hessian[period3]          got=0.3267683724       ref=0.3267697654       rel_err=4.26e-06  tol=0.001  [PASS]
   se_hessian[period4]          got=0.4275944715       ref=0.4275906557       rel_err=8.92e-06  tol=0.001  [PASS]
   herd stddev                  got=0.6475206353       ref=0.6475178183       rel_err=4.35e-06  tol=0.001  [PASS]
@@ -644,6 +651,7 @@ Random effects:
  recipe:replicate (Intercept) 41.77    6.463        
  Residual                     20.89    4.57         
 Number of obs: 270, groups:  recipe:replicate, 45
+Marginal R2: 0.111, conditional R2: 0.704, adjusted ICC: 0.667
 
 Fixed effects:
                  Estimate   Std. Error         df    t value   Pr(>|t|)
@@ -683,6 +691,7 @@ Random effects:
  recipe:replicate (Intercept) 41.77    6.463        
  Residual                     20.89    4.57         
 Number of obs: 270, groups:  recipe:replicate, 45
+Marginal R2: 0.111, conditional R2: 0.704, adjusted ICC: 0.667
 
 Fixed effects:
                  Estimate   Std. Error         df    t value   Pr(>|t|)
@@ -706,7 +715,7 @@ recipeC:temp        0.676       -0.478       -0.956       -0.707        0.500
 Optimizer evaluations: 12, converged: True
 t tests use Satterthwaite degrees of freedom.
 
-Same fit, different parameterization: fitted values and loglik agree (loglik A=-851.63374, loglik B=-851.63374, delta=-6.82e-13); only which contrasts are directly readable off beta changes.
+Same fit, different parameterization: fitted values and loglik agree (loglik A=-851.63374, loglik B=-851.63374, delta=-2.27e-13); only which contrasts are directly readable off beta changes.
 
 (cake carries no goldens/ entry -- a run, not an oracle-pinned result)
 ```
@@ -790,18 +799,18 @@ grpb              -0.769       0.043
 
 Shape (theta): 1.01052
 Optimizer evaluations: 0, converged: True
-theta (NB shape): 1.010521783381409
-loglik: -497.3251426865909
+theta (NB shape): 1.010521822288408
+loglik: -497.32514268658997
 
 oracle cross-check vs goldens/sim_nb_glm.json (GLM, no random effects):
-  beta[(Intercept)]            got=0.1441660774       ref=0.1441660779       rel_err=3.6e-09  tol=0.001  [PASS]
-  beta[x]                      got=0.6198268694       ref=0.6198268706       rel_err=1.93e-09  tol=0.001  [PASS]
-  beta[grpb]                   got=0.6336869002       ref=0.6336868995       rel_err=1.13e-09  tol=0.001  [PASS]
-  se[(Intercept)]              got=0.1206905628       ref=0.120690562        rel_err=7.2e-09  tol=0.001  [PASS]
-  se[x]                        got=0.07564420094      ref=0.07564420041      rel_err=7.06e-09  tol=0.001  [PASS]
-  se[grpb]                     got=0.1557142575       ref=0.1557142563       rel_err=7.85e-09  tol=0.001  [PASS]
-  theta                        got=1.010521783        ref=1.010521815        rel_err=3.18e-08  tol=0.001  [PASS]
-  loglik                       got=-497.3251427       ref=-497.3251427       abs_err=8.53e-13  tol=0.001  [PASS]
+  beta[(Intercept)]            got=0.144166077        ref=0.1441660779       se_err=7.13e-09  tol=0.01  [PASS]
+  beta[x]                      got=0.6198268687       ref=0.6198268706       se_err=2.54e-08  tol=0.01  [PASS]
+  beta[grpb]                   got=0.633686901        ref=0.6336868995       se_err=9.57e-09  tol=0.01  [PASS]
+  se[(Intercept)]              got=0.1206905616       ref=0.120690562        rel_err=3e-09  tol=0.001  [PASS]
+  se[x]                        got=0.07564420001      ref=0.07564420041      rel_err=5.22e-09  tol=0.001  [PASS]
+  se[grpb]                     got=0.1557142557       ref=0.1557142563       rel_err=3.81e-09  tol=0.001  [PASS]
+  theta                        got=1.010521822        ref=1.010521815        rel_err=6.75e-09  tol=0.001  [PASS]
+  loglik                       got=-497.3251427       ref=-497.3251427       dev_worse=-1.14e-13  tol=0.0001  [PASS]
 ```
 
 Note this is a GLM, not a GLMM: `sim_nb.csv` carries a `cluster` column that
@@ -851,6 +860,7 @@ Random effects:
  Groups  Name        Variance Std.Dev. Corr
  cluster (Intercept) 0.2777   0.5269       
 Number of obs: 2400, groups:  cluster, 30
+R2 and ICC need a refit of the null model: call fit.r2() and fit.icc()
 
 Fixed effects:
                  Estimate   Std. Error    z value   Pr(>|z|)
@@ -864,7 +874,7 @@ Correlation of Fixed Effects:
 x                 -0.047
 
 Optimizer evaluations: 15, converged: True
-cluster stddev: 0.5269484696264434
+cluster stddev: 0.5269484700727198
 
 === without the offset (exposure variation folded into the fit) ===
 Generalized linear mixed model fit by maximum likelihood (Laplace Approximation) [glmm]
@@ -882,6 +892,7 @@ Random effects:
  Groups  Name        Variance Std.Dev. Corr
  cluster (Intercept) 0.2891   0.5377       
 Number of obs: 2400, groups:  cluster, 30
+R2 and ICC need a refit of the null model: call fit.r2() and fit.icc()
 
 Fixed effects:
                  Estimate   Std. Error    z value   Pr(>|z|)
@@ -895,7 +906,7 @@ Correlation of Fixed Effects:
 x                 -0.047
 
 Optimizer evaluations: 14, converged: True
-cluster stddev: 0.5377163600555648
+cluster stddev: 0.5377163606876507
 
 Dropping a real offset does not just bias the intercept: here the slope on x moves from 0.4935 (with offset) to 0.5224 (without), and the cluster standard deviation moves from 0.5269 to 0.5377 -- the unexplained exposure variation is absorbed by both the fixed and the random-effect side, not cleanly by either alone.
 

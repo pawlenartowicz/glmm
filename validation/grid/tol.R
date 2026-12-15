@@ -1,44 +1,30 @@
 TOL <- list(
-  # beta_rel, stddev_rel, se_rel and se_hessian_rel are the corpus-wide cross-engine
-  # bands, set before this grid. MEASURED (2026-10-27) on the full grid, the kept
-  # 0.7.0 glmm run against the nearest oracle at glmm's optimum (gate 2), Laplace
-  # cells: beta worst 5.81e-04 (binb_q4sx2_g3000p20_bal_base), stddev 6.47e-04
-  # (binb_cross6_g300p5_bal_base), se_rx 1.71e-04 (sim_collinear_lmm_ml),
-  # se_hessian 7.94e-04 (binb_cross4_g3000p20_bal_rare); the correlation, read
-  # against near_zero_abs, 9.17e-04 absolute (binb_q8_g3000p5_bal_base). The house
-  # rule would give 2e-03 for beta, stddev and se_hessian. They stay at 1e-3:
-  # se_rel, beta_rel and stddev_rel also set the inference bands below (df_e2e_rel,
-  # confint_rel, wald_rel, sum_sq_rel, eta2_rel, r2_icc_rel, profile_ci_rel), each
-  # measured inside them, and tests/oracle_support/mod.rs mirrors all four.
-  beta_rel        = 1e-3,   # fixed effects: relative.
-  stddev_rel      = 1e-3,   # varcomp std-devs: relative.
-  loglik_abs_lmm  = 2e-6,   # LMM REML criterion: near-exact across engines (~1e-9 typical).
-                            #   Measured worst 1.23e-6 on sim_max_q_slope (q=8, 36 theta params,
-                            #   the corpus's largest LMM covariance; ~6e-10 relative — MixedModels
-                            #   sits 5e-7 from lme4 on the same rung), so 2e-6 = measured worst +
-                            #   margin, same convention as se_hessian_rel below.
-                            #   Nothing here reads it yet; the slot exists so the number has one
-                            #   place to live.
-  loglik_abs_glmm = 1e-3,   # GLMM Laplace logLik: two optimizers land ~3e-6 relative
-                            #   apart on the same surface (beta/varcomp confirm same fit).
-                            #   Nothing here reads it yet; the slot exists so the number has one
-                            #   place to live.
-  se_rel          = 1e-3,   # LMM SE + method-matched GLMM RX: tight (same method, all engines)
-  se_hessian_rel  = 1e-3,   # GLMM Hessian pair (lme4 vs glmm), same band as se_rel. lme4.R pins
-                            #   tolPwrss=1e-13, so its ldL2 update carries no lag, and glmm's FD
-                            #   runs PIRLS at its tight FD-only tol; measured worst cross-engine
-                            #   agreement 2e-5 (grouseticks, 2026-07-04), so 1e-3 = measured
-                            #   worst + the same margin se_rel carries over ITS measured worst.
+  # The bands of the gates, by class. glmm-rs/src/fit/common_tests.rs holds the
+  # Rust class constants and glmm-rs/tests/oracle_support/class.rs their
+  # integration-test copies; each names its entry here. Change together.
+  #
+  # beta_se  SEARCH with an SE, against an external engine: |delta beta| in units
+  #          of glmm's own SE (se_hessian, else se_rx). 0.01 SE moves a z or t by
+  #          0.01, which changes no conclusion. Mirrors SE_FRAC.
+  beta_se         = 0.01,
+  # beta_se_own  SEARCH with an SE, glmm against another glmm fit: 0.0001 SE.
+  #          Mirrors SE_FRAC_OWN.
+  beta_se_own     = 1e-4,
+  # stddev_rel, se_rel, se_hessian_rel  SEARCH with no SE, relative: 0.1% of an
+  #          SD or an SE changes no conclusion, and a wrong SE formula misses by
+  #          more. Mirrors NO_SE_REL.
+  stddev_rel      = 1e-3,
+  se_rel          = 1e-3,
+  se_hessian_rel  = 1e-3,
+  # corr_abs  SEARCH with no SE, for a correlation: 1e-3 absolute, since a
+  #          relative difference has no meaning near zero. A band, not a floor.
+  corr_abs        = 1e-3,
 
-  # glmm (Rust) vs the glmm Python port -- a ROUND-OFF band, not an agreement band.
-  # The port drives the same kernel through PyO3 (with no start it is the same `glmm::fit` call),
-  # with the same lowering and a deterministic optimizer, so every gated quantity is
-  # bit-identical and only the JSON round-trip could perturb it (it does not: Rust
-  # and Python both emit shortest-round-trip f64, jsonlite parses back exact). Any
-  # nonzero value here means the port fed the kernel something different -- a wiring
-  # bug -- so this is the one band that is diagnostic at 0 and is NEVER widened.
-  # Measured worst across the 26-rung corpus at freeze (2026-07-16): exactly 0.
-  port_rel        = 1e-12,
+  # glmm (Rust) against its Python and R ports, gate 4. EXACT: each port drives
+  # the same kernel with the same lowering and a deterministic optimizer, and
+  # Rust, Python and R all write shortest-round-trip f64, so every gated
+  # quantity is bit-identical and a miss is a wiring bug. Mirrors EXACT_REL.
+  port_rel        = 1e-10,
 
   # Absolute floor below which `rel_max` stops asking a RELATIVE question. Same
   # defect `agq_corr_abs` below addresses -- a relative difference has no
@@ -60,21 +46,21 @@ TOL <- list(
   # stddev coordinate where both engines sit under 1e-2: 16 coordinates spanning
   # 1.06e-5 .. 9.06e-3, with the pairwise DIFFERENCE at 4.92e-4 or below on ten
   # of them and 1.90e-3 .. 9.06e-3 on the rest. 1e-3 = ceil-to-one-significant-
-  # figure(2 x 4.92e-4), the house rule every measured band above follows. It is
-  # deliberately the CONSERVATIVE cut of that spread: the four coordinates
-  # between 1.9e-3 and 9.1e-3 keep failing, because nothing yet says whether
-  # they are residue or a real disagreement. The largest genuine disagreement in
-  # that campaign (lmm_q4sx2_g300p20_bal_lowsnr: glmm 0.62484 against lme4's
-  # exact 0.0) clears this floor by 600x.
+  # figure(2 x 4.92e-4). It is deliberately the CONSERVATIVE cut of that
+  # spread: the four coordinates between 1.9e-3 and 9.1e-3 keep failing,
+  # because nothing yet says whether they are residue or a real disagreement.
+  # The largest genuine disagreement in that campaign
+  # (lmm_q4sx2_g300p20_bal_lowsnr: glmm 0.62484 against lme4's exact 0.0)
+  # clears this floor by 600x.
   #
   # Gates on the COORDINATE'S OWN MAGNITUDE (the larger of the two sides), never
   # on the difference. That distinction is the whole constant: a floor on the
-  # difference reads "1e-3 apart is close enough", which on an O(1) coefficient
-  # IS beta_rel -- measured 2026-08-06, that version drove every cross-engine
-  # comparison in the corpus to exactly 0 and left the gate unable to fail. A
-  # floor on the magnitude reads "this coordinate is zero in both engines", which
-  # touches nothing that carries signal. Exempting a coordinate can only turn a
-  # fail into a pass, so raising this is relaxing every band at once.
+  # difference reads "1e-3 apart is close enough", which on an O(1) quantity IS
+  # the relative band and leaves the gate unable to fail. A floor on the
+  # magnitude reads "this coordinate is zero in both engines", which touches
+  # nothing that carries signal. Exempting a coordinate can only turn a fail
+  # into a pass, so raising this is relaxing every band at once. beta on a
+  # Laplace cell is read in SE units (beta_se) and takes no floor.
   near_zero_abs   = 1e-3,
 
   # sd_boundary_abs  the near-zero floor of a stddev comparison between two fits at
@@ -90,51 +76,32 @@ TOL <- list(
   # 1.06e-03 (gami_cross6), all g3000 Gamma-identity cells; ceil1(7.44e-03) = 8e-03.
   sd_boundary_abs = 8e-03,
 
-  # Vector-RE AGQ rungs vs GLMMadaptive (goldens/sim_*_slope*_agq_k*.json; the
-  # in-crate gates in src/fit/glmm_tests.rs use these numbers -- change
-  # together). Calibrated empirically at freeze (2026-07-13) against goldens
-  # frozen with TIGHTENED mixed_model controls (see goldens_agq.R -- the
-  # GLMMadaptive DEFAULTS under-converge by ~4e-3 logLik on the low-info rungs,
-  # the same artifact class as lme4's default tolPwrss). Measured matched-k
-  # worsts: k=11 agrees to <= 7.1e-4 on EVERY quantity; every k=7 worst below
-  # comes from the sparsest rung (sim_poisson_slope1, 4 obs/cluster) where each
-  # engine still carries its own quadrature truncation error -- GLMMadaptive's
-  # own k=7 se[0] sits 1.2e-2 from its own k=25 limit while glmm's k=7 is
-  # within 1.1e-3 of that limit, so the matched-k=7 gap is oracle-side
-  # k-truncation, not implementation disagreement. Bands = measured worst +
-  # the usual ~2x margin.
-  agq_beta_rel       = 3e-3,  # worst 1.4e-3 (poisson k=7); binomial rungs <= 6.7e-5
-  agq_stddev_rel     = 4e-3,  # worst 1.7e-3 (poisson k=7)
-  agq_corr_abs       = 4e-3,  # ABSOLUTE (correlations near 0 break relative); worst 1.6e-3
-  agq_se_hessian_rel = 2e-2,  # worst 1.3e-2 (poisson k=7 intercept, the MA k-truncation
-                              #   case above); next-worst 2.6e-3, k=11 worst 7.1e-4
+  # The grid's AGQ cells against GLMMadaptive at the same k (runs.R, band_for):
+  # another quadrature of the same model, so the class band plus the two
+  # engines' k-truncation errors; beta is relative here, not in SE units. glmm
+  # runs the same adaptive Gauss-Hermite rule at the same k, so its truncation
+  # is taken to be GLMMadaptive's: NO_SE_REL + 2 * GA_k. GA_k is GLMMadaptive's
+  # own error, max |q_k - q_25| over the vector-RE AGQ goldens
+  # (tools/prep/glmmadaptive_k_truncation.R); every AGQ cell of the grid is at
+  # k = 7. Mirrors tol::agq_bands and GA_K7_* in
+  # glmm-rs/tests/oracle_support/mod.rs; change together.
+  agq_beta_rel       = 1e-3 + 2 * 0.0010023047249049135,
+  agq_stddev_rel     = 1e-3 + 2 * 0.0005868160064159473,
+  agq_corr_abs       = 1e-3 + 2 * 0.001266195925029981,  # ABSOLUTE: correlations near 0 break relative
+  agq_se_hessian_rel = 1e-3 + 2 * 0.01170192247800572,
 
-  # ── constants measured on the 33-cell pilot, 2026-09-22 ─────────────────────
+  # ── the deviance gate and the truth gate ────────────────────────────────────
   # `tol_for` STOPS on an NA rather than gating against it: a band of NA
   # compares false and would turn every gate that reads it into a silent pass,
-  # which is the one failure mode a tolerance table must not have. Each number
-  # below carries its measurement, its rule and its date -- the same house style
-  # as every band above. All three were taken on an UNLOCKED machine, which does
-  # not matter: none of them is a timing.
+  # which is the one failure mode a tolerance table must not have.
   #
-  # dev_eps  ceil1(10 x max benign |Delta dev| over the pilot), benign =
-  #          beta/se/stddev all in-band, the same rule the 48-rung corpus's own
-  #          floor measurement used. Measured 2026-09-22: 3.8009e-06 on
-  #          lmm_q4sx2_g30000p5_bal_base (the 30000-row, 12-theta LMM, the
-  #          corpus's heaviest covariance) over the 27 benign converged pilot
-  #          cells; per family gaussian 3.8e-06, negativebinomial 1.7e-06,
-  #          binomial 8.4e-07, inversegaussian 3.1e-08, poisson 7.5e-09, gamma
-  #          4.5e-12 -- no family stands an order of magnitude above the rest,
-  #          so ONE value.
-  #
-  #          MEASURED AGAINST lme4, not against the best oracle, because that is
-  #          what the rule measures: glmm's own round-off floor. The same pilot
-  #          read against the best oracle gives 10.9197 (gaml_glm_g3000), but
-  #          that number is a disagreement BETWEEN ORACLES -- glmm matches
-  #          stats::glm there exactly while glmmTMB sits 5.46 logLik away -- and
-  #          a floor set from it would be 200 deviance units wide and would
-  #          swallow every real deviance loss the gate exists to report.
-  dev_eps     = 4e-05,
+  # dev_eps  DEVIANCE: converged deviances on the same objective, absolute.
+  #          Near the optimum delta dev ~ z^2, so 0.01 SE in deviance terms is
+  #          1e-4. dev_band() below adds the round-off floor 1e-11 x |dev|. It is
+  #          also the grid's one "same optimum" cut: a parameter reference
+  #          (compare.R at_glmm_optimum), gate 5's no-ref test and sd_floor
+  #          (runs.R) read it through dev_band. Mirrors DEV_ABS.
+  dev_eps     = 1e-4,
   # dev_eps_agq_vec  glmm's OWN deviance on a vector-AGQ cell (nagq > 1 with more
   #          than one random effect per group; every such grid cell has a centered
   #          continuous slope), against a reference whose quadrature grid sits
@@ -161,7 +128,7 @@ TOL <- list(
   # dev_big  a convention-mismatch constant, not a fit difference. It must sit
   #          far above the benign |Delta dev| spread and far below the smallest
   #          real convention constant. Both edges measured 2026-09-22: the
-  #          benign spread tops out at 3.8e-06 (above), and the nAGQ saturated
+  #          benign spread tops out at 3.8e-06 on the pilot, and the nAGQ saturated
   #          deficit -- a real convention constant -- is 5729.45 deviance units
   #          on pois_int1_g3000p20_bal_base_agq7, where lme4's reported logLik
   #          plus the saturated term lands 5.2e-08 from GLMMadaptive's. The two
@@ -180,59 +147,21 @@ TOL <- list(
   #          NOTE this is NOT near_zero_abs: that is a round-off floor for the
   #          cross-engine gate and is far too small for a nearzero cell.
   truth_floor = 0.04,
-  # ci_ref_rel  the band the saved-reference check gates at: tests/grid_reference.rs
-  #          (the `fast` cells against the newest committed glmm run). Two homes
-  #          hold this number: this entry and CI_REF_REL in
-  #          tests/grid_reference.rs. Change both together.
-  #
-  #          It has to cover two different gaps at once.
-  #          (a) A DIFFERENT CPU. This is the crate's own cross-architecture pin
-  #              band for the iterative fit paths: PIN_REL_ITER in
-  #              src/fit/common_tests.rs, 1e-7. Every Rust-vs-Rust pin is
-  #              bit-exact on the anchor machine (x86_64-unknown-linux-gnu,
-  #              Intel Core Ultra 7 265H, AVX2 + FMA, no AVX-512); 1e-7 is the
-  #              margin that machine's account sizes for another one.
-  #          (b) A DIFFERENT BUILD PROFILE. The committed run is fitted by the
-  #              release build (lto = "thin", one codegen unit); tests/grid_reference.rs
-  #              fits under the test profile ([profile.test] opt-level = 3, no
-  #              LTO, Cargo's default codegen-unit count), so multiply-adds
-  #              contract at other points. Measured 2026-09-24 on the anchor machine, by
-  #              tests/grid_reference.rs itself: release-built fit_cell against
-  #              test-built fit_cell, same function, all 58 fast cells, worst
-  #              relative gap 1.88e-16 on clla_int1_g3000p20_bal_base.
-  #
-  #          STILL PENDING: the measurement on CI's own runner pool, which
-  #          .github/workflows/pin-bands.yml collects and which only a push plus
-  #          a manual dispatch can start. Until that runs, 1e-7 is inherited, not
-  #          measured here. If a CI reference check goes red on this band, the
-  #          band is what is wrong -- record the deviation the run prints and
-  #          re-measure. Never widen it to turn a run green.
-  #
-  #          aarch64-apple-darwin, measured 2026-10-16 against the 0.6.0 release
-  #          run: deviance and loglik stay inside this band on every fast cell,
-  #          but the parameters of 10 of the 116 records (four-way crossed and
-  #          nested fits, the NB theta search, vector AGQ) drift 1.5e-7 to
-  #          3.8e-6. Those cells carry their own measured band in
-  #          CROSS_CPU_CELL_BANDS in tests/grid_reference.rs, applied only on
-  #          a CPU other than the kept run's (x86_64 CI runners stay within
-  #          1.7e-16 of an Intel-fitted run on the ten cells); this number stays.
-  ci_ref_rel  = 1e-7,
-  # coef_df_rel  compare.R gate 5: glmm's per-coefficient Satterthwaite df against
-  #          lmerTest's on the Gaussian LMM cells, by rel_max_by_coef. The df moves
-  #          with theta-hat as the SE does, and the two engines agree on theta-hat
-  #          only to their optimizers' tolerance, so this is an agreement band
-  #          between two fits, not a round-off band on one.
-  #          Rule: ceil1(2 x max rel_max_by_coef) over the cells gate 5 compares.
-  #          MEASURED on the full grid: the kept 0.7.0 glmm run against the
-  #          lmerTest 3.2.1 run, 257 of the 263 Gaussian mixed
-  #          cells (132 REML, 131 ML twins) compared at glmm's optimum; the other six
-  #          are lmerTest failures or lmerTest fits above glmm's optimum, listed as
-  #          no-ref. Worst 7.50e-04 on lmm_q4sx2_g30000p20_bal_base_ml, (Intercept)
-  #          (lme4's deviance 1.05e-05 above glmm's); next 5.92e-04
-  #          lmm_q4sx2_g30000p5_bal_base, 5.73e-04 lmm_q4sx2_g3000p20_bal_nearzero_ml,
-  #          4.98e-04 lmm_nestmix_g3000p20_bal_base. ceil1(2 x 7.50e-04) = 2e-03, and
-  #          ceil1(2 x 5.92e-04) = 2e-03 without the first cell.
-  coef_df_rel = 2e-03
+  # ci_ref_rel  the saved-reference check, tests/grid_reference.rs: the `fast`
+  #          cells refitted by the test build against the kept glmm run. On the
+  #          anchor (x86_64 Linux, where the kept run is fitted) the run is a pin
+  #          and every parameter is EXACT, this band, on the scale 1 + |ref|.
+  #          On any other target the parameters take the SEARCH bands (beta_se,
+  #          and NO_SE_REL relative for the rest, a correlation on the scale 1). Deviance and log-likelihood take the
+  #          DEVIANCE band on every target. Mirrors EXACT_REL through PARAM_REL
+  #          in tests/grid_reference.rs.
+  ci_ref_rel  = 1e-10,
+  # coef_df_rel  compare.R gate 5: glmm's per-coefficient Satterthwaite df
+  #          against lmerTest's on the Gaussian LMM cells, by rel_max_by_coef.
+  #          SEARCH with no SE: the df moves with theta-hat, which the two
+  #          engines share only to their optimizers' tolerance. Mirrors
+  #          NO_SE_REL.
+  coef_df_rel = 1e-3
 )
 
 # ── truth-error band, per family ─────────────────────────────────────────────
@@ -296,6 +225,14 @@ tol_for <- function(cell_id, quantity) {
   band
 }
 
+# The DEVIANCE band at deviance `dev`: dev_eps, or 1e-11 x |dev| when that is
+# larger, since round-off grows with |dev| (1.9e-12 relative measured at |dev|
+# about 1.6e10). An NA or NULL `dev` gives dev_eps. Mirrors dev_band in
+# glmm-rs/tests/oracle_support/class.rs and src/fit/common_tests.rs.
+dev_band <- function(cell_id, dev) {
+  max(tol_for(cell_id, "dev_eps"), 1e-11 * abs(as.numeric(dev)), na.rm = TRUE)
+}
+
 # ── inference ────────────────────────────────────────────────────────────────
 # The bands of the inference tests (df, p-values, test statistics), which fall in
 # three classes:
@@ -311,8 +248,8 @@ tol_for <- function(cell_id, quantity) {
 #                        reads only the entries under its labels.
 #   Monte Carlo          seeded draws: the band comes from a DKW or binomial
 #                        standard error.
-# Each step that sets a band enters it here with its measurement, its rule and
-# its date, in the house style of every band above.
+# Each band enters here with its class and its derivation; a reference's own
+# error enters with its measurement.
 # "Gate N" in this list is the inference tier's: 1 df and F against lmerTest,
 # 2 the contest layer's arithmetic, 3 step stability, 4 dense against sparse.
 # compare.R's grid gates (TOL above; its gate 5 is coef_df_rel) are numbered apart.
@@ -320,13 +257,24 @@ tol_for <- function(cell_id, quantity) {
 # up an inference band. Mirrored in tests/oracle_support/mod.rs::tol for the
 # integration gates and, for a gate on a crate-private item, beside the in-crate
 # test that reads it. Change together.
+# Monte Carlo band: a seeded estimate against its expected value, in units of
+# its standard error (binomial for a rate or coverage, sampling for an estimate
+# against its generating truth). Every k * SE Monte Carlo check of the crate and
+# of the R port reads this one value. Why 4.5: it keeps the family-wise error of
+# all of them near 1%. The calibration tier's 4416 level and coverage checks
+# expect 0.014 chance failures at their declared margins (exact binomial tails),
+# and the other ~90 checks add 6.8e-6 each (two-sided normal), about 1.5% in
+# all. The DKW and KS bands set their own alpha. Mirrors MC_SE_K in
+# src/fit/common_tests.rs and glmm-r/tests/testthat/helper-bands.R; change
+# together.
+MC_SE_K <- 4.5
+
 TOL_INFERENCE <- list(
   # Floor of lmerTest's own FD spread in the per-coefficient Satterthwaite df
-  # (end-to-end class; the gate at lme4's theta-hat, whose per-fixture band is
-  # max(spread, floor) + nonstat on the exact pass, which the gate runs on every
-  # reference whose crossed tail is within its width (all 26 of them), and
-  # max(spread, floor) + df_fd_rel + nonstat on the value route, which it runs
-  # on every reference).
+  # (end-to-end class; the gate at lme4's theta-hat, whose per-coefficient band
+  # is the route's class band, EXACT on the exact pass and SEARCH with no SE on
+  # the value route, plus max(spread, floor) + nonstat + lmerTest's measured own
+  # error: `band` in src/lmm/satterthwaite_tests.rs).
   # The spread is |df - df_second| / df,
   # the larger of the two settings, read from each reference's frozen `df` and
   # `df_second` (goldens/inference/lmertest/, tools/goldens_lmertest.R: the df
@@ -342,8 +290,8 @@ TOL_INFERENCE <- list(
   # Newton step toward glmm's stationary point. Gated in
   # src/lmm/satterthwaite_tests.rs (gate1_at_lme4_theta, per coefficient,
   # registry quantity `df_at_lme4`), which holds the Rust copy, and
-  # src/formula/hypotheses_oracle_tests.rs (the per-term DenDF and F,
-  # `dendf_at_lme4` and `f_at_lme4`, the spread read from `DenDF_second`). Its own
+  # src/formula/hypotheses_oracle_tests.rs (the per-term DenDF,
+  # `dendf_at_lme4`, the spread read from `DenDF_second`). Its own
   # labels keep an end-to-end `df` or `f` entry from excusing a miss here. MEASURED (2026-10-11, pawel,
   # x86_64) over the 26 REML per-coefficient references (71 coefficients): worst
   # |df - df_lmerTest| / df_lmerTest 9.10e-6 (lmertest_sim_dynrange_lmm, u; band
@@ -362,84 +310,33 @@ TOL_INFERENCE <- list(
   # sleepstudy gap lies outside the crate's derivatives: the exact pass and the
   # value route agree there once Richardson removes the value route's
   # truncation, and lmerTest's df does not move across its numDeriv settings
-  # (spread 1.36e-8), so the cause is open; the floor carries it. Per-term rows
+  # (spread 1.36e-8). The gap is the reference's own error: lmerTest's df at an
+  # lme4 refit with `xtol_abs` 1e-14 moves by it, and the per-reference table
+  # `DF_LMERTEST_REF_REL` (validation/tools/prep/lmertest_df_reference_error.R)
+  # carries it. Per-term rows
   # on the exact pass: DenDF worst 9.97e-7 (lmertest_anova_sleepstudy, Days;
   # band 1.33e-6) under REML and 2.96e-6 (lmertest_anova_sleepstudy_ml, Days)
   # under ML, F worst 1.8e-13.
   df_lmertest_floor_rel = 1e-6,
-  # Finite-difference band of the per-coefficient Satterthwaite df on the value
-  # route, which the pass takes on a crossed tail wider than EXACT_TAIL_MAX
-  # (src/lmm/satterthwaite_exact.rs), and of the reference checks against it
-  # (hard class, no registry entry). Gate 3, step stability: the df at the
-  # pass's step eta = 3e-4 (h_k = eta * m_b, m_b the largest |theta| of the
-  # coordinate's block; ETA in src/lmm/satterthwaite.rs) against the df at 1e-3,
-  # per coefficient; also the value route's term of the gate at lme4's
-  # theta-hat (band max(spread, floor) + df_fd_rel + nonstat), gate 4 on the
-  # value route (dense against sparse kernel at one theta), and the exact pass
-  # against the value route on the same fit (exact_pass_agrees_with_value_route:
-  # every df at this band; its H_p entries have their own Rust-only band,
-  # H_FD_REL; MEASURED over 56 fits under REML and ML, the largest df gap:
-  # 1.7e-5 on x86_64 (2026-11-21), 1.75e-5 on plain wasm32-wasip1
-  # (2026-11-22, sim_dynrange_lmm under REML)).
-  # Gated in src/lmm/satterthwaite_tests.rs, which holds the Rust copy. MEASURED
-  # (2026-11-18, macOS arm64) by step_sweep_is_flat_at_eta over its fixtures
-  # (the toy 300 + y/4; sim_dynrange_lmm, sim_nested_crossed_mix,
-  # sim_near_singular, sim_corr_boundary; the speed-campaign shapes int1, nest2,
-  # q2s, q3s, cross4 and cross6, a base and a near-zero draw each): the largest
-  # spread between eta = 3e-4 and 1e-3 is 1.9e-5 (sim_nested_crossed_mix). Rule
-  # ceil1(2 x 1.9e-5) = 4e-5. The smaller steps are not gated: round-off from
-  # the random effects moves the df by up to 6.6e-5 between 1e-4 and 3e-4
-  # (sim_dynrange_lmm) and 1.3e-3 between 3e-5 and 1e-4 (sim_nested_crossed_mix).
-  df_fd_rel = 4e-5,
-  # Contest layer, fit-free class (gate 2, src/inference/contest_tests.rs, which
-  # holds the Rust copies). The crate's contest1D and get_Fstat_ddf, fed lmerTest's
-  # frozen beta, vcov_beta, vcov_varpar and Jac_list, against lmerTest's own
-  # estimate, std error, df and t and the get_Fstat_ddf case table: the same
-  # arithmetic in another language. The inputs carry jsonlite's 15 significant
-  # digits, and rounding them to 15 digits moves contest1D's df by at most 1.2e-14
-  # relative (MEASURED 2026-10-11 on sleepstudy, sim_factorial, Machines,
-  # sim_wide_slopes, sim_max_q_slope). MEASURED (2026-10-11, pawel, x86_64) by the
-  # gate over the 52 per-coefficient references (142 coefficients and 26 seeded
-  # l): df maximum 1.23e-14 (lmertest_Machines, (Intercept)); t maximum 6.68e-15
-  # (lmertest_lmm_crossed, seeded l); case table maximum 1.17e-16 (`general`).
-  # The band is set a priori (the same arithmetic), with about 80x room over the
-  # df maximum.
-  contest_rel = 1e-12,
-  # contest1D's p on the same rows. p composes the tail function (itself gated at
-  # 1e-12 against R, tests/fixtures/tail_values.json) with t and df, at relative
-  # condition numbers kappa_t = |d ln p / d ln t| and kappa_nu = |d ln p / d ln df|
-  # read in R off the frozen rows with a finite nonzero p (pt(log.p = TRUE), the
-  # df derivative by central differences): kappa_t maximum 268.4
-  # (lmertest_sim_unbalanced_nested_ml, x: t = 24.9, df = 473, p = 6.8e-88),
-  # kappa_nu maximum 68.5 (lmertest_sim_wide_crossed_ml, x). Budget
-  # 1e-12 + 268.4 x 6.68e-15 + 68.5 x 1.23e-14 = 3.64e-12 (the t and df maxima
-  # above); rule ceil1(2 x 3.64e-12) = 8e-12. MEASURED (2026-10-11, pawel) worst
-  # 5.34e-13 (lmertest_sim_unbalanced_nested_ml, x). The two frozen p of exactly 0
-  # (lmertest_sim_dynrange_lmm and _ml, w: t = 313.53 and 313.69, both sides
-  # underflow) are
-  # compared exactly, not under this band.
-  contest_p_rel = 8e-12,
-  # contestMD's F, DenDF and p on the same inputs and on the frozen L, DenDF
-  # built from the per-direction nu_m. The nu_m depend on the eigenvectors of
-  # L C L', whose error is about eps * d1 / gap, so every frozen L has a minimum
-  # relative eigen-gap of at least 1e-4 (about 2e-12 at that gap); rounding the
-  # inputs to 15 digits moves contestMD's DenDF by at most 7.6e-15 relative
-  # (MEASURED 2026-10-11, the same five fixtures). MEASURED (2026-10-11, pawel)
-  # by the gate over the 67 frozen cases (every REML reference with p >= 2, plus
-  # lmertest_anova_sim_factorial's basis pair): F maximum 2.36e-14
-  # (lmertest_sim_wide_crossed, identity L); DenDF maximum 3.02e-14
-  # (lmertest_anova_sim_factorial, basis pair, lmerTest's L); p maximum 8.14e-13
-  # (lmertest_sim_wide_crossed, identity L). The nu_m behind DenDF, not compared
-  # on their own, measured at most 4.87e-14 (lmertest_sim_factorial, identity L,
-  # sixth nu_m). The band is set a priori, about 50x over the eigenvector error
-  # at the smallest admitted gap (2e-12 at 1e-4) and about 120x over the largest
-  # measured (p, 8.14e-13).
+  # Contest layer, fit-free (gate 2, src/inference/contest_tests.rs): the
+  # crate's contest1D, contestMD and get_Fstat_ddf, fed lmerTest's frozen beta,
+  # vcov_beta, vcov_varpar and Jac_list (and the frozen L for contestMD),
+  # against lmerTest's own estimate, std error, df, t, F, DenDF and p and the
+  # get_Fstat_ddf case table. The same arithmetic on the same inputs with no
+  # search on either side, so every output is EXACT (assert_exact, EXACT_REL in
+  # src/fit/common_tests.rs), the p-values too: each comes from the same frozen
+  # statistic and df as lmerTest's. contestMD's DenDF depends on the
+  # eigenvectors of L C L', whose error is about eps * d1 / gap, so every frozen
+  # L has a relative eigen-gap of at least 1e-4 (about 2e-12 at that gap). A
+  # frozen p of exactly 0 (an underflow) passes only on an exact 0.
+  contest_rel = 1e-10,
+  contest_p_rel = 1e-10,
   contest_md_rel = 1e-10,
   # Gate 1 end to end (end-to-end class, registry quantity `df`, and `f` for the
   # per-term F): glmm's per-coefficient Satterthwaite df at its own theta-hat
   # against lmerTest's (tests/inference_oracle.rs::lmertest_end_to_end), and the
   # per-term DenDF and F end to end (src/formula/hypotheses_oracle_tests.rs,
-  # which holds its own Rust copy). df moves with theta-hat as the SE does, and
+  # at NO_SE_REL in glmm-rs/src/fit/common_tests.rs). df moves with theta-hat as the SE does, and
   # the two engines agree on theta-hat only to their optimizers' tolerance, so the
   # band is the cross-engine LMM SE band. MEASURED (2026-10-11, pawel, x86_64)
   # over the 26 REML per-coefficient references (71 coefficients): maximum
@@ -459,42 +356,35 @@ TOL_INFERENCE <- list(
   # is measured in units of lmerTest's interval width, since a bound may sit near
   # 0, where a difference relative to the bound has no fixed scale. A bound moves
   # by d(beta) + q d(SE) + SE d(q); over the width 2 q SE each term is half a
-  # relative move of beta (on the SE scale), of SE or of q, each of the SE band's
-  # order, so the band is the SE band. MEASURED (2026-10-11, pawel, x86_64)
+  # relative move of beta (on the SE scale), of SE or of q. With beta at 0.01 SE
+  # and SE and df at se_rel: 0.01 / (2 x 1.96) + se_rel / 2 + se_rel / 2 = 3.6e-3
+  # (q >= 1.96, |d ln q / d ln df| <= 1), rounded up. MEASURED (2026-10-11, pawel, x86_64)
   # over the same 71 coefficients: maximum 8.61e-5 (lmertest_Machines,
   # MachineB), every other reference at or below 2.61e-5 (lmertest_Penicillin).
   # On the scale of the bound itself the maximum is 6.14e-4 (the same bound,
   # 1.74 against a width of 12.4). RE-MEASURED (2026-11-21, pawel, x86_64) with
   # each fit on the exact pass: maximum 8.60e-5 (lmertest_Machines), every other
   # reference at or below 2.59e-5 (lmertest_Penicillin).
-  confint_rel = TOL$se_rel,
+  confint_rel = 5e-3,
   # Exact RLRT, the design eigenvalues (hard: no registry entry excuses a miss).
   # glmm's normalized nonzero eigenvalues of Z'P0Z, from a (1 | g) fit's design
   # summary, against RLRsim's frozen `mu` (goldens/inference/rlrt/,
-  # tools/goldens_rlrt.R), per value in units of the largest, with the same
-  # count below 1e-10 (src/inference/rlrt_oracle_tests.rs::rlrt_mu_matches_rlrsim,
-  # which reads the Rust copy in src/inference/rlrt_refs.rs::bands). Both routes
-  # give the eigenvalues of one symmetric matrix to about K * eps, so the band is
-  # set a priori, three to five decades above that. MEASURED (2026-10-12, pawel,
-  # x86_64) over the six RLRsim references: worst 8.99e-15 (rlrt_large_k,
-  # K = 1000), every other reference at or below 9.99e-16 (rlrt_sleepstudy).
+  # tools/goldens_rlrt.R), with the same count below 1e-10
+  # (src/inference/rlrt_oracle_tests.rs::rlrt_mu_matches_rlrsim). Both routes
+  # give the eigenvalues of one symmetric matrix, so the band is EXACT, per
+  # value on the scale of the largest. Mirrors EXACT_REL in
+  # src/fit/common_tests.rs; change together.
   rlrt_mu_rel = 1e-10,
   # Exact RLRT, the grid kernel against RLRsim's paired draws (hard: no
   # registry entry excuses a miss). RLRsim's frozen `mu` (zeros kept), grid and
   # per-draw `Chi1` and `ChiK` fed to glmm's profile, RLRsim's first-decrease
   # rule applied to it, against RLRsim's `res` within
-  # rlrt_paired_rel * |res| + rlrt_paired_abs, and the 1-based index equal to
-  # `lambdaind` (src/inference/rlrt_oracle_tests.rs::paired_profile_matches_rlrsim,
-  # which reads the Rust copies in src/inference/rlrt_refs.rs::bands). Set from
-  # the R replay of the same draws (4.3e-14) and the 15 significant digits the
-  # JSONs keep. MEASURED (2026-10-12, pawel, x86_64) over the 2000 paired draws
-  # of rlrt_dyestuff, rlrt_sleepstudy, rlrt_cake and rlrt_few_unbal: worst
-  # absolute difference 5.91e-14, worst use of the band 5.0% (rlrt_cake, draw
-  # 206); the index agrees on every draw, and the global maximum equals the
-  # first decrease on every draw. The internal grid against the frozen grid:
-  # worst relative difference 4.46e-15, the JSON's 15-digit rounding.
-  rlrt_paired_rel = 1e-12,
-  rlrt_paired_abs = 1e-13,
+  # rlrt_paired_rel * max(1, |res|), and the 1-based index equal to `lambdaind`
+  # (src/inference/rlrt_oracle_tests.rs::paired_profile_matches_rlrsim). The
+  # same arithmetic on the same inputs, so the band is EXACT, on a scale of at
+  # least 1 since a draw's `res` can sit at 0. Mirrors EXACT_REL in
+  # src/fit/common_tests.rs; change together.
+  rlrt_paired_rel = 1e-10,
   # Exact RLRT, the simulated null against RLRsim's frozen null (Monte Carlo).
   # Per RLRsim reference, glmm's null at B = 1e5 draws (seed 20261021 + the
   # entry's index among the manifest's rlrt entries) against RLRsim's 1e5
@@ -509,19 +399,16 @@ TOL_INFERENCE <- list(
   # 4.04e-3 (rlrt_large_k); worst mass-at-zero gap 1.77 standard errors
   # (rlrt_cake), every other reference at or below 1.34 (rlrt_few_unbal).
   rlrt_ks_coef = 1.95,
-  rlrt_zero_mass_se = 4,
+  rlrt_zero_mass_se = MC_SE_K,
   # Exact RLRT, the observed statistic against RLRsim's (gate 5,
   # registry-backed, quantity `rlrt`). glmm's statistic, 2 (l_R1 - l_R0) from
   # the (1 | g) fit and the OLS fit made with reml = TRUE, against RLRsim's
   # frozen statistic, absolute (src/inference/rlrt_oracle_tests.rs::
   # rlrt_observed_matches_rlrsim, which reads the Rust copy in
-  # src/inference/rlrt_refs.rs::bands). Twice loglik_abs_lmm, since the
-  # statistic is twice a difference of REML log-likelihoods. MEASURED
-  # (2026-10-12, pawel, x86_64) over the six RLRsim references: worst 8.19e-12
-  # (rlrt_sleepstudy), every other reference at or below 5.49e-12
-  # (rlrt_large_k); on rlrt_dyestuff2 glmm's pinned fit gives exactly 0 against
-  # RLRsim's 5.68e-14, inside the band, so the statistic needs no entry.
-  rlrt_stat_abs = 2 * TOL$loglik_abs_lmm,
+  # src/inference/rlrt_refs.rs::bands). A likelihood-ratio statistic, the
+  # difference of two REML deviances, so the sum of their DEVIANCE bands, as
+  # lrt_abs below.
+  rlrt_stat_abs = 2 * TOL$dev_eps,
   # Exact RLRT, gate 1's fit-free part (Monte Carlo): on four balanced
   # intercept-only designs, (K, J) = (6, 5), (3, 4), (4, 5) and (10, 3) with
   # seeds 20261011 to 20261014, glmm's null at B = 1e5 against the one-way
@@ -545,13 +432,13 @@ TOL_INFERENCE <- list(
   # hard; src/inference/rlrt_tests.rs::rlrt_dyestuff_p_matches_anova_f, seed
   # 20261015), sqrt(p (1 - p) / B) with p the F test's. Both read the Rust copy
   # in src/inference/rlrt_refs.rs::bands. MEASURED (2026-10-12, pawel, x86_64):
-  # against RLRsim, worst 44% of the band (rlrt_few_unbal, 2.540e-3 against
-  # 2.170e-3), rlrt_dyestuff 10% (4.380e-3 against 4.260e-3); rlrt_sleepstudy,
+  # against RLRsim, worst 39% of the band (rlrt_few_unbal, 2.540e-3 against
+  # 2.170e-3), rlrt_dyestuff 9% (4.380e-3 against 4.260e-3); rlrt_sleepstudy,
   # rlrt_cake and rlrt_large_k at exactly 1 / (B + 1) against RLRsim's 0;
   # rlrt_dyestuff2 exactly 1 against RLRsim's 0.4392, the registered oracle
-  # defect (|1 - 0.4392| / 0.4392 = 1.2769). Against the F test, 9% of the
+  # defect (|1 - 0.4392| / 0.4392 = 1.2769). Against the F test, 8% of the
   # band (4.470e-3 against 4.398e-3).
-  rlrt_p_se = 4,
+  rlrt_p_se = MC_SE_K,
   # Exact RLRT, gate 7, the level at nominal alpha (Monte Carlo, feature
   # montecarlo-tests). On three designs under H0, the X and groups of
   # rlrt_dyestuff, rlrt_few_unbal and rlrt_cake with y iid N(0, 1), R = 2000
@@ -560,30 +447,26 @@ TOL_INFERENCE <- list(
   # rejection rate at alpha in {0.01, 0.05, 0.10} within
   # rlrt_level_se * sqrt(alpha (1 - alpha) / R_kept) of alpha, R_kept the
   # datasets kept (R less those whose (1 | g) fit did not converge or whose
-  # statistic is NaN, at most 1%), +-0.0146 at alpha = 0.05 with all R kept
+  # statistic is NaN, at most 1%), +-0.0219 at alpha = 0.05 with all R kept
   # (src/inference/rlrt_montecarlo_tests.rs::level_rejection_rates, which reads
   # the Rust copy in src/inference/rlrt_refs.rs::bands). The shared null's own
   # error at B = 1e5 adds at most sqrt(alpha (1 - alpha) / B), about 7e-4 at
-  # alpha = 0.05. Set a priori; the study runs at release.
-  rlrt_level_se = 3,
+  # alpha = 0.05. The study runs at release.
+  rlrt_level_se = MC_SE_K,
   # The REML log-likelihood at theta = 0 against R (gates 5 and 11, hard): the
-  # OLS fit made with reml = TRUE against the frozen
-  # logLik(lm, REML = TRUE) on every rlrt reference, the weighted
-  # rlrt_reml0_weighted included, absolute
-  # (src/inference/rlrt_oracle_tests.rs::ols_reml_loglik_matches_lm_reml, which
-  # reads the Rust copy in src/inference/rlrt_refs.rs::bands). One closed form
-  # on both sides, so the band is set a priori. MEASURED (2026-10-12, pawel,
-  # x86_64) over the seven references: worst 9.09e-13 (rlrt_large_k,
-  # n = 3000), the weighted reference 1.14e-13, every other reference at or
-  # below 3.13e-13 (rlrt_dyestuff).
-  reml0_loglik_abs = 1e-9,
+  # OLS fit made with reml = TRUE against the frozen logLik(lm, REML = TRUE) on
+  # every rlrt reference, the weighted rlrt_reml0_weighted included
+  # (src/inference/rlrt_oracle_tests.rs::ols_reml_loglik_matches_lm_reml).
+  # Both sides evaluate one closed form with no search, so the band is EXACT,
+  # relative (assert_exact, EXACT_REL in src/fit/common_tests.rs).
+  reml0_loglik_rel = 1e-10,
   # The model comparisons end to end (end-to-end class, registry quantities
   # `lrt`, `p_value`, `f`): every pair of goldens/inference/anova/ and every
   # ranova row (full formula against the row's reduced one), both sides fitted
   # by glmm and compared through formula::anova::compare
   # (tests/inference_oracle.rs::anova_pairs). The deviance gate is read first,
-  # per side, on -2 logLik from the frozen `logLik`: glmm at most the oracle
-  # tier's DEV_EPS = 2e-4 (tests/oracle_support/mod.rs) above it. MEASURED
+  # per side, on -2 logLik from the frozen `logLik`: glmm at most the deviance
+  # band (dev_band in tests/oracle_support/class.rs) above it. MEASURED
   # (2026-10-12, pawel, x86_64) over 48 sides: worst |gap| 1.30e-5
   # (anova_glmm_pair_grouseticks, glmm below lme4 on both sides by 1.30e-5 and
   # 1.15e-5), every other side at or below 1.6e-7. Two pairs are not read
@@ -596,29 +479,26 @@ TOL_INFERENCE <- list(
   # weight and takes phi as the mean deviance: -358.999 against glmm's
   # precision-weight maximum -330.523, which R reproduces by optimising
   # sum(dgamma(y, w / phi, scale = mu phi / w, log = TRUE)) over phi).
-  # The statistic, absolute: twice DEV_EPS, the sum of the two sides' gaps the
-  # deviance gate admits. MEASURED (2026-10-12, pawel, x86_64) over the 22
+  # The statistic, absolute: twice dev_eps (DEV_ABS), the sum of
+  # the two sides' bands (assert_lr_close in src/fit/common_tests.rs, LRT_ABS in
+  # tests/oracle_support/mod.rs). MEASURED (2026-10-12, pawel, x86_64) over the 22
   # likelihood-ratio rows: worst 1.49e-6 (anova_glmm_pair_grouseticks), every
   # other row at or below 1.5e-7 (anova_glmm_pair_sim_binomial_slope1);
   # anova_glmm_vs_glm_sim_nb 2.43e-2 (glmm's statistic the smaller), the
   # registered objective gap above. anova_ml_pair_sleepstudy_fixed, whose
   # smaller model Reaction ~ 1 + (Days | Subject) has a random slope whose
   # variable is no fixed term: MEASURED (2026-10-26, pawel, x86_64) 2.472e-8.
-  # Also read, hard, by the in-crate check of the per-term likelihood-ratio
-  # rows against afex (src/formula/anova_tests.rs::
-  # type_iii_lrt_rows_match_afex_on_the_frozen_glmm, which holds a third copy;
-  # anova_lrt3_glmm_sim_factorial_bern: worst 8.9e-8, g). Change together.
-  lrt_abs = 4e-4,
+  lrt_abs = 2 * TOL$dev_eps,
   # The likelihood-ratio p-value against the one the entry's `reference` names
   # (p_chisq or p_mixture; none on the two rows inside the exact test's
   # envelope, whose p is gated against RLRsim above), relative. lrt_abs carried
   # through the tail: |d ln p| = h dT, h = -d ln p / dT read in R off the frozen
   # statistic and reference of each gated row: maximum 0.848
   # (anova_ranova_pastes, row 1: T = 0.658, the mixture with k = 0), every other
-  # row at or below 0.577. Rule ceil1(0.848 x 4e-4 = 3.39e-4) = 4e-4. MEASURED
+  # row at or below 0.577. 0.848 x lrt_abs = 1.7e-4, rounded up: 2e-4. MEASURED
   # (2026-10-12, pawel) over 20 rows: worst 7.60e-7
   # (anova_glmm_pair_grouseticks); anova_glmm_vs_glm_sim_nb 1.26e-2, registered.
-  lr_p_rel = 4e-4,
+  lr_p_rel = 2e-4,
   # The per-term likelihood-ratio rows' p-value against the frozen afex, car
   # and car-containment glmer tables (tests/inference_oracle.rs::
   # anova_lrt_rows, the lrt_terms references), relative. The rule of
@@ -629,153 +509,14 @@ TOL_INFERENCE <- list(
   # and anova_lrt3_glm_sim_factorial_bern, row x: T = 0.00352), then 3.180
   # (the GLMM x rows, T = 0.0195), 2.877 (anova_lrt3_glmm_sim_factorial_bern,
   # h), 2.445 (anova_lrt2car_glmm_sim_factorial_bern, h), 1.192 and 1.081 (the
-  # GLM h rows), every other row at or below 0.51. Rule ceil1(7.046 x 4e-4 =
-  # 2.82e-3) = 3e-3. lr_p_rel stays for its own readers (h at or below
+  # GLM h rows), every other row at or below 0.51. 7.046 x lrt_abs = 1.41e-3,
+  # rounded up: 2e-3. lr_p_rel stays for its own readers (h at or below
   # 0.848). MEASURED (2026-10-13, pawel, x86_64) over the 22 rows of the 8
   # gated references: p worst 7.60e-7 (anova_lrt3_glmm_grouseticks and
   # anova_lrt2_glmm_grouseticks, cHEIGHT); the statistic, read against lrt_abs
   # by the same gate, worst 1.49e-6 (the same rows); the GLM rows at or below
   # 2e-13 on both.
-  lt_lr_p_rel = 3e-3,
-  # The per-term likelihood-ratio rows against formula::anova::compare on the
-  # formula pair each row stands for (hard, fit-free of any oracle: both sides
-  # are glmm's own fits; src/formula/anova_tests.rs::
-  # likelihood_ratio_rows_equal_compare_on_their_formula_pairs, which holds the
-  # Rust copies). Every Type II row, and every Type III row whose reduced
-  # design X N is a column drop, within lt_compare_abs + lt_compare_rel * |T|,
-  # T compare's statistic. The row's refits start warm from the full fit,
-  # compare's fits cold, so the two land on the same optimum to the
-  # optimizer's stopping rule: an absolute residue on 2 (l1 - l0) that does
-  # not shrink with T, and a relative one on the large statistics. Null-term
-  # statistics sit below 0.1, so a relative band alone means nothing there.
-  # MEASURED (2026-10-13, pawel) over 40 rows (binomial GLM; binomial GLMM by
-  # Laplace, by AGQ with 5 nodes and with a random slope on x; weighted
-  # negative binomial GLM; negative binomial GLMM; Gamma GLM with phi held;
-  # Gamma GLMM; Poisson GLMM with an offset; Type II and III), on x86_64 and
-  # on wasm32-wasip1 plain and +simd128 (the CI lib legs): rows with T < 1
-  # worst 8.92e-12 absolute (wasm simd128; x86_64 8.75e-12; binomial GLMM with
-  # the slope, Type II h, T = 0.044), rows with T >= 1 worst 1.58e-12 relative
-  # (wasm plain; x86_64 1.57e-12; binomial GLMM nAGQ 5, Type II g, T = 12.84,
-  # 2.02e-11 absolute); the GLM rows agree exactly. Rule ceil1(2 x worst):
-  # lt_compare_abs from the T < 1 rows, lt_compare_rel from the T >= 1 rows.
-  # Measured far below the 1e-7 to 1e-6 expected of two optimizations from
-  # different starts. The Type III null basis is taken from the
-  # unrounded hypothesis (formula::hypotheses::type3_unrounded): from the
-  # zapsmall-rounded one the statistic of anova_lrt3_glmm_sim_factorial_bern's
-  # h row is 0.02446281944 against 0.02446285055, a move of 3.1e-8 (afex
-  # 0.02446285427: 3.5e-8 from the rounded basis, 3.7e-9 from the unrounded).
-  # On wasm32-wasip1 (2026-10-16, pawel) the same row is 0.024462850554584747
-  # (plain) and 0.02446285055461317 (+simd128) on the unrounded basis against
-  # 0.02446281944392581 and 0.02446281944395423 on the rounded one: the same
-  # 3.1e-8 move, above the 1e-8 the pin guard
-  # type_iii_lrt_h_row_refits_on_the_unrounded_null_basis needs to tell the
-  # two bases apart.
-  # Limits: aarch64 (NEON) is not measured; and the absolute residue is the
-  # optimizer's stopping residue on these fixtures (it scales with |l|, the
-  # curvature and the stopping rule), so a new gate-2 fixture with a much
-  # larger |l| needs its own measurement rather than this constant.
-  lt_compare_abs = 2e-11,
-  lt_compare_rel = 4e-12,
-  # The F and Wald rows (end-to-end class, registry quantities `f` and
-  # `p_value`): the OLS pairs' F against anova.lm's and the Gamma GLM pair's
-  # Wald F against car::linearHypothesis(test = "F") (anova_pairs), and per term
-  # through formula::anova::term_tests against car's Type II table and the Type
-  # III table of its contr.sum refit (car's (Intercept) rows and the
-  # treatment-coded Type III recorded only), on the glm and lm twins, the
-  # weighted lm on glm_gamma and the Gamma GLM's one linear hypothesis
-  # (tests/inference_oracle.rs::anova_term_rows). The statistic, relative: the
-  # beta/SE band, as for every other Wald quantity. MEASURED (2026-10-13, pawel,
-  # x86_64): worst 2.46e-5 (the Gamma Wald F, 19.04497 against 19.04451, on the
-  # pair and on the linear hypothesis alike: glm's IRLS stop); GLM Wald
-  # chi-square at or below 9.2e-7; OLS F at or below 3.8e-14 (the weighted lm on
-  # glm_gamma at or below 5.7e-15), except car_lm's contr.sum Type III h on
-  # sim_factorial at 5.74e-8, where term_tests' Type III L carries lmerTest's
-  # zapsmall rounding (7 digits) and car's contr.sum row is exact.
-  wald_rel = TOL$se_rel,
-  # The GLMM Wald chi-square rows (anova_car_glmm_sim_factorial_bern), relative.
-  # An oracle-side floor: the frozen treatment fit (Nelder_Mead, max|grad|
-  # 9.7e-4) stops short of lme4's tight optimum (bobyqa, rhoend 1e-12) by, for
-  # g, h, x and g:h, 7.1e-5, 5.1e-5, 2.9e-4 and 9.2e-4 on the Type II rows and
-  # 3.4e-6, 2.5e-4, 3.4e-5 and 3.6e-5 on the contr.sum Type III rows (MEASURED
-  # 2026-10-12 when the reference was frozen), and no logLik of the model is
-  # frozen, so no deviance gate can adjudicate. Rule 2 x 9.2e-4, ceil1: 2e-3.
-  # MEASURED (2026-10-12, pawel, x86_64), glmm against car: Type II 6.1e-5,
-  # 4.3e-5, 2.8e-4 and 9.41e-4; contr.sum Type III 1.0e-5, 2.5e-4, 3.8e-5 and
-  # 3.3e-5. Each within 2.2e-5 of the floor: glmm sits on lme4's tight optimum.
-  # The fit keeps the default wald_se and no HessianSeFallback note (car's vcov
-  # is lme4's finite-difference Hessian; the RX route moves the chi-square by 5
-  # to 13%).
-  wald_glmm_rel = 2e-3,
-  # The p-value of an F or Wald row, relative: the statistic's band carried
-  # through the tail, |d ln p| = kappa |d ln s|, kappa = |d ln p / d ln s| read
-  # in R off the frozen rows (the df are compared exactly): maximum 33.1
-  # (anova_car_lm_glm_gamma, contr.sum Type III x, F = 98.47 on 1 and 196 df;
-  # Type II x 30.5) over the wald_rel rows, 3.31e-2 at wald_rel; maximum 5.74
-  # (contr.sum Type III g) over the GLMM rows, 1.15e-2 at wald_glmm_rel. Rule
-  # ceil1 of the larger: 4e-2, the value of satt_p_rel. MEASURED (2026-10-13,
-  # pawel, x86_64): worst 2.24e-4 (the Gamma Wald F); GLMM rows at or below
-  # 3.39e-4 (Type II g); GLM rows at or below 5.0e-6; OLS rows at or below
-  # 1.1e-7 (the weighted lm on glm_gamma at or below 2.8e-14).
-  wald_p_rel = 4e-2,
-  # The Satterthwaite per-term rows of the lmerTest tables through term_tests
-  # (hard: these names are registry-gated by the in-crate driver of
-  # src/formula/hypotheses_oracle_tests.rs alone; tests/inference_oracle.rs::
-  # lmertest_term_rows_match_anova): F and DenDF at df_e2e_rel, Sum Sq and
-  # Mean Sq at sum_sq_rel, NumDF exactly, and the p-value relative. df_e2e_rel
-  # on F and on DenDF carried through the
-  # tail: kappa_F + kappa_nu, read in R off the frozen rows (kappa_nu = |d ln p
-  # / d ln DenDF| by central differences): maximum 31.7
-  # (lmertest_anova_sim_factorial_ml, Type II g: 23.6 + 8.1), 3.17e-2 at 1e-3.
-  # Rule ceil1: 4e-2. MEASURED (2026-10-12, pawel, x86_64) over sim_factorial,
-  # its _ml twin and sim_factorial_empty, Type III and II (24 rows): F worst
-  # 6.21e-6 and DenDF worst 4.41e-6 (_ml, x), p worst 3.02e-5 (Type II g).
-  satt_p_rel = 4e-2,
-  # lmerTest's Sum Sq and Mean Sq (F times sigma-hat squared, times NumDF) on
-  # the Satterthwaite per-term rows, relative: df_e2e_rel on F (written as
-  # se_rel, which df_e2e_rel is; a list cannot read its own entries) plus
-  # twice stddev_rel on sigma-hat squared. MEASURED (2026-10-13, pawel, x86_64) over
-  # the same 24 rows: worst 7.40e-6 on both (_ml, x).
-  sum_sq_rel = TOL$se_rel + 2 * TOL$stddev_rel,
-  # Partial eta-squared of an F per-term row, F * df1 / (F * df1 + df2), as
-  # effectsize::F_to_eta2 computes it, relative: wald_rel on F plus df_e2e_rel
-  # on df2 (each written as se_rel, which both are; a list cannot read its own
-  # entries), the bound of |d ln eta2| = (1 - eta2) |d ln F - d ln df2| with
-  # df1 exact. MEASURED (2026-10-26, pawel, x86_64) on the four rows of
-  # effectsize_ols_sim_factorial (tests/formula_anova.rs::
-  # partial_eta2_matches_the_frozen_ols_reference): worst 5.58e-8 (h, the
-  # zapsmall rounding of term_tests' Type III L noted at wald_rel), the other
-  # rows at or below 3.7e-14. Over the 17 rows of the six effectsize references
-  # with eta2 (tests/inference_oracle.rs::effect_sizes): worst 2.39e-5
-  # (effectsize_glm_glm_gamma, x:grp), the LMM rows at or below 9.95e-6
-  # (effectsize_machines, Machine).
-  eta2_rel = TOL$se_rel + TOL$se_rel,
-  # Marginal and conditional R2 (performance::r2_nakagawa) and the adjusted and
-  # unadjusted ICC (performance::icc), relative. Each is a ratio N / D of sums of
-  # the fixed, random and residual variances v_k, and d ln(N / D) =
-  # sum_k c_k d ln v_k with every |c_k| <= 1, so the error is at most the sum of
-  # the three parts': twice beta_rel on var(X beta-hat), twice stddev_rel on
-  # each of the random and the residual variance. MEASURED (2026-10-26, pawel,
-  # x86_64) over the seven mixed-model effectsize references
-  # (tests/inference_oracle.rs::effect_sizes): R2 worst 3.13e-5
-  # (effectsize_machines, marginal), ICC worst 3.10e-5
-  # (effectsize_glmm_sim_factorial_bern, unadjusted); the other LMMs at or
-  # below 6.93e-6, the other GLMMs at or below 1.64e-5.
-  r2_icc_rel = 2 * TOL$beta_rel + 4 * TOL$stddev_rel,
-  # A Tukey-adjusted pairwise p-value (emmeans' adjust = "tukey"), relative:
-  # the row's p band (satt_p_rel on a t row, wald_p_rel on a z row, both 4e-2,
-  # written as the literal since a list cannot read its own entries) plus R's
-  # ptukey error, 1e-5 relative where it agrees with commonstats'
-  # StudentizedRange (df = Inf, or 30 <= df <= 25000, with both tails at least
-  # 1e-3: the agreement that type's doc comment gives). Outside that region
-  # the Tukey rows are not compared: posthoc_machines (df about 5) and
-  # posthoc_oats (df about 10) whole, and every row whose frozen p or 1 - p is
-  # below 1e-3, where ptukey's upper tail is 1 - ptukey(lower), cancellation
-  # noise. MEASURED (2026-10-27, pawel, x86_64) over the 47 compared rows of
-  # the 14 other posthoc references (tests/inference_oracle.rs::posthoc_rows;
-  # 13 rows left out for their tail): worst 7.55e-4
-  # (posthoc_glmm_sim_factorial_bern_by, a - b within p, a z row); the t rows
-  # at or below 7.46e-6 (posthoc_lmm_sim_factorial_by, b - c within p).
-  tukey_p_rel = 4e-2 + 1e-5,
+  lt_lr_p_rel = 2e-3,
   # A bound of a profile-likelihood interval (Fit::profile_intervals) against
   # lme4's confint(m, method = "profile") on the ML refit, hard (no registry
   # quantity), in units of lme4's interval width, as confint_rel reads an
@@ -784,7 +525,7 @@ TOL_INFERENCE <- list(
   # profile by a spline adds its own error inside it. A bound lme4 puts at
   # exactly 0 (an SD estimated at 0) must come back exactly 0. Before the
   # bounds, the ML deviance the profiles start from: glmm's at most lme4's
-  # deviance(refitML(m)) plus DEV_EPS. The coefficient rows of an entry with
+  # deviance(refitML(m)) plus the deviance band. The coefficient rows of an entry with
   # beta_method "offset_refit" come from the generator's ML refits with the
   # coefficient held through an offset and are gated the same
   # (tests/inference_oracle.rs::profile_intervals, 4 references, 19 rows).
@@ -809,8 +550,8 @@ TOL_INFERENCE <- list(
 # relative question stops having an answer down there, and for the measurement
 # the cut was sized from. Pass
 # `atol = 0` to get the pure relative metric back -- the port gate does, because
-# TOL$port_rel = 1e-12 is diagnostic at exactly 0 and an absolute grace of 1e-3
-# would swallow the entire wiring bug it exists to catch.
+# TOL$port_rel is an EXACT band and an absolute grace of 1e-3 would swallow the
+# entire wiring bug it exists to catch.
 rel_max <- function(x, y, atol = TOL$near_zero_abs) {
   if (length(x) != length(y)) return(NA_real_)
   # A coordinate that is NULL ON BOTH SIDES is not a comparison, so it is dropped
@@ -829,7 +570,7 @@ rel_max <- function(x, y, atol = TOL$near_zero_abs) {
 }
 
 # The port gate's metric: same kernel on both sides, so the honest expectation is
-# bit-identity and TOL$port_rel = 1e-12 is diagnostic at exactly 0. Any absolute
+# bit-identity and TOL$port_rel is an EXACT band. Any absolute
 # grace would launder a wiring bug into a pass, so this one keeps the pure ratio.
 # compare.R's two port blocks call this and nothing else -- change together.
 port_rel_max <- function(x, y) rel_max(x, y, atol = 0)

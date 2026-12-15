@@ -29,6 +29,7 @@
 use super::mc_data::bands::{Gate, Side};
 use super::mc_data::{bands, generate, Cell, Response, Truth, CELLS};
 use super::tails::{chisq_upper_p, normal_quantile, t_quantile};
+use crate::fit::common_tests::assert_exact;
 use crate::formula::anova::{
     compare_stored, term_tests_cached, CompareOptions, ComparisonTest, Model, RefitCache, SsType,
     TermTest, TermTestOptions,
@@ -1394,7 +1395,7 @@ fn wald_p_is_the_type3_wald_row() {
             wald_p(&f, name).unwrap(),
             term_p(&f, SsType::Type3, name).unwrap(),
         );
-        assert!((z - row).abs() <= 1e-10 * row, "{name}: {z} against {row}");
+        assert_exact(&[z], &[row], 1.0, name);
     }
 }
 

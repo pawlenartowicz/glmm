@@ -1,4 +1,5 @@
 use super::*;
+use crate::fit::common_tests::assert_exact;
 use crate::glmm::workspace::{build_packed_m, GlmmWorkspace};
 use crate::spec::{GammaLink, NegBinomialLink};
 
@@ -297,9 +298,8 @@ fn structured_extras_dual_step_is_exact_on_non_canonical_links() {
 /// check is the other arm: the generic default body against the `f64`
 /// override on the same `S`. They are NOT expected to match to bits: the
 /// sparse arm factors under an AMD ordering and the dense default in the
-/// natural one, which is a reassociation of the same Cholesky. The assert
-/// bands them and records the measured gap; the two are the same matrix, not
-/// the same rounding.
+/// natural one, which is a reassociation of the same Cholesky: the same matrix,
+/// not the same rounding, so EXACT.
 #[test]
 fn tail_default_body_is_the_sparse_arms_oracle() {
     let (_x, y, ids, extra_ids, spec) = crate::glmm::tests::glmm_extras_q1_dataset(0, 6);
@@ -339,26 +339,19 @@ fn tail_default_body_is_the_sparse_arms_oracle() {
     let ld_dense = tail_factor_generic::<f64>(&mut s_dense, e).expect("dense PD");
     let ld_sparse =
         <f64 as TailKernel>::tail_factor(&mut s_sparse, e, Some(&mut ss)).expect("sparse PD");
-    // Measured on this fixture (e=6, 8 primary clusters, near-complete crossed
-    // coupling): dense (natural order) vs sparse (AMD order) Cholesky of the
-    // same S agree in the half-log-determinant to within 1e-9 — the two
-    // orderings are a reassociation of the same sum, not independent
+    // Dense (natural order) vs sparse (AMD order) Cholesky of the same S: the
+    // two orderings are a reassociation of the same sum, not independent
     // computations.
-    assert!(
-        (ld_dense - ld_sparse).abs() < 1e-9,
-        "half-logdet drifted: dense {ld_dense} sparse {ld_sparse}"
+    assert_exact(
+        &[ld_sparse],
+        &[ld_dense],
+        1.0,
+        "half-logdet sparse vs dense",
     );
 
     let mut rhs_dense = vec![1.0f64; e];
     let mut rhs_sparse = vec![1.0f64; e];
     tail_solve_generic::<f64>(&s_dense, e, &mut rhs_dense);
     <f64 as TailKernel>::tail_solve(&s_sparse, e, Some(&mut ss), &mut rhs_sparse);
-    for i in 0..e {
-        assert!(
-            (rhs_dense[i] - rhs_sparse[i]).abs() < 1e-9,
-            "tail_solve[{i}] drifted: dense {} sparse {}",
-            rhs_dense[i],
-            rhs_sparse[i]
-        );
-    }
+    assert_exact(&rhs_sparse, &rhs_dense, 1.0, "tail_solve sparse vs dense");
 }

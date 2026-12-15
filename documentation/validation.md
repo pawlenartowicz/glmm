@@ -2,7 +2,8 @@
 
 ## The accuracy grid
 
-`glmm` is validated against a grid of 947 model cells in `validation/grid/`. Each
+`glmm` is validated against a grid of 956 model cells in `validation/grid/`: 947 that the
+oracles fit, and 9 survey-weight cells that only the port gates check. Each
 cell fixes a family, a link, a random-effect structure, a size, a balance and a
 regime, and — where the data is simulated — records the parameters it was
 generated from. A cell is fitted by `glmm` and by every external engine that can
@@ -22,6 +23,8 @@ A fifth engine, R `lmerTest` 3.2-1, fits the 263 Gaussian mixed-model cells
 (the 132 REML cells and their ML twins) for one quantity only, the
 per-coefficient Satterthwaite degrees of freedom. Its fit is lme4's, so the
 deviance and parameter checks below never read it.
+
+R `WeMix` 4.0.3 is not a grid oracle. It fits the 9 survey cells for timing only (`run.sh wemix`, read by `summarize_timing.R`). Its accuracy references are the frozen fits in `validation/goldens/survey/`, checked by the oracle tier.
 
 131 of the cells are ML twins (tag `ml`): each refits one of the REML Gaussian
 mixed-model cells by maximum likelihood (`reml = false`) on that cell's data,
@@ -86,15 +89,15 @@ It is never resolved by picking whichever one sits closer to `glmm`.
 Gaussian, binomial (logit, probit, cloglog; Bernoulli and trials>1), Poisson,
 Gamma (log and inverse) and negative binomial, across intercept-only, correlated
 slopes, nested, crossed and sparse-routed structures, from 60 to 30000 rows, plus
-offsets, prior weights, AGQ cells, boundary cells where the true random-effect
+offsets, prior weights, survey weights (9 cells: sleepstudy and simulated Gaussian, binomial and Poisson at two levels, each with a random intercept and with a random slope, and a binomial random-intercept cell at three levels), AGQ cells, boundary cells where the true random-effect
 standard deviation is zero, and the `lme4`/`nlme` example datasets. Inverse-Gaussian
 has no mixed-model path in the kernel and appears as GLM cells only.
 
 Two smaller tiers sit alongside the grid and need no external engine: tight pins on
 numbers proven correct before they were recorded, asserted on every push, and a
 cross-engine tier over the frozen single-engine references in
-`validation/goldens/` (the weights tier in its `weights/` subdirectory), run with
-`cargo test --features oracle-tests`. A third tier checks glmm's tests and
+`validation/goldens/` (the weights tier in its `weights/` subdirectory and the survey tier in `survey/`), run with
+`cargo test --features oracle-tests`. The survey tier holds 17 WeMix 4.0.3 fits: 8 at two levels, 7 at three levels (Gaussian with random intercepts and with a slope at either level, WeMix's own three-level sleepstudy example, binomial and Poisson) and 2 Gaussian fits at four levels. The three-level binomial and Poisson fits with adaptive quadrature were made with conditional weight columns and `cWeights = TRUE`, the route on which WeMix uses the right row weight ([`coming-from-wemix.md`](coming-from-wemix.md#where-wemix-gives-other-estimates)). Before they were frozen, the generator checked WeMix's log-likelihood on every Gaussian fit above two levels against an independent evaluation of the closed form. Beside them, an independent R evaluator of the three-level quadrature rule (`validation/tools/goldens_survey3_eval.R`) records the binomial and Poisson pseudo-log-likelihood at fixed parameters with 1, 5 and 13 nodes, and glmm's value is held to it. Two of the survey cells also run in the default `cargo test`, in `glmm-rs/tests/survey_wemix.rs`. A third tier checks glmm's tests and
 intervals against the generating truth (below).
 
 ## Running it yourself

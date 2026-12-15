@@ -13,14 +13,17 @@
 }
 \value{
 An object of class \code{"summary.fastglmm"} with \code{method} (the
-title), \code{ml_note} (the ML note, \code{NULL} when there is none), \code{groups}
+title), \code{ml_note} (the ML note, \code{NULL} when there is none), \code{survey_header},
+\code{weights_line} and \code{se_label} (a survey fit's two lines and SE name, \code{NULL}
+on other fits), \code{groups}
 (the groupings' \code{names} and their \code{levels} counts), \code{coefficients}
 (\code{Estimate}, \verb{Std. Error}, \code{df} on a Gaussian mixed model, then
 \verb{t value} and \verb{Pr(>|t|)}, or \verb{z value} and \verb{Pr(>|z|)}), \code{criterion},
 \code{scaled_residuals} (\code{NULL} when the fit did not converge),
 \code{corr_fixed} (\code{NULL} when there is one coefficient) and \code{effect_sizes}
 (the named values \code{marginal_r2}, \code{conditional_r2} and \code{adjusted_icc} of
-the R-squared line, \code{NULL} when it is left out or points to \code{\link[=r2]{r2()}}) and
+the R-squared line, \code{adjusted_icc} alone on a survey-weighted fit, \code{NULL}
+when it is left out or points to \code{\link[=r2]{r2()}}) and
 \code{r2_need_refit} (\code{TRUE} when it points to \code{\link[=r2]{r2()}} and \code{\link[=icc]{icc()}}) and
 \code{weight_power_lines} (the weight power's lines, empty when there are
 none).
@@ -65,6 +68,11 @@ than log, an inverse-Gaussian model, a fit that did not converge) and on a
 fit saved by a version that did not keep its training data. \code{\link[=r2]{r2()}} and
 \code{\link[=icc]{icc()}} give all four values.
 
+A survey-weighted fit (\code{survey_weights}) shows no R-squared: the line
+gives the adjusted ICC alone (\verb{Adjusted ICC: 0.498}) where \code{\link[=icc]{icc()}} gives
+it, that is on a Gaussian or binomial model with a random intercept and no
+random slope, and the next line says \verb{R2 is not shown on survey-weighted fits}.
+
 On a weighted fit, the lines before \verb{Optimizer evaluations} give the
 weight power when it was estimated (\verb{Weight power: 0.734 (estimated)}) or
 fixed at a value other than 1; an estimate outside \verb{[-1, 2]}, the range the
@@ -74,4 +82,13 @@ a model standard error of an estimated power, a line that the standard
 errors treat it as known (on an ML fit, also that the simulations
 estimated it by REML). A robust fit's footnote names CR2 (with its
 grouping factor) or HC2 and its df.
+
+A survey fit (\code{survey_weights}) prints the line \verb{Survey-weighted fit (pseudo-likelihood), 3 levels} (with its number of levels) under the title,
+then a line naming each level's weight column and its grouping,
+\verb{Weights: w1 (rows), w2 (class), w3 (school)}, followed by \verb{, conditional}
+when \code{cWeights = TRUE} and by \verb{, rows scaled to class size} or \verb{, rows scaled to effective size} under \code{survey_scaling} (both lines in \code{print()}
+too), z tests
+in a coefficient table titled \verb{Fixed effects (SE: sandwich (CR1)):}, a
+\code{Std.Error} column of the variances in the random-effects table, and its
+pseudo-log-likelihood as the only criterion (\code{logLik}), with no AIC or BIC.
 }

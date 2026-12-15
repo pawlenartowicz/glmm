@@ -2,16 +2,20 @@
 % Please edit documentation in R/fastglmm-anova.R
 \name{contrast_test}
 \alias{contrast_test}
-\title{Joint Wald test of a linear hypothesis on the fixed effects}
+\title{Joint Wald test of a linear hypothesis on the fixed effects or the survey parameters}
 \usage{
-contrast_test(object, L)
+contrast_test(object, L, rhs = NULL)
 }
 \arguments{
 \item{object}{a \link{fastglmm} fit.}
 
 \item{L}{a numeric matrix with one column per coefficient, in the order of
 \code{\link[=fixef]{fixef()}} (aliased ones included), one row per tested combination; or a
-numeric vector of that length, for one row.}
+numeric vector of that length, for one row. On a survey-weighted fit it
+may instead have one column per row of \code{object$survey$vcov}.}
+
+\item{rhs}{\code{NULL}, or a numeric vector with one finite value per row of
+\code{L}: the values \verb{L beta} is tested against.}
 }
 \value{
 A \code{c("anova", "data.frame")} with one row named \code{contrast}, in the
@@ -22,12 +26,24 @@ columns of the \link[=anova.fastglmm]{anova()} table of the same test without
 attribute naming the test, followed by the notes.
 }
 \description{
-\code{contrast_test()} tests \verb{L beta = 0} in one test, from what the fit stores:
-nothing is refitted. It is the test a lower-order term inside an
+\code{contrast_test()} tests \verb{L beta = rhs} in one test, from what the fit
+stores: nothing is refitted. It is the test a lower-order term inside an
 interaction needs, whose coefficients a refit without the term cannot
 drop.
 }
 \details{
+\code{rhs} is the hypothesis, one value per row of \code{L}; \code{NULL} tests
+\verb{L beta = 0}. A non-zero \code{rhs} is tested as lmerTest's \code{contestMD} tests
+it: the statistic is built on \verb{L beta - rhs}, and the df do not change.
+When the rows of \code{L} are linearly dependent, \code{rhs} must follow the same
+dependence (a row that is the sum of two others needs the sum of their
+\code{rhs}); otherwise the hypothesis contradicts itself and is an error. As in
+\code{MASS::ginv()}, a direction of \code{L} whose singular value is at most
+\code{sqrt(.Machine$double.eps)} (about 1.5e-8) of the largest counts as
+dependent, and \code{rhs} may miss the dependence by that fraction of its
+largest value, both on the rows of \code{L} scaled so that the largest entry of
+each is between 1 and 2.
+
 On OLS, a Gaussian mixed model and the Gamma and inverse-Gaussian GLMs with
 an estimated dispersion (\verb{$df_method} \code{"residual"} or \code{"satterthwaite"})
 the row is the F test, on Satterthwaite's denominator df on a mixed model
@@ -40,6 +56,22 @@ on an aliased coefficient gives an \code{NA} row and a note; an \code{L} whose r
 span fewer directions than it has rows is tested on those directions,
 with a note. An \code{L} that is zero on every coefficient gets df 0 and a
 note. There is no likelihood-ratio test here: that is \code{\link[=compare]{compare()}}.
+
+On a survey-weighted fit, \code{L} may instead have one column per survey
+parameter, in the order of \code{object$survey$vcov}: the coefficients, the
+random-effect variances and covariances, and on a Gaussian model the
+residual variance. The row is then the Wald chi-squared test of
+\verb{L psi = rhs} on that sandwich covariance, at \code{object$survey$estimate},
+with the parameters' names in its notes. The variances and covariances are
+on the variance scale, in the units of the data. A row with a non-zero
+entry on a parameter the fit held fixed (a variance at 0, or a correlation
+at -1 or 1, whose sandwich row is \code{NaN}) gives an \code{NA} row and a note
+naming it. A hypothesis that puts a variance at or below 0 is an error: a
+variance that the rows of \code{L} fix (alone or together) at a value at or
+below 0, or a row that adds up variances with weights of one sign and
+tests the sum against a value at or below 0. A variance of 0 is on the
+edge of its range, where the chi-squared test does not hold. A covariance
+can be tested against 0, and a variance against a positive value.
 
 On a robust fit (\verb{$se_type} \code{"robust"}) an \code{L} of one row is the robust
 test, the robust t squared on its df, with \code{satterthwaite = FALSE} too; it
@@ -61,6 +93,7 @@ m <- fastglmm(y ~ x * f + (1 | g), data.frame(y, x, f, g))
 L <- matrix(0, 2, length(fixef(m)))
 L[cbind(1:2, match(c("fb", "fc"), names(fixef(m))))] <- 1
 contrast_test(m, L)
+contrast_test(m, L, rhs = c(0.5, 0))
 }
 \seealso{
 \link[=anova.fastglmm]{anova()}, \code{\link[=compare]{compare()}}

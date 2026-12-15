@@ -20,14 +20,13 @@ which also serves Rust and R.
   tests, and it uses little memory. Part of the time saved goes to extra checks
   during a fit, which catch hard models where a search would stop too early.
 
-More in the [project README](https://github.com/pawlenartowicz/glmm#readme).
+How it is validated, how the solvers work and why it is fast: see the [project README](https://github.com/pawlenartowicz/glmm#readme).
 
 ## Beta status and plans
 
 GLMM is in beta. Not all features are implemented yet, and not all edge cases are tested. Every release is strictly tested on almost 1,000 test models and compared with other packages.
 
 Planned next:
-- survey weights for mixed models
 - parallel fits by default and lower memory use
 - more than one start for fits that can stop at a worse local optimum
 - an HTML report of a fit
@@ -41,65 +40,6 @@ pip install glmm
 Requires Python 3.10+. The only runtime dependency is NumPy. GLMM also runs in
 the browser under Pyodide: a Pyodide wheel is attached to each
 [GitHub release](https://github.com/pawlenartowicz/glmm/releases).
-
-## Validation
-
-GLMM is checked on 947 test models before every release. They cover the
-Gaussian, binomial, Poisson, Gamma and negative binomial families, random
-intercepts, correlated slopes, nested and crossed groupings, and data from 60 to
-30,000 rows. Each model is also fitted by lme4, glmmTMB, MixedModels.jl and
-GLMMadaptive, where they support it. GLMM is compared with the best of their
-results, not with one chosen package. If GLMM reaches a worse log-likelihood
-than that best result, the release fails. If its estimates differ from the
-other packages, the difference passes only once it is explained in writing.
-
-Standard errors of mixed models come from the exact second derivatives of the
-likelihood, not from a finite-difference approximation. On the test models they
-differ from a high-precision lme4 run by at most 0.002% (relative).
-
-GLMM was also stress-tested on many hard and borderline models. On such models
-it returns a result with flags that say what happened, instead of only printing
-a warning. A variance that falls to zero is set to exactly zero and flagged. A
-redundant column is dropped and marked, as in lme4. When a fit fails, the
-`converged` flag says so. GLMM does not crash.
-
-The package versions, the checks and how to rerun them are in
-[`validation.md`](https://github.com/pawlenartowicz/glmm/blob/main/documentation/validation.md).
-
-## Multi-solver paradigm
-
-GLMM combines several optimizers for mixed models. Where it has a cheap exact
-gradient, it uses BFGS. Elsewhere it uses BOBYQA, which needs no gradient.
-BOBYQA also refines the BFGS result and takes over when BFGS fails.
-
-On larger GLMMs, a fast approximate pass first finds a good starting point, and
-the full search starts from there. When the main search does not converge, the
-fit tries a second search strategy from the same start and keeps the better
-answer.
-
-The linear algebra also uses more than one method. Common model shapes use
-small dense blocks, one per group. Larger or more complex designs go to a
-sparse solver instead of being refused. Given the same variance parameters,
-both return the same answer. The choice affects speed only.
-
-## Speed
-
-GLMM moves as little data as it can. One pass over the data builds a small
-summary per group, and every later step of the search works on those summaries.
-The cost of each step therefore grows with the number of groups, not the number
-of rows.
-
-GLMM is also designed for refitting the same model many times. Its working
-memory depends only on the shape of the model. So refitting the same model on
-new data, as in a power simulation or a bootstrap, needs no new memory. Each
-refit can also start from the previous answer.
-
-The search also needs few steps. Its settings were tuned on the 947 test models
-and kept only where they cut the number of steps without changing any result.
-With a cheap exact gradient it needs even fewer.
-
-Each of these choices, and how it differs from lme4 and MixedModels.jl, is in
-[`glmm-design.md`](https://github.com/pawlenartowicz/glmm/blob/main/documentation/glmm-design.md).
 
 ## Quick start
 
@@ -138,6 +78,7 @@ fit.predict(new_data)             # predictions on new rows
   on real datasets.
 - [Coming from statsmodels](https://github.com/pawlenartowicz/glmm/blob/main/documentation/coming-from-statsmodels.md)
   and [coming from lme4](https://github.com/pawlenartowicz/glmm/blob/main/documentation/coming-from-lme4.md).
+- [Coming from WeMix](https://github.com/pawlenartowicz/glmm/blob/main/documentation/coming-from-wemix.md): survey weights at every level of a nested model (`survey_weights`, `conditional_weights`), with WeMix's pseudo-likelihood and sandwich standard errors.
 - [What the formula accepts](https://github.com/pawlenartowicz/glmm/blob/main/documentation/formula.md).
 - [Tests of fixed terms and model comparisons](https://github.com/pawlenartowicz/glmm/blob/main/documentation/hypothesis-tests.md).
 - [Fixes for common errors](https://github.com/pawlenartowicz/glmm/blob/main/documentation/troubleshooting.md).

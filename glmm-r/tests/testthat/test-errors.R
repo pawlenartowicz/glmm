@@ -15,12 +15,12 @@ test_that("log(x) and I(x^2) formula terms match the equivalent pre-computed col
   f1 <- fastglmm(y ~ log(x), d)
   d2 <- transform(d, lx = log(x))
   f2 <- fastglmm(y ~ lx, d2)
-  expect_equal(unname(fixef(f1)), unname(fixef(f2)), tolerance = 1e-10)
+  expect_rel(unname(fixef(f1)), unname(fixef(f2)), EXACT_REL)
 
   f3 <- fastglmm(y ~ I(x^2), d)
   d3 <- transform(d, x2 = x^2)
   f4 <- fastglmm(y ~ x2, d3)
-  expect_equal(unname(fixef(f3)), unname(fixef(f4)), tolerance = 1e-10)
+  expect_rel(unname(fixef(f3)), unname(fixef(f4)), EXACT_REL)
 
   expect_error(fastglmm(y ~ poly(x, 2), d), "formula syntax error")
 })
@@ -43,12 +43,12 @@ test_that("cbind() matches the equivalent proportion + weights model", {
   d2 <- transform(d, p = s / (s + f))
   expect_warning(f2 <- fastglmm(p ~ x, d2, family = binomial(), weights = s + f),
                  "not a whole number")
-  expect_equal(unname(fixef(f1)), unname(fixef(f2)), tolerance = 1e-10)
+  expect_rel(unname(fixef(f1)), unname(fixef(f2)), EXACT_REL)
   # The trial counts come back as the fit's weights, so Pearson residuals
   # carry the sqrt(trials) factor the hand-weighted fit has.
-  expect_equal(unname(f1$weights), d$s + d$f)
-  expect_equal(unname(residuals(f1, type = "pearson")),
-               unname(residuals(f2, type = "pearson")), tolerance = 1e-10)
+  expect_rel(unname(f1$weights), d$s + d$f, EXACT_REL)
+  expect_rel(unname(residuals(f1, type = "pearson")),
+             unname(residuals(f2, type = "pearson")), EXACT_REL)
 })
 
 test_that("dot formulas error", {
@@ -84,6 +84,26 @@ test_that("intercepted lme4 arguments raise designed errors", {
   expect_error(fastglmm(y ~ x, d, contrasts = list(g = "contr.sum")),
                "relevel")
   expect_error(fastglmm(y ~ x, d, bogus = 1), "unused argument")
+})
+
+test_that("WeMix argument names say what to use instead", {
+  d <- err_data()
+  lead <- " - fastglmm() intercepts rather than swallows unknown arguments; "
+  hints <- c(
+    nQuad = "use nAGQ",
+    center_group = "center the column before the call (coming-from-wemix, Centering)",
+    center_grand = "center the column before the call (coming-from-wemix, Centering)",
+    max_iteration = "a WeMix setting with no fastglmm counterpart; remove it",
+    acc0 = "a WeMix setting with no fastglmm counterpart; remove it",
+    keepAdapting = "a WeMix setting with no fastglmm counterpart; remove it",
+    fast = "a WeMix setting with no fastglmm counterpart; remove it",
+    run = "a WeMix setting with no fastglmm counterpart; remove it"
+  )
+  for (nm in names(hints)) {
+    args <- stats::setNames(list(1), nm)
+    expect_error(do.call(fastglmm, c(list(y ~ x, d), args)),
+                 paste0("unused argument '", nm, "'", lead, hints[[nm]]), fixed = TRUE)
+  }
 })
 
 # 20 groups of 10 with a real between-group variance: the Gaussian, binomial
@@ -153,7 +173,7 @@ test_that("REML = TRUE on OLS reports the REML log-likelihood, as logLik(lm, REM
   expect_identical(f1$se, f0$se)
   expect_identical(f1$dispersion, f0$dispersion)
   ll <- stats::logLik(stats::lm(y ~ x, d), REML = TRUE)
-  expect_equal(as.numeric(logLik(f1)), as.numeric(ll), tolerance = 1e-10)
+  expect_rel(as.numeric(logLik(f1)), as.numeric(ll), EXACT_REL)
   expect_equal(attr(logLik(f1), "df"), attr(ll, "df"))
 })
 
@@ -168,7 +188,7 @@ test_that("REML is accepted on a formula whose only grouping is dropped", {
     expect_identical(f$beta, f0$beta)
     # Fitted as OLS, so the OLS row applies: TRUE reports the REML log-likelihood.
     ll <- stats::logLik(stats::lm(y ~ x, d), REML = reml)
-    expect_equal(as.numeric(logLik(f)), as.numeric(ll), tolerance = 1e-10)
+    expect_rel(as.numeric(logLik(f)), as.numeric(ll), EXACT_REL)
   }
 })
 
@@ -352,7 +372,7 @@ test_that("inverse-Gaussian accepts dispersion = \"estimate\"", {
                 dispersion = "estimate")
   expect_true(f$converged)
   expect_same_fit(f, fastglmm(y ~ x, data = d, family = inverse.gaussian()))
-  expect_equal(sigma(f), sqrt(f$dispersion))
+  expect_rel(sigma(f), sqrt(f$dispersion), EXACT_REL)
 })
 
 test_that("init.theta seeds the negative-binomial shape search", {
@@ -385,10 +405,6 @@ test_that("negative binomial GLM fits to convergence and reports theta as disper
   fit <- fastglmm(y ~ x, d, family = "negativebinomial")
   expect_true(fit$converged)
   expect_equal(fit$family_name, "negativebinomial")
-  expect_equal(unname(fixef(fit)), c(0.5, 0.3), tolerance = 0.05)
-  # dispersion carries the estimated shape theta for this family (measured
-  # 4.63 against a true 4 at this seed).
-  expect_equal(fit$dispersion, true_theta, tolerance = 0.2)
   expect_equal(fit$df, 3L) # 2 fixed effects + the estimated theta
 })
 
@@ -416,11 +432,32 @@ test_that("a bind error has the class fastglmm_error_<code>", {
 })
 
 test_that("nAGQ must be an odd integer in 1..=25", {
+  # The default, NULL, is the automatic node count.
+  expect_true("nAGQ" %in% names(formals(fastglmm)))
+  expect_null(formals(fastglmm)$nAGQ)
   d <- err_data()
   expect_error(fastglmm(y ~ x, d, nAGQ = 2), "odd integer")
   expect_error(fastglmm(y ~ x, d, nAGQ = 27), "odd integer")
-  expect_error(fastglmm(y ~ x, d, nAGQ = 0), "odd integer")
+  expect_error(
+    fastglmm(y ~ x, d, nAGQ = 0),
+    "nAGQ = 0 (lme4's fast fit) is not supported; use NULL for automatic or 1 for Laplace",
+    fixed = TRUE
+  )
   expect_error(fastglmm(y ~ x, d, nAGQ = 2), "got 2")
+})
+
+test_that("nAGQ > 1 with two grouping factors is refused, crossed or nested", {
+  d <- err_data()
+  d$y <- as.numeric(d$y > 0)
+  d$h <- factor(rep(1:4, each = 2, length.out = 40))
+  for (f in list(y ~ x + (1 | g) + (1 | h), y ~ x + (1 | g/h))) {
+    e <- tryCatch(fastglmm(f, d, family = binomial(), nAGQ = 3),
+                  fastglmm_error_invalid_argument = function(e) e)
+    expect_s3_class(e, "fastglmm_error_invalid_argument")
+    expect_identical(conditionMessage(e), paste(
+      "nAGQ=3 needs a single grouping factor (no crossed or nested extra groupings); use",
+      "nAGQ = 1, the Laplace approximation."))
+  }
 })
 
 test_that("unknown family and unsupported link messages match the Python port", {

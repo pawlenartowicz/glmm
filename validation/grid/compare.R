@@ -95,6 +95,16 @@ cell <- function(d, m, w = 10) sprintf(sprintf("%%-%ds", w),
 # bands and a miss is a wiring bug.
 DIV <- fromJSON(file.path(script_dir, "divergences.json"),
                 simplifyVector = TRUE, simplifyDataFrame = FALSE)$entries
+# Each entry's `max_rel` holds one magnitude per quantity it lists, in that
+# quantity's unit. An entry whose two lists disagree would pass a quantity
+# against no number, so it stops the run (exit 2).
+for (e in DIV) {
+  if (!setequal(names(e$max_rel), e$quantities) ||
+      !all(vapply(e$max_rel, is.numeric, TRUE)))
+    stop(sprintf("divergences.json: entry %s needs one numeric max_rel per quantity",
+                 e$id), call. = FALSE)
+}
+# "<id> <quantity>" pairs that fired.
 div_fired <- character(0)
 # "<scope> <cell> <quantity>" triples this run actually COMPARED -- not merely
 # reached. A cell whose quantity came out `n/a` or `no-ref`, or whose truth-gate
@@ -124,10 +134,10 @@ div_mark <- function(m, diff, cell_id, quantity, scope) {
   # printing that beside a FAIL saying the same divergence outgrew the entry
   # would tell the reader to throw away the one record of what it used to be.
   # Over max_rel the entry needs its number re-measured, not deleting.
-  div_fired <<- union(div_fired, e$id)
-  if (diff > e$max_rel) {
+  div_fired <<- union(div_fired, paste(e$id, quantity))
+  if (diff > e$max_rel[[quantity]]) {
     cat(sprintf("  !! %s/%s: %.3e exceeds documented divergence %s (max_rel %.1e)\n",
-                cell_id, quantity, diff, e$id, e$max_rel))
+                cell_id, quantity, diff, e$id, e$max_rel[[quantity]]))
     return("FAIL")
   }
   "DOC"
@@ -136,26 +146,32 @@ div_mark <- function(m, diff, cell_id, quantity, scope) {
 # A covered divergence is printed with its entry, so a DOC mark always has a
 # named reason next to it in the same output.
 div_print <- function(e) {
-  cat(sprintf("%-34s %-22s <= %.1e  %s\n", e$cell,
-              paste(e$quantities, collapse = ","), e$max_rel, e$id))
+  cat(sprintf("%-34s %-40s  %s\n", e$cell,
+              paste(sprintf("%s <= %.1e", e$quantities,
+                            unlist(e$max_rel[e$quantities])), collapse = ", "),
+              e$id))
   cat(sprintf("  direction: %s\n", e$direction))
   cat(sprintf("  summary: %s\n", e$summary))
 }
 
-# A registry entry in `scope` whose (cell, quantity) WAS compared and did not
-# fire is stale: the divergence it excuses is gone, and leaving it would turn the
-# entry into a standing exemption for whatever drifts there next. Scoped to what
-# this run actually compared, so neither a subset run nor a quantity that came
-# out `n/a` trips it.
+# A quantity of a registry entry in `scope` whose (cell, quantity) WAS compared
+# and did not fire is stale: the divergence it excuses is gone, and leaving it
+# would turn the entry into a standing exemption for whatever drifts there next.
+# Read per quantity, so a quantity that stops firing is removed from its entry
+# (and the entry with its last one). Scoped to what this run actually compared,
+# so neither a subset run nor a quantity that came out `n/a` trips it.
 div_stale <- function(scope) {
-  stale <- Filter(function(e) scope %in% e$comparison &&
-                              any(paste(scope, e$cell, e$quantities) %in% div_seen) &&
-                              !(e$id %in% div_fired), DIV)
+  stale <- character(0)
+  for (e in Filter(function(e) scope %in% e$comparison, DIV)) {
+    for (q in e$quantities) {
+      if (paste(scope, e$cell, q) %in% div_seen && !(paste(e$id, q) %in% div_fired))
+        stale <- c(stale, sprintf("%s (%s) quantity %s", e$id, e$cell, q))
+    }
+  }
   if (!length(stale)) return(invisible(NULL))
   cat("\n")
-  for (e in stale) {
-    cat(sprintf("STALE registry entry: %s (%s) no longer fires -- delete it\n",
-                e$id, e$cell))
+  for (line in stale) {
+    cat(sprintf("STALE registry entry: %s no longer fires -- remove it\n", line))
   }
   any_fail <<- TRUE
 }
@@ -165,7 +181,8 @@ div_stale <- function(scope) {
 # their data make every reference engine's OWN f64 deviance round off by more
 # than dev_eps, so no oracle can gate them. Gate 1 falls back to the
 # high-precision value pinned here instead of best_oracle_dev's oracle
-# comparison; dev_verdict's dev_eps/dev_big and its sign rule are unchanged.
+# comparison, and reads it two-sided: glmm cannot beat an exact evaluation of
+# its own objective, so a gap above dev_eps either way fails.
 # Unlike divergences.json this is not a registry with a staleness check --
 # there is no band to grow past, only a fixed reference value with its own
 # provenance in dev_ref.json.
@@ -233,12 +250,12 @@ gate2_excluded <- function(r, cl, q) {
 }
 
 # Whether oracle `who`'s record `r` sits at glmm's optimum: its deviance at most
-# `eps` above glmm's (dev_gap, runs.R). Unknown counts as at the optimum: a
+# dev_band above glmm's (dev_gap, runs.R). Unknown counts as at the optimum: a
 # record with no usable deviance is not evidence of a worse point, and gate 1
 # lists such cells as DEV-NA.
-at_glmm_optimum <- function(g, r, who, cl, eps) {
+at_glmm_optimum <- function(g, r, who, cl) {
   gap <- dev_gap(g, r, who, cl)
-  is.na(gap) || gap <= eps
+  is.na(gap) || gap <= dev_band(cl[["cell"]], attr(gap, "dev"))
 }
 
 # The numbers a record holds for one gate-2 quantity.
@@ -511,7 +528,7 @@ df_gate <- function(cells, glmm_recs, lt_run, orec_by_cell) {
       msg <- if (is.null(r$message)) "" else paste0(" message=", gsub("\\s+", " ", r$message))
       note <- sprintf("lmerTest status=%s%s", if (is.null(r$status)) "-" else r$status, msg)
       no_ref <- c(no_ref, sprintf("%s: %s", cid, note))
-    } else if (!is.na(gap) && gap > tol_for(cid, "dev_eps")) {
+    } else if (!is.na(gap) && gap > dev_band(cid, attr(gap, "dev"))) {
       m <- "no-ref"
       note <- sprintf("lmerTest's fit (lme4's record) sits %.3g deviance units above glmm's optimum", gap)
       no_ref <- c(no_ref, sprintf("%s: %s", cid, note))
@@ -674,15 +691,14 @@ dev_floor_report <- function(cells, glmm_recs, orec_by_cell) {
                 if (is.na(r$who)) "-" else r$who))
   }
 
-  # 2. per-family max benign |Delta dev|, and the suggested dev_eps.
-  cat("\n--- 2. max benign |Delta dev| per family, suggested dev_eps = ceil1(10 x max) ---\n")
-  cat(sprintf("%-17s %5s %-14s %s\n", "family", "n", "max_benign", "suggested_dev_eps"))
+  # 2. per-family max benign |Delta dev|.
+  cat("\n--- 2. max benign |Delta dev| per family ---\n")
+  cat(sprintf("%-17s %5s %s\n", "family", "n", "max_benign"))
   for (fam in sort(unique(vapply(rows, `[[`, "", "family")))) {
     v <- vapply(Filter(function(r) identical(r$family, fam) && r$benign &&
                                    !is.na(r$delta), rows), function(r) abs(r$delta), 0)
-    cat(sprintf("%-17s %5d %-14s %s\n", fam, length(v),
-                if (!length(v)) "n/a" else sprintf("%.6g", max(v)),
-                if (!length(v)) "n/a" else sprintf("%.6g", ceil1(10 * max(v)))))
+    cat(sprintf("%-17s %5d %s\n", fam, length(v),
+                if (!length(v)) "n/a" else sprintf("%.6g", max(v))))
   }
 
   # 3. dev_big must sit far above the benign spread and far below the smallest
@@ -854,6 +870,15 @@ load_inputs <- function(grid_dir) {
     Filter(function(cl) "fast" %in% cl[["tags"]] || (run_ml && "ml" %in% cl[["tags"]]), cells_all)
   } else cells_all
   if (!length(cells)) stop("no cell selected -- the manifest tags no cell `fast`", call. = FALSE)
+  # A ports-only cell (manifest `ports_only`, a survey-weight cell no oracle
+  # fits) has no reference here; the port gates, which read the runs and not
+  # this selection, count it.
+  ports_only <- names(Filter(function(cl) isTRUE(cl[["ports_only"]]), cells))
+  if (length(ports_only)) {
+    cat(sprintf("  ports-only: %d cell(s) left to the port gates: %s\n", length(ports_only),
+                paste(ports_only, collapse = ", ")))
+    cells <- cells[setdiff(names(cells), ports_only)]
+  }
   have <- intersect(names(cells), names(glmm_run$recs))
   cat(sprintf("  cells:   %d selected, %d with a glmm record, %d without\n",
               length(cells), length(have), length(cells) - length(have)))
@@ -1001,17 +1026,19 @@ run_gates <- function() {
       next
     }
 
-    # Gate 1. eps and big are read through tol_for, never off TOL directly: that
-    # is where the unmeasured-constant guard lives. A `dev_ref` cell has no
-    # usable oracle deviance (dev_ref.json's `method` field says why), so `b`
-    # comes from the frozen high-precision value instead of the cell's oracles.
-    eps <- tol_for(cid, "dev_eps"); big <- tol_for(cid, "dev_big")
+    # Gate 1. eps and big are read through tol_for (dev_band reads dev_eps
+    # through it), never off TOL directly: that is where the unmeasured-constant
+    # guard lives. A `dev_ref` cell has no usable oracle deviance (dev_ref.json's
+    # `method` field says why), so `b` comes from the frozen high-precision value
+    # instead of the cell's oracles. The band's scale is the reference deviance.
+    big <- tol_for(cid, "dev_big")
     b <- if (!is.null(cl[["dev_ref"]])) dev_ref_dev(cid) else best_oracle_dev(cl, orec, big)
+    eps <- dev_band(cid, b$best)
     dg <- gate1_glmm_dev(g, cl, b)
     rule <- attr(dg, "rule")
     who_dev <- if (is.null(rule)) b$who else sprintf("%s under %s", b$who, rule)
     delta <- if (is.na(dg) || is.na(b$best)) NA_real_ else as.numeric(dg) - b$best
-    m_dev <- dev_verdict(delta, eps, big)
+    m_dev <- dev_verdict(if (is.null(cl[["dev_ref"]])) delta else abs(delta), eps, big)
     why_dev <- if (!identical(m_dev, "DEV-NA")) NA_character_
                else if (is.na(dg)) attr(dg, "why") else b$why
 
@@ -1059,7 +1086,7 @@ run_gates <- function() {
           next
         }
         at_opt <- vapply(names(orec_obj), function(o)
-          at_glmm_optimum(g, orec_obj[[o]], o, cl, eps), TRUE)
+          at_glmm_optimum(g, orec_obj[[o]], o, cl), TRUE)
         orec_ref <- orec_obj[at_opt]
         if (!length(orec_ref)) {
           marks[[q]] <- "no-ref"
@@ -1201,7 +1228,7 @@ run_gates <- function() {
   # named reason next to it in the same output.
   if (length(div_fired)) {
     cat("\n=== documented divergences (reference check, not a gate) ===\n")
-    for (e in DIV) if (e$id %in% div_fired) div_print(e)
+    for (e in DIV) if (any(paste(e$id, e$quantities) %in% div_fired)) div_print(e)
   }
   div_stale("glmm-vs-oracle")
 

@@ -26,7 +26,7 @@ import csv
 from pathlib import Path
 
 import glmm
-from _oracle import TOL_BETA_REL, TOL_SE_HESSIAN_REL, TOL_STDDEV_REL, check_rel, load_golden
+from _oracle import TOL_SE_HESSIAN_REL, TOL_STDDEV_REL, check_rel, check_se, load_golden
 
 DATA_PATH = Path(__file__).resolve().parents[3] / "validation" / "data" / "empirical" / "cbpp.csv"
 
@@ -66,7 +66,7 @@ print("(beta, se_hessian, herd stddev only -- see module docstring on why loglik
 g = load_golden("cbpp_agq_k7")
 est = g["estimates"]
 for i, name in enumerate(g["coef_names"]):
-    check_rel(f"beta[{name}]", fit_agq.beta[i], est["beta"][i], TOL_BETA_REL)
+    check_se(f"beta[{name}]", fit_agq.beta[i], est["beta"][i], fit_agq.se[i])
 for i, name in enumerate(g["coef_names"]):
     check_rel(f"se_hessian[{name}]", fit_agq.se[i], est["se_hessian"][i], TOL_SE_HESSIAN_REL)
 sd, _corr = fit_agq.stddev_corr(0)

@@ -950,7 +950,6 @@ fn joint_passes<'a>(
         search_div,
         is_gamma,
         held_phi,
-        agq_finish,
         ..
     } = *ctx;
     let SearchState {
@@ -974,7 +973,7 @@ fn joint_passes<'a>(
     // finds a lower point (`JOINT_RECHECK_TOL`); the second pass
     // starts there.
     //
-    // An AGQ fit runs one more information-metric pass after a
+    // A fit, Laplace or AGQ, runs one more information-metric pass after a
     // second pass, from the check's re-solved β at the second pass's
     // θ and at `GLMM_RHO_BEGIN`, and keeps the lower of the two.
     // Where working weights span many decades (|f| near 1e10) the
@@ -991,10 +990,15 @@ fn joint_passes<'a>(
     // decade designs (60 seeds, 8 to 14 decades): fits more than one
     // unit above the exact profile 16 to 3 on aarch64 and 17 to 4 on
     // x86_64, none worse beyond 6e-6 units, no convergence flag
-    // flipped, about 40 evaluations more where it runs.
+    // flipped, about 40 evaluations more where it runs. A packed
+    // Laplace fit needs it too: on the twelve-decade design of
+    // `joint_search_reaches_the_optimum_when_working_weights_span_decades`
+    // (LCG seed 3) the second pass alone ended 0.445 units above the
+    // exact profile, and the extra pass ends 0.001 below it, 35
+    // evaluations more (measured 2026-12-07).
     let mut info_pass = false;
     let mut info_passes = 0usize;
-    let max_info_passes = if agq_finish { 2 } else { 1 };
+    let max_info_passes = 2;
     let mut n_eval_prev = 0usize;
     let mut first_obj: Option<f64> = None;
     let (read, exhausted) = loop {
@@ -1175,9 +1179,8 @@ fn joint_passes<'a>(
         // not fire, the incumbent's β is restored and the fit is the
         // one-pass fit bit for bit.
         let (check, info_ok) = joint_recheck(ctx, sc, params, u_seed, beta_seed, beta_scale);
-        // After a second pass the check is reached only on an AGQ
-        // fit (`max_info_passes`), whose third pass runs whatever
-        // the check found.
+        // After a second pass the check runs once more, and the third
+        // pass (`max_info_passes`) runs whatever the check found.
         if info_ok && (info_pass || check < read.2 - joint_recheck_band(read.2)) {
             // The previous pass's incumbent, for the restore above:
             // `start_point` and `guard_u` are not read again once the

@@ -5,8 +5,8 @@
 //! convenience entry points (`Mat::self_adjoint_eigen`,
 //! `Mat::self_adjoint_eigenvalues`) are not used: like `Mat::llt` (see
 //! `linalg::SeqLlt`) they read `faer::get_global_parallelism()` on every call,
-//! which on a native build is rayon's global pool whether or not this crate's
-//! `parallel` feature is on. At `Par::Seq` the result is the same with and
+//! which is rayon's global pool in any build where some crate turns on faer's
+//! `rayon` feature, whether or not this crate's `parallel` feature is on. At `Par::Seq` the result is the same with and
 //! without `parallel`, and two calls on one machine give the same bits.
 
 use faer::dyn_stack::{MemBuffer, MemStack};

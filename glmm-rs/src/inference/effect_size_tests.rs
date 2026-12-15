@@ -5,13 +5,12 @@
 use std::f64::consts::PI;
 
 use super::*;
+use crate::fit::common_tests::assert_exact_on_scale;
 use crate::formula::{self, Column, Lowered, Table};
 use crate::test_support::csv_table;
 use crate::{
     BinomialLink, Family, FitOptions, GammaLink, GroupIds, ModelSpec, PoissonLink, Re, SeFor,
 };
-
-const REL: f64 = 1e-12;
 
 fn numeric<'a>(t: &'a Table, name: &str) -> &'a [f64] {
     match t.columns.iter().find(|(c, _)| c == name) {
@@ -42,27 +41,28 @@ fn fixed_variance(lowered: &Lowered, fit: &Fit) -> f64 {
 }
 
 /// `fit`'s variance parts, R² and ICC on `lowered`'s data against the fixed,
-/// random and residual variances `want`, each within `REL` of their total.
+/// random and residual variances `want`, computed from the same fit: EXACT,
+/// each part on the scale of their total and each ratio on the scale 1 (a
+/// part can sit at 0).
 fn check(lowered: &Lowered, fit: &Fit, want: [f64; 3], what: &str) {
     let (data, spec) = (lowered.data(), lowered.spec());
     let got = fit.variance_parts(&data, spec).unwrap();
     let [f, r, e] = want;
     let total = f + r + e;
-    let close = |g: f64, w: f64, scale: f64, name: &str| {
-        assert!(
-            (g - w).abs() <= REL * scale,
-            "{what} {name}: got {g:e}, want {w:e}"
-        );
-    };
-    close(got.fixed, f, total, "fixed");
-    close(got.random, r, total, "random");
-    close(got.residual, e, total, "residual");
+    assert_exact_on_scale(
+        &[got.fixed, got.random, got.residual],
+        &want,
+        &[total; 3],
+        &format!("{what} fixed, random, residual"),
+    );
     let r2 = fit.r2(&data, spec).unwrap();
     let icc = fit.icc(&data, spec).unwrap();
-    close(r2.marginal, f / total, 1.0, "R2 marginal");
-    close(r2.conditional, (f + r) / total, 1.0, "R2 conditional");
-    close(icc.adjusted, r / (r + e), 1.0, "ICC adjusted");
-    close(icc.unadjusted, r / total, 1.0, "ICC unadjusted");
+    assert_exact_on_scale(
+        &[r2.marginal, r2.conditional, icc.adjusted, icc.unadjusted],
+        &[f / total, (f + r) / total, r / (r + e), r / total],
+        &[1.0; 4],
+        &format!("{what} R2 marginal, conditional, ICC adjusted, unadjusted"),
+    );
 }
 
 fn sleepstudy() -> Table {

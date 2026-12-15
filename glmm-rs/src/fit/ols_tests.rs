@@ -1,6 +1,6 @@
 //! OLS estimator tests (`Family::Gaussian`, `re: None`).
 
-use super::common_tests::weighted_collinear_ols_fixture;
+use super::common_tests::{assert_exact, weighted_collinear_ols_fixture};
 use super::ols::{fit_ols_prebuilt, OlsWorkspace};
 use super::*;
 use crate::test_support::{fit_cold, fit_warm_wo};
@@ -51,34 +51,25 @@ fn fit_ols_weighted_matches_r_lm() {
         &opts,
     );
     assert!(f.converged());
-    for j in 0..2 {
-        assert!((f.beta[j] - REF_BETA[j]).abs() < 1e-9, "beta[{j}]");
-        assert!((f.se[j] - REF_SE[j]).abs() < 1e-9, "se[{j}]");
-    }
-    for (i, j) in [(0, 1), (1, 0)] {
-        assert!(
-            (f.vcov()[i * 2 + j] - REF_VCOV_01).abs() < 1e-12,
-            "vcov[{i}][{j}] = {}, R = {REF_VCOV_01}",
-            f.vcov()[i * 2 + j]
-        );
-    }
+    assert_exact(&f.beta, &REF_BETA, 1.0, "beta vs R");
+    assert_exact(&f.se, &REF_SE, 1.0, "se vs R");
+    assert_exact(
+        &[f.vcov()[1], f.vcov()[2]],
+        &[REF_VCOV_01; 2],
+        1.0,
+        "vcov off the diagonal vs R",
+    );
     // logLik(f) / attr(logLik(f), "df") from the same R run — pins the weighted
     // ML Gaussian log-likelihood (½(Σlog wᵢ − n(ln 2π + 1 − ln n + ln Σwᵢrᵢ²)))
     // and the p+σ² parameter count.
     const REF_LOGLIK: f64 = 11.7602761183173;
-    assert!(
-        (f.loglik - REF_LOGLIK).abs() < 1e-9,
-        "loglik {} vs R {REF_LOGLIK}",
-        f.loglik
-    );
+    assert_exact(&[f.loglik], &[REF_LOGLIK], 1.0, "loglik vs R");
     assert_eq!(f.df, 3);
     assert!(!f.reml);
     // fitted = Xβ̂ on the RAW rows (weights are a solver device, not the mean).
     assert_eq!(f.fitted.len(), n);
-    for (i, &xi) in xv.iter().enumerate() {
-        let eta = f.beta[0] + f.beta[1] * xi;
-        assert!((f.fitted[i] - eta).abs() < 1e-12, "fitted[{i}]");
-    }
+    let eta: Vec<f64> = xv.iter().map(|xi| f.beta[0] + f.beta[1] * xi).collect();
+    assert_exact(&f.fitted, &eta, 1.0, "fitted");
     // OLS reports deviance NaN and singular false unconditionally, no τ², and
     // σ̂² on the RSS/(n−p) convention, not the GLM φ≡1.
     assert!(f.deviance.is_nan());
@@ -86,10 +77,11 @@ fn fit_ols_weighted_matches_r_lm() {
     assert!(f.tau2.is_empty());
     let rss: f64 = (0..n).map(|i| w[i] * (y[i] - f.fitted[i]).powi(2)).sum();
     let want_disp = rss / (n - 2) as f64;
-    assert!(
-        (f.dispersion - want_disp).abs() <= 1e-12 * want_disp,
-        "dispersion {} vs Σwr²/(n−p) {want_disp}",
-        f.dispersion
+    assert_exact(
+        &[f.dispersion],
+        &[want_disp],
+        1.0,
+        "dispersion vs Σwr²/(n−p)",
     );
 }
 
@@ -137,19 +129,13 @@ fn fit_ols_offset_matches_r_lm() {
         &opts,
     );
     assert!(f.converged());
-    for (j, (&b, &r)) in f.beta.iter().zip(&REF_BETA).enumerate() {
-        assert!((b - r).abs() < 1e-9, "beta[{j}] {b} vs R {r}");
-    }
-    assert!(
-        (f.loglik - REF_LOGLIK).abs() < 1e-9,
-        "loglik {} vs R {REF_LOGLIK}",
-        f.loglik
-    );
+    assert_exact(&f.beta, &REF_BETA, 1.0, "beta vs R");
+    assert_exact(&[f.loglik], &[REF_LOGLIK], 1.0, "loglik vs R");
     // fitted on the ORIGINAL y scale: o + Xβ̂.
-    for (i, &xi) in xv.iter().enumerate() {
-        let eta = o[i] + f.beta[0] + f.beta[1] * xi;
-        assert!((f.fitted[i] - eta).abs() < 1e-12, "fitted[{i}]");
-    }
+    let eta: Vec<f64> = (0..n)
+        .map(|i| o[i] + f.beta[0] + f.beta[1] * xv[i])
+        .collect();
+    assert_exact(&f.fitted, &eta, 1.0, "fitted");
     // A zero offset must be BIT-identical to no offset (the None path is the
     // same code with an all-zeros shift).
     let f_none = fit_warm_wo(
@@ -348,7 +334,7 @@ fn fit_fixed_degenerate_width_never_panics() {
 /// well-conditioned fit's mapped through the exact `1/δ`. A solve from the
 /// Gram of `X` squares `cond(X) ≈ 2e6` and misses by about 1e-4; the
 /// `DesignQr` route in `fit_ols_prebuilt` is accurate to round-off times
-/// `cond(X)`.
+/// `cond(X)`, so the check is EXACT × κ.
 #[test]
 fn fit_ols_entangled_columns_keep_their_digits() {
     let n = 200;
@@ -371,16 +357,13 @@ fn fit_ols_entangled_columns_keep_their_digits() {
     let r = fit_cold(&xr, &y, n, 3, &model, &GroupIds::default(), &opts);
     assert!(f.converged() && r.converged());
     assert!(!f.aliased().iter().any(|&a| a), "nothing is dropped");
-    let (beta, se) = (r.beta[2] / delta, r.se[2] / delta);
-    assert!(
-        (f.beta[2] - beta).abs() <= 1e-9 * beta.abs(),
-        "β₂ {} against {beta}",
-        f.beta[2]
-    );
-    assert!(
-        (f.se[2] - se).abs() <= 1e-9 * se,
-        "se₂ {} against {se}",
-        f.se[2]
+    // κ = cond(X) after standardization, `entangled_dyadic_designs` at k = 20.
+    const KAPPA: f64 = 2e6;
+    assert_exact(
+        &[f.beta[2], f.se[2]],
+        &[r.beta[2] / delta, r.se[2] / delta],
+        KAPPA,
+        "β₂, se₂ vs the well-conditioned fit",
     );
 }
 
@@ -454,7 +437,7 @@ fn ols_coef_df_is_n_minus_p() {
             let t = f.contrast_t(&e).expect("OLS has a residual df");
             assert_eq!(t.df, nu);
             assert_eq!(t.estimate, f.beta[j]);
-            assert!((t.se - f.se[j]).abs() <= 1e-12 * f.se[j], "se {j}");
+            assert_exact(&[t.se], &[f.se[j]], 1.0, &format!("se {j}"));
             assert_eq!(t.p_value, crate::inference::tails::t_two_sided_p(t.t, nu));
             assert!(t.notes.is_empty());
         }
@@ -471,7 +454,7 @@ fn ols_coef_df_is_n_minus_p() {
     assert!(f.coef_df[0].is_nan() && f.coef_df[2].is_nan());
     assert_eq!(f.coef_df[1], nu);
     let t = f.contrast_t(&[1.0, 0.0, 0.0]).expect("full C");
-    assert!((t.se - full.se[0]).abs() <= 1e-12 * full.se[0]);
+    assert_exact(&[t.se], &[full.se[0]], 1.0, "se from the full C");
     assert_eq!(t.df, nu);
 
     // Rank-deficient: the aliased column has no df and `p` is the retained
@@ -651,10 +634,11 @@ fn ols_reml_reports_the_closed_form_reml_loglik() {
         assert!(f.deviance.is_nan(), "{tag}: deviance");
         let d = closed_form_reml_deviance(&x, &y, n, p, weights, offset);
         let want = reml_loglik(d, n, p);
-        assert!(
-            (f.loglik - want).abs() <= 1e-10 * want.abs(),
-            "{tag}: loglik {} vs the closed form {want}",
-            f.loglik
+        assert_exact(
+            &[f.loglik],
+            &[want],
+            1.0,
+            &format!("{tag}: loglik vs the closed form"),
         );
     }
 
@@ -676,11 +660,14 @@ fn ols_reml_reports_the_closed_form_reml_loglik() {
     };
     let f = fit_cold(&x, &y, n, 3, &model, &GroupIds::default(), &opts);
     let r = fit_cold(&xr, &y, n, 3, &model, &GroupIds::default(), &opts);
-    let want = r.loglik - delta.ln();
-    assert!(
-        (f.loglik - want).abs() <= 1e-10 * want.abs(),
-        "DesignQr route: loglik {} vs {want}",
-        f.loglik
+    // κ = cond(X) after standardization, `entangled_dyadic_designs` at k = 20:
+    // the RSS carries the standardized design's rounding at about κ·ε.
+    const KAPPA: f64 = 2e6;
+    assert_exact(
+        &[f.loglik],
+        &[r.loglik - delta.ln()],
+        KAPPA,
+        "DesignQr route: loglik",
     );
 }
 
@@ -719,14 +706,6 @@ fn ols_reml_survives_an_aliased_column() {
 /// missing shift.
 #[test]
 fn ols_reml_loglik_is_on_the_lmm_deviance_scale() {
-    // Band: an error bound, not the measured gap. Measured 2026-10-12 on
-    // validation/data/empirical/Dyestuff2.csv, relative to the deviance (about
-    // 80): 3.6e-16 plain, 3.5e-16 weights, 5.5e-16 offset (2 to 3 ulps), the
-    // same bits on x86_64 Linux and on wasm32-wasip1 (plain and simd128). The
-    // round-off of the two routes (the LMM tail's cancellation and the OLS
-    // route's log-determinant and `ln`) bounds the gap at about 1.4e-15
-    // relative; the band is that bound, rounded up.
-    const BAND: f64 = 2e-15;
     let csv = include_str!("../../../validation/data/empirical/Dyestuff2.csv");
     let (mut y, mut g, mut k) = (vec![], vec![], vec![]);
     let mut seen = [0u32; 6];
@@ -794,11 +773,11 @@ fn ols_reml_loglik_is_on_the_lmm_deviance_scale() {
         );
         assert!(f.converged() && f.reml, "{tag}: the OLS REML fit");
         let closed = -2.0 * f.loglik - (n - p) as f64 * (1.0 + (2.0 * std::f64::consts::PI).ln());
-        let gap = (closed - m.deviance).abs() / m.deviance.abs();
-        assert!(
-            gap <= BAND,
-            "{tag}: closed form {closed} vs the pinned fit's deviance {} (relative gap {gap:e})",
-            m.deviance
+        assert_exact(
+            &[closed],
+            &[m.deviance],
+            1.0,
+            &format!("{tag}: closed form vs the pinned fit's deviance"),
         );
     }
 }
@@ -879,8 +858,8 @@ fn shifted_line(shift: f64) -> (Vec<f64>, Vec<f64>, Vec<f64>, Vec<f64>) {
 
 /// σ̂² and the SEs do not depend on how far y sits from 0: at a shift of
 /// 1e8 the closed-form RSS `y′y − β′X′y` would cancel to 0, at 1e9 it would
-/// be off 165×. Weighted with an offset too. The 1e-5 band: the residuals keep
-/// about shift·ε/sd(e) ≈ 1e-7 of their relative precision at 1e9.
+/// be off 165×. Weighted with an offset too. EXACT × κ with κ = shift/sd(e):
+/// each residual keeps about shift·ε/sd(e) of relative precision.
 #[test]
 fn ols_dispersion_survives_a_large_response_shift() {
     let spec = ModelSpec::fixed(Family::Gaussian);
@@ -899,20 +878,14 @@ fn ols_dispersion_survives_a_large_response_shift() {
         let f0 = fit_at(0.0);
         for shift in if weighted { vec![1e8] } else { vec![1e8, 1e9] } {
             let f = fit_at(shift);
-            assert!(
-                (f.dispersion() / f0.dispersion() - 1.0).abs() <= 1e-5,
-                "{weighted} {shift}: {} vs {}",
-                f.dispersion(),
-                f0.dispersion()
+            // κ = shift/sd(e), sd(e) = 2/√3 for e uniform on ±2.
+            let kappa = shift * 3f64.sqrt() / 2.0;
+            assert_exact(
+                &[f.dispersion(), f.se[0], f.se[1]],
+                &[f0.dispersion(), f0.se[0], f0.se[1]],
+                kappa,
+                &format!("{weighted} {shift}: σ̂², se"),
             );
-            for j in 0..2 {
-                assert!(
-                    (f.se[j] / f0.se[j] - 1.0).abs() <= 1e-5,
-                    "{weighted} {shift}: se[{j}] {} vs {}",
-                    f.se[j],
-                    f0.se[j]
-                );
-            }
         }
     }
 }

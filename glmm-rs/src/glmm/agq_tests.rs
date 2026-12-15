@@ -1,5 +1,6 @@
 use super::*;
 use crate::family::dev_resid_eta;
+use crate::fit::common_tests::assert_exact_on_scale;
 use crate::spec::{GammaLink, PoissonLink};
 
 fn unif(s: &mut u64) -> f64 {
@@ -91,12 +92,14 @@ fn compressed_cluster_sum_matches_row_kernel() {
                     compressed_cluster_sum(gamma, sa, sb, u_c, sigma, excess, lambda, nodes, wts);
                 let wsum: f64 = wts.iter().sum();
                 let (a, b) = (row_sum.ln(), wsum.ln() + (comp / wsum).ln_1p());
-                let err = (a - b).abs() / 1f64.max(a.abs()).max(b.abs());
-                assert!(
-                    err <= 1e-12,
-                    "{family:?} k={k} m={m}: row {a} vs compressed {b} (scaled {err:e})"
+                let scale = 1f64.max(a.abs()).max(b.abs());
+                assert_exact_on_scale(
+                    &[b],
+                    &[a],
+                    &[scale],
+                    &format!("{family:?} k={k} m={m}: compressed vs row"),
                 );
-                worst = worst.max(err);
+                worst = worst.max((a - b).abs() / scale);
             }
         }
         eprintln!("{family:?}: worst scaled error {worst:e}");
@@ -212,10 +215,11 @@ fn vec_prior_matches_the_z_form() {
                     let uz: f64 = (0..q).map(|r| u0[r] * z[r]).sum();
                     scale * (zbz - std::f64::consts::SQRT_2 * uz)
                 };
-                let err = (got - want).abs() / (scale + want.abs());
-                assert!(
-                    err <= 1e-13,
-                    "q = {q}, scale {scale:e}, z = {z:?}: vec_prior {got:e} vs {want:e}"
+                assert_exact_on_scale(
+                    &[got],
+                    &[want],
+                    &[scale + want.abs()],
+                    &format!("q = {q}, scale {scale:e}, z = {z:?}: vec_prior"),
                 );
             }
         }

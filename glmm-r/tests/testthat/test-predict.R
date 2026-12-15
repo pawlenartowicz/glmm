@@ -28,10 +28,10 @@ quiet_fit <- function(formula, data, ...) suppressWarnings(fastglmm(formula, dat
 test_that("predict on the model frame at the response scale is fitted()", {
   d <- predict_data()
   m <- quiet_fit(y ~ x + (1 | g), d)
-  expect_equal(predict(m, type = "response"), fitted(m), tolerance = 1e-10)
+  expect_rel(predict(m, type = "response"), fitted(m), EXACT_REL)
   b <- quiet_fit(yb ~ x + (1 | g), d, family = binomial())
-  expect_equal(predict(b, d, type = "response"), unname(fitted(b)), tolerance = 1e-10,
-               ignore_attr = TRUE)
+  expect_rel(predict(b, d, type = "response"), unname(fitted(b)), EXACT_REL,
+             ignore_attr = TRUE)
 })
 
 test_that("type takes a partial name and NULL, as match.arg does", {
@@ -46,7 +46,7 @@ test_that("type takes a partial name and NULL, as match.arg does", {
 test_that("the default scale is the link", {
   d <- predict_data()
   b <- quiet_fit(yb ~ x + (1 | g), d, family = binomial())
-  expect_equal(plogis(predict(b)), fitted(b), tolerance = 1e-10)
+  expect_rel(plogis(predict(b)), fitted(b), EXACT_REL)
   expect_identical(predict(b), predict(b, type = "link"))
 })
 
@@ -54,9 +54,9 @@ test_that("re.form = NA is X beta plus the offset", {
   d <- predict_data()
   m <- quiet_fit(y ~ x + offset(o) + (1 | g), d)
   want <- drop(cbind(1, d$x) %*% fixef(m)) + d$o
-  expect_equal(unname(predict(m, d, re.form = NA)), want, tolerance = 1e-12)
-  expect_equal(unname(predict(m, d[c("x", "o")], re.form = NA)), want, tolerance = 1e-12)
-  expect_equal(unname(predict(m, re.form = NA)), want, tolerance = 1e-12)
+  expect_rel(unname(predict(m, d, re.form = NA)), want, EXACT_REL)
+  expect_rel(unname(predict(m, d[c("x", "o")], re.form = NA)), want, EXACT_REL)
+  expect_rel(unname(predict(m, re.form = NA)), want, EXACT_REL)
 })
 
 test_that("se.fit returns the fit, its se and the interval", {

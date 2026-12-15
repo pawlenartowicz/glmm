@@ -1,0 +1,31 @@
+{
+  "dataset": "svy_bin_slope",
+  "engine": "WeMix",
+  "engine_version": "4.0.3",
+  "family": "binomial",
+  "converged": true,
+  "coef_names": ["(Intercept)", "x"],
+  "estimates": {
+    "beta": [0.653143978352901, 0.825753507649761],
+    "se": [null, null],
+    "varcomp": [
+      {
+        "group": "g",
+        "terms": ["(Intercept)", "x"],
+        "stddev": [0.854194971156364, 0.578713352475644],
+        "corr": [
+          [1, 0.291311665667365],
+          [0.291311665667365, 1]
+        ]
+      }
+    ]
+  },
+  "lnl": -11151.925322163,
+  "se_vars": {
+    "g:(Intercept)": null,
+    "g:x": null,
+    "g:(Intercept):x": null
+  },
+  "nquad": 13,
+  "lnl_constants": "full"
+}

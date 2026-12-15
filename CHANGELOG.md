@@ -6,6 +6,36 @@ All notable changes to the `glmm` crate are recorded here. Format follows
 The Python package (`glmm` on PyPI) is versioned in lockstep with the crate and
 shares these entries; Python-specific notes are called out where they differ.
 
+## [0.10.0] — 2026-12-15
+
+### Added
+
+- **Survey weights at every level of a nested model**, in Rust, Python and R. The fit is WeMix's pseudo-likelihood with sandwich (CR1) standard errors, clustered at the top level. Gaussian models take any number of levels; binomial logit and Poisson log models take two or three. Read [`coming-from-wemix.md`](documentation/coming-from-wemix.md) for how to use it, what a survey fit refuses, and where results differ from WeMix.
+  - Arguments: `survey_weights`, `conditional_weights` (Python) / `cWeights` (R) and `survey_scaling` (`"none"`, `"size"`, `"effective"`). In Rust: `Data::survey_weights`, `Data::survey_scaling` with `SurveyScaling`, and the fields `survey` and `survey_scaling` of `formula::Lowered`.
+  - Results: `Fit::survey` and `SurveyInfo` in Rust, `m$survey` in R, `m.survey` in Python.
+  - New notes: `Note::SandwichInformationNotPd` (`SandwichInformationNotPdWarning` / `fastglmm_sandwich_information_not_pd`) and `Note::SurveyAgqNotUsed` (the `agq_fallback` warning in the ports).
+  - New errors and notes on other calls: `CompareError::SurveyFit`, `TermTestError::SurveyFit`, `TermTestError::SurveyType2`, `ChoiceReason::SurveyFit` and `LinearNote::HeldParameter`.
+- `contrast_test()` takes `rhs`, the values to test `L beta` against, as lmerTest's `contestMD(rhs =)` does. On a survey fit, `L` can also cover the variance parameters, as WeMix's `waldTest(type = "Lambda")` does. `orchestrate::contrast_test` gains `rhs` and `survey`, and `orchestrate::SurveyRecord` is exported.
+- `/` and `:` in random terms work as in lme4, with slopes and at any depth: `(x | a/b)` is `(x | a) + (x | a:b)`, and `(1 | a/b/c)` adds `(1 | a:b:c)`. See "Three-level models" in [`formula.md`](documentation/formula.md).
+- `weights =` in R and Python takes the name of one column of `data`.
+- A Gaussian REML fit with more than one grouping factor and unequal weights says that it does not estimate the weight power: `Note::WeightPowerNotEstimated` (`WeightPowerNotEstimatedWarning` / `fastglmm_weight_power_not_estimated`).
+- R's `fastglmm()` refuses WeMix's argument names (`nQuad`, `center_group`, `max_iteration` and others) with a hint.
+
+### Changed
+
+- `FitOptions::nagq` defaults to 0, which means automatic: 25 nodes on a binomial or Poisson survey fit with at most 3 random effects over all levels, and the Laplace approximation on every other fit, as before. Python's `nagq` defaults to `None` and R's `nAGQ` to `NULL`; an explicit 0 is an error. The fit record's `nagq` is the node count that ran.
+- Python and R now refuse `nagq > 1` on a binomial, Poisson, negative-binomial or Gamma model with more than one grouping factor, as Rust does. In 0.9.4 they used the Laplace approximation with a warning, so such a call now raises an error.
+- `anova::Model` has a new public field, `survey`, so struct literals of it break.
+- A Laplace GLMM fit by the joint search runs one more search pass, as fits with `nagq > 1` already did. A few fits whose working weights span many decades end at a lower deviance.
+- On a fit with a restricted `FitOptions::se_for`, pairwise rows and Wald term rows that touch only the selected columns are no longer NaN.
+- glmm asks faer only for `std` and `sparse-linalg` on native, as on wasm32, so a crate that depends on glmm no longer builds faer's `rayon`, `rand` and `npy` features (glmm's own tree: 132 crates before, 69 after).
+- `bobyqa` moves from 0.3.2 to 0.4.
+- `commonstats` moves from 0.3 to 0.4.1, with its `bit-parity` feature, so its float math stays on `libm` on every target. The values glmm's tests and grid pin are unchanged.
+- A formula that uses the response as a term on the right-hand side (`y ~ y + (1 | g)`, `y ~ x:y`, `(y | g)`) is refused with `ParseError::Syntax`. Before, it fitted and reported convergence.
+- A binomial GLM whose response is all 0 or all 1 carries `Note::Separated`, as the GLMM already did.
+- `FitOptions::se_for` listing a column twice is refused with `FitError::OptionValue`. Before, a list longer than `p` panicked on a mixed fit.
+- A fit made without a formula now raises `Note::FewRowsForRandomEffects` too, from its spec, one per `ReTerm`: a Gaussian mixed model with one row per group returned no note. The note's `terms` and `grouping` name slope columns and the grouping by index there (`"1 + column 3"`, `"grouping 0"`). A formula fit carries both notes; Python and R show only the formula's.
+
 ## [0.9.4] — 2026-11-21
 
 ### Added

@@ -354,19 +354,22 @@ NO_MLE <- list(
 # round-off on this data is larger than dev_eps, with the reason. compare.R
 # reads validation/grid/dev_ref.json for these instead of the oracle records --
 # a frozen high-precision value, not a registry escape: gate 1 keeps the normal
-# dev_eps and the normal sign rule, just against a different reference.
+# dev_eps, read two-sided (glmm cannot beat an exact evaluation of its own
+# objective), against a different reference.
 # Membership is a property of the data (proven when the entry is added), never
 # a way to excuse a fit glmm got wrong.
 # A DEV_REF cell gets no ML twin (the ML twins section below): the frozen value
 # is its REML criterion, no ML value is frozen for it, and whether the oracles'
 # own ML criterion is inside dev_eps on that data is not established.
 DEV_REF <- list(
-  sim_entangled_pair_lmm = "t and v are entangled to 3e-6 (tools/prep/gen_illcond_data.R), so lme4, glmmTMB and glmm each converge to a slightly different theta and their own reported REML criterion carries round-off of 1e-4 to 7e-4 against the true optimum -- above dev_eps even though all three theta agree with each other to 1e-10 on the true objective"
+  sim_entangled_pair_lmm = "t and v are entangled to 3e-6 (tools/prep/gen_illcond_data.R), so lme4, glmmTMB and glmm each converge to a slightly different theta and their own reported REML criterion carries round-off of 1e-4 to 7e-4 against the true optimum -- at or above dev_eps even though all three theta agree with each other to 1e-10 on the true objective"
 )
 
 INFERENCE_DATA_REASON <- "inference reference data (tools/prep/gen_inference_data.R), gated by the inference tier, not a grid cell"
 UNCORRELATED_DATA_REASON <- "data of the uncorrelated random-effect goldens (tools/prep/gen_uncorrelated_data.R), gated by the oracle tier, not a grid cell"
 BOUNDARY_PIN_DATA_REASON <- "data of the in-crate boundary-pin tests (tools/prep/gen_boundary_pin_data.R, built with the boundary-probe campaign's helpers), gated in-crate, not a grid cell"
+SURVEY_FIXTURE_REASON <- "survey weights at three or four levels (tools/prep/survey_cells.R), which no grid oracle fits; held to WeMix by the oracle tier, not a grid cell"
+IN_CRATE_DATA_REASON <- "data of one in-crate test (its entry in validation/manifest.json names the test and the generator), gated in-crate, not a grid cell"
 
 FIXTURE_SKIPPED <- list(
   # data/simulated/ or data/empirical/ CSV stems that become no cell at all,
@@ -374,9 +377,12 @@ FIXTURE_SKIPPED <- list(
   # covers every CSV under both directories, so a fixture cannot vanish
   # quietly.
   #
-  # EXPECTED TO HOLD EXACTLY FOURTEEN ENTRIES (asserted with the coverage
+  # EXPECTED TO HOLD EXACTLY TWENTY-EIGHT ENTRIES (asserted with the coverage
   # self-check below): InstEval, the eight inference reference datasets, the
-  # four uncorrelated-golden datasets and the boundary-pin test dataset below.
+  # four uncorrelated-golden datasets, the boundary-pin test dataset, the
+  # five datasets of single in-crate tests and the nine survey-tier datasets
+  # above two levels. The nine survey cells the grid does fit are ports-only
+  # cells (PORTS_ONLY).
   # Every
   # other simulated fixture -- including sim_binomial_zerosd and
   # sim_entangled_pair_lmm -- becomes a cell. A further entry here would mean
@@ -394,7 +400,41 @@ FIXTURE_SKIPPED <- list(
   sim_uncorr_boundary = UNCORRELATED_DATA_REASON,
   sim_uncorr_rho = UNCORRELATED_DATA_REASON,
   sleepstudy_d2 = UNCORRELATED_DATA_REASON,
-  sim_poisson_precise_two_zero_slopes = BOUNDARY_PIN_DATA_REASON
+  sim_poisson_precise_two_zero_slopes = BOUNDARY_PIN_DATA_REASON,
+  delta_weights_seed13 = IN_CRATE_DATA_REASON,
+  profile_crossed_uncentered = IN_CRATE_DATA_REASON,
+  sim_nb_tinytheta = IN_CRATE_DATA_REASON,
+  sim_poisson_precise_e30 = IN_CRATE_DATA_REASON,
+  sim_poisson_precise_ridge = IN_CRATE_DATA_REASON,
+  svy3_gau_int = SURVEY_FIXTURE_REASON,
+  svy3_gau_slope3 = SURVEY_FIXTURE_REASON,
+  svy3_gau_slope2 = SURVEY_FIXTURE_REASON,
+  svy3_ss = SURVEY_FIXTURE_REASON,
+  svy3_bin_agq = SURVEY_FIXTURE_REASON,
+  svy3_poi_agq = SURVEY_FIXTURE_REASON,
+  svy3_poi_lap = SURVEY_FIXTURE_REASON,
+  svy4_gau_int = SURVEY_FIXTURE_REASON,
+  svy4_gau_slope = SURVEY_FIXTURE_REASON
+)
+
+# The survey-tier cells (tools/prep/survey_cells.R), grid cells all the same,
+# fitted by glmm and its two ports: no grid oracle fits survey weights, so the
+# oracle gates skip them and the port gates count them. Their accuracy oracle is
+# WeMix, in the oracle tier. WeMix is their `timing_oracles` entry: run.sh's
+# wemix engine fits them for summarize_timing.R's survey table, and compare.R
+# never reads it. Survey fits are ML only, so they take `reml = false` and no
+# ML twin.
+SURVEY_REASON <- "survey weights at two or three levels, which no grid oracle fits; held to WeMix by the oracle tier, here by the port gates only"
+PORTS_ONLY <- list(
+  svy_ss_int = SURVEY_REASON,
+  svy_ss_slope = SURVEY_REASON,
+  svy_gau_int = SURVEY_REASON,
+  svy_gau_slope = SURVEY_REASON,
+  svy_bin_int = SURVEY_REASON,
+  svy_bin_slope = SURVEY_REASON,
+  svy_poi_int = SURVEY_REASON,
+  svy_poi_slope = SURVEY_REASON,
+  svy3_bin_int = SURVEY_REASON
 )
 
 # ---- per-cell oracles --------------------------------------------------------
@@ -440,6 +480,7 @@ n_theta_readin <- function(r_formula) {
 # expected absence.
 oracles_of <- function(cell) {
   o <- character(0)
+  if (isTRUE(cell$ports_only)) return(o)
   agq <- !is.null(cell$nagq) && cell$nagq > 1
   shape <- re_shape(cell)
   n_groups <- shape$n_groups
@@ -518,8 +559,9 @@ FIELD_ORDER <- c("cell", "family", "link", "form", "structure", "n_theta",
                  "n_obs", "per_group", "balance", "regime", "seed", "data",
                  "factors", "n_x", "response", "r_formula", "jl_formula",
                  "glmm_formula", "ma_fixed", "ma_random", "weights",
-                 "weights_col", "offset_col", "nagq", "reml", "oracles",
-                 "tags", "truth", "truth_why", "no_mle", "dev_ref")
+                 "weights_col", "offset_col", "survey_weights", "wemix_conditional", "nagq", "reml",
+                 "ports_only", "oracles", "timing_oracles", "tags", "truth", "truth_why", "no_mle",
+                 "dev_ref")
 
 cells <- list()
 emit_cell <- function(c0) {
@@ -704,8 +746,18 @@ add_readin <- function(entry, subdir, name = entry[["name"]]) {
   c0$jl_formula <- jl_formula
   if (!is.null(entry[["weights"]])) c0$weights <- entry[["weights"]]
   if (!is.null(entry[["weights_col"]])) c0$weights_col <- entry[["weights_col"]]
-  c0$reml <- identical(fam, "gaussian")
-  if (identical(subdir, "empirical")) {
+  if (!is.null(PORTS_ONLY[[name]])) {
+    c0$survey_weights <- I(as.character(unlist(entry[["survey_weights"]])))
+    if (!is.null(entry[["wemix_conditional"]]))
+      c0$wemix_conditional <- I(as.character(unlist(entry[["wemix_conditional"]])))
+    c0$nagq <- entry[["nagq"]]
+    c0$ports_only <- TRUE
+    c0$timing_oracles <- I("WeMix")
+  }
+  c0$reml <- identical(fam, "gaussian") && is.null(PORTS_ONLY[[name]])
+  if (!is.null(PORTS_ONLY[[name]])) {
+    c0$truth_why <- PORTS_ONLY[[name]]
+  } else if (identical(subdir, "empirical")) {
     c0$truth_why <- "empirical data; no generating parameter vector"
   } else if (!is.null(FIXTURE_TRUTH[[name]])) {
     c0$truth <- FIXTURE_TRUTH[[name]]
@@ -726,9 +778,11 @@ for (entry in old$datasets) {
   add_readin(entry, "empirical")
 }
 
-# 10a. Committed simulated fixtures that are curated rungs.
+# 10a. Committed simulated fixtures that are curated rungs, except those named
+# in FIXTURE_SKIPPED.
 for (entry in old$datasets) {
   if (!identical(entry[["source"]], "sim")) next
+  if (!is.null(FIXTURE_SKIPPED[[entry[["name"]]]])) next
   add_readin(entry, "simulated")
 }
 
@@ -760,6 +814,18 @@ add_readin(list(name = "sim_binomial_zerosd", family = "binomial",
 add_readin(list(name = "sim_entangled_pair_lmm", family = "gaussian",
                 factors = list("g"),
                 r_formula = "y ~ 1 + t + v + z + (1 | g)"),
+           "simulated")
+
+# 10d. The three-level survey cell of the port gates. Its CSV comes from
+# tools/prep/survey_cells.R, but it has no row in the crate's manifest: the
+# oracle tier holds three-level binomial fits to WeMix through svy3_bin_agq.
+# WeMix fits it on the conditional columns with cWeights = TRUE
+# (engines/wemix.R), as goldens_survey.R does.
+add_readin(list(name = "svy3_bin_int", family = "binomial",
+                factors = list("class", "school"),
+                r_formula = "y ~ x + (1 | class) + (1 | school)",
+                survey_weights = list("w1", "w2", "w3"), nagq = 13L,
+                wemix_conditional = list("c1", "c2", "c3")),
            "simulated")
 
 # ---- the pilot and fast sets -------------------------------------------------
@@ -881,7 +947,7 @@ FAST_FIXTURES <- c(
 # slope at the core point, eight random effects per group, and 30000-row crossed
 # fits. Chosen from locked-clock times to keep the whole set under a minute.
 # Two shapes are left out on purpose: a one-grouping cell with at most three
-# random effects gets an AGQ copy in step (8) below, so `q2s` is listed only for
+# random effects gets an AGQ copy in step (9) below, so `q2s` is listed only for
 # the arms whose AGQ copy already exists (no new cell without oracle fits), and
 # no 30000-row `int1` cell is listed for a non-gaussian family.
 FAST_SIZED <- c(
@@ -929,9 +995,11 @@ FAST_IDS <- unique(c(
     pick(function(c) identical(c$structure, "int1") && identical(c$family, "binomial") &&
       identical(c$regime, r))), ""),
   # (7) the sized cells above.
-  FAST_SIZED
+  FAST_SIZED,
+  # (8) the ports-only cells, so the release's `--fast` port runs gate them.
+  names(PORTS_ONLY)
 ))
-# (8) the nAGQ = AGQ_K copy of every fast cell adaptive quadrature can fit, so a
+# (9) the nAGQ = AGQ_K copy of every fast cell adaptive quadrature can fit, so a
 # timed run times each such cell under both Laplace and AGQ. The shape rule
 # mirrors the kernel's nagq > 1 gate (src/fit/common.rs, check_model_shape):
 # binomial / Poisson / NB / Gamma, one grouping factor, at most 3 random effects
@@ -984,9 +1052,9 @@ for (i in seq_along(cells))
 # final `data`, seed and truth included) except the id, `reml = false` and the
 # tag `ml` alone, so a twin joins neither the pilot nor the fast set. A fast
 # parent's twin reads the parent's data/fast/ CSV, the only one gen.R writes for
-# it. The DEV_REF cells have no twin (see DEV_REF).
+# it. The DEV_REF cells and the ports-only survey cells have no twin.
 for (c in Filter(function(c) c$family == "gaussian" && c$n_theta > 0 &&
-                   is.null(DEV_REF[[c$cell]]), cells)) {
+                   is.null(DEV_REF[[c$cell]]) && !isTRUE(c$ports_only), cells)) {
   c$cell <- paste0(c$cell, "_ml")
   c$reml <- FALSE
   c$tags <- I("ml")
@@ -1009,7 +1077,10 @@ stopifnot("an offset cell has no offset( ) term in r_formula" =
 stopifnot("a cell has neither truth nor truth_why" =
   all(vapply(cells, function(c) !is.null(c[["truth"]]) || !is.null(c[["truth_why"]]), TRUE)))
 stopifnot("a cell has no oracle at all" =
-  all(vapply(cells, function(c) length(c$oracles) > 0, TRUE)))
+  all(vapply(cells, function(c) isTRUE(c$ports_only) || length(c$oracles) > 0, TRUE)))
+stopifnot("PORTS_ONLY names other than the ports-only cells" =
+  identical(sort(vapply(Filter(function(c) isTRUE(c$ports_only), cells), `[[`, "", "cell")),
+            sort(names(PORTS_ONLY))))
 stopifnot("weights and weights_col are mutually exclusive" =
   all(vapply(cells, function(c) is.null(c[["weights"]]) || is.null(c[["weights_col"]]), TRUE)))
 stopifnot("no cell carries a max_fun field" =
@@ -1020,9 +1091,9 @@ stopifnot("no cell carries a max_fun field" =
 # Without this, a fixture drops out of the grid silently and the only symptom is
 # a smaller cell count nobody was counting.
 # A read-in AGQ copy and an ML twin carry their parent's truth, so only the
-# parents are checked.
+# parents are checked. A ports-only cell's truth_why comes from PORTS_ONLY.
 fixture_cells <- Filter(function(c) is.null(c$seed) && is.null(c$nagq) &&
-                          !("ml" %in% c$tags) &&
+                          !("ml" %in% c$tags) && !isTRUE(c$ports_only) &&
                           startsWith(c$data, "../data/simulated/"), cells)
 fx_ids <- vapply(fixture_cells, `[[`, "", "cell")
 in_truth <- fx_ids %in% names(FIXTURE_TRUTH)
@@ -1041,8 +1112,8 @@ stopifnot("NO_MLE names a cell that is not a no-truth fixture" =
 # would otherwise vanish silently the same way.
 stopifnot("DEV_REF names a cell that is not a no-truth fixture" =
   all(names(DEV_REF) %in% intersect(fx_ids, names(FIXTURE_NO_TRUTH))))
-stopifnot("FIXTURE_SKIPPED holds other than fourteen entries" =
-  length(FIXTURE_SKIPPED) == 14L)
+stopifnot("FIXTURE_SKIPPED holds other than twenty-eight entries" =
+  length(FIXTURE_SKIPPED) == 28L)
 for (sub in c("simulated", "empirical")) {
   stems <- sub("\\.csv$", "", list.files(file.path(here, "..", "data", sub), pattern = "\\.csv$"))
   used  <- unique(sub("\\.csv$", "", basename(vapply(cells, `[[`, "", "data"))))

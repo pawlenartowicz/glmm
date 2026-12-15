@@ -470,17 +470,37 @@ fn zerocorr_parses() {
     );
 }
 
-/// `||` and `zerocorr` take one grouping factor, not a nesting.
+/// `||` and `zerocorr` expand over each grouping of a nesting, as lme4's
+/// `expandDoubleVerts` does after `a/b` becomes `a + a:b`: every grouping
+/// crossed, the declared nest only for the exact `(1 | a/b)`.
 #[test]
-fn double_bar_on_nested_is_a_syntax_error() {
-    for f in [
-        "y ~ x + (1 + x || A/B)",
-        "y ~ x + (x || A/B)",
-        "y ~ x + zerocorr(1 + x | A/B)",
+fn double_bar_and_zerocorr_expand_over_a_nesting() {
+    let split = vec![
+        intercept("a"),
+        no_intercept("a", &["x"]),
+        intercept("a:b"),
+        no_intercept("a:b", &["x"]),
+    ];
+    for (f, want) in [
+        ("y ~ x + (1 + x || a/b)", split.clone()),
+        ("y ~ x + (x || a/b)", split),
+        (
+            "y ~ x + zerocorr(1 + x | a/b)",
+            vec![
+                RandomEffect::ZeroCorr {
+                    group: "a".into(),
+                    vars: vec!["x".into()],
+                    intercept: true,
+                },
+                RandomEffect::ZeroCorr {
+                    group: "a:b".into(),
+                    vars: vec!["x".into()],
+                    intercept: true,
+                },
+            ],
+        ),
     ] {
-        let err = parse(f).unwrap_err();
-        assert!(matches!(err, ParseError::Syntax { .. }), "{f}: {err:?}");
-        assert!(err.to_string().contains("A/B"), "{f}: {err}");
+        assert_eq!(parse(f).unwrap().random_effects, want, "{f}");
     }
 }
 
@@ -1098,39 +1118,143 @@ fn refusals_name_their_problem() {
     }
 }
 
-/// A grouping is one factor, `a:b` or `a/b`; only a random intercept takes
-/// the two-factor ones. The three-factor check runs first, so a slope on
-/// three factors gets the three-factor message.
+fn intercept(group: &str) -> RandomEffect {
+    RandomEffect::Intercept {
+        group: group.into(),
+        parent: None,
+    }
+}
+
+fn slope(group: &str, vars: &[&str]) -> RandomEffect {
+    RandomEffect::Slope {
+        group: group.into(),
+        vars: vars.iter().map(|v| v.to_string()).collect(),
+    }
+}
+
+fn no_intercept(group: &str, vars: &[&str]) -> RandomEffect {
+    RandomEffect::NoIntercept {
+        group: group.into(),
+        vars: vars.iter().map(|v| v.to_string()).collect(),
+    }
+}
+
+/// lme4's reading of a grouping spelling: `:` binds before `/`, and each `/`
+/// adds the next piece to the grouping before it, for any terms and any
+/// depth. Only the exact `(1 | a/b)` keeps a declared nest (`parent`).
 #[test]
-fn a_slope_on_two_factors_or_a_grouping_of_three_is_a_syntax_error() {
-    let slope = |term: &str, group: &str| {
-        format!(
-            "'{term}': a random slope on an interaction or nested grouping ('{group}') is not \
-             supported; only a random intercept, `(1 | a:b)` or `(1 | a/b)`"
-        )
+fn groupings_of_several_factors_expand_as_lme4() {
+    for (f, want) in [
+        (
+            "y ~ x + (x | a/b)",
+            vec![slope("a", &["x"]), slope("a:b", &["x"])],
+        ),
+        (
+            "y ~ x + (1 + x | a/b)",
+            vec![slope("a", &["x"]), slope("a:b", &["x"])],
+        ),
+        (
+            "y ~ x + (0 + x | a/b)",
+            vec![no_intercept("a", &["x"]), no_intercept("a:b", &["x"])],
+        ),
+        ("y ~ x + (1 + x | a:b)", vec![slope("a:b", &["x"])]),
+        (
+            "y ~ x + (1 | a/b/c)",
+            vec![intercept("a"), intercept("a:b"), intercept("a:b:c")],
+        ),
+        (
+            "y ~ x + (1 | a/b/c/d)",
+            vec![
+                intercept("a"),
+                intercept("a:b"),
+                intercept("a:b:c"),
+                intercept("a:b:c:d"),
+            ],
+        ),
+        ("y ~ x + (1 | a:b:c)", vec![intercept("a:b:c")]),
+        (
+            "y ~ x + (1 | a:b/c)",
+            vec![intercept("a:b"), intercept("a:b:c")],
+        ),
+        (
+            "y ~ x + (1 | a/b:c)",
+            vec![intercept("a"), intercept("a:b:c")],
+        ),
+        (
+            "y ~ x + (1 | a/b)",
+            vec![
+                intercept("a"),
+                RandomEffect::Intercept {
+                    group: "a:b".into(),
+                    parent: Some("a".into()),
+                },
+            ],
+        ),
+    ] {
+        assert_eq!(parse(f).unwrap().random_effects, want, "{f}");
+    }
+}
+
+/// The declared nest of `(1 | a/b)` sorts first, wherever it is written; any
+/// other chain keeps formula order.
+#[test]
+fn the_declared_nest_stays_first_and_other_chains_keep_formula_order() {
+    let groups = |f: &str| -> Vec<String> {
+        parse(f)
+            .unwrap()
+            .random_effects
+            .iter()
+            .map(|re| match re {
+                RandomEffect::Intercept { group, .. }
+                | RandomEffect::Slope { group, .. }
+                | RandomEffect::NoIntercept { group, .. }
+                | RandomEffect::ZeroCorr { group, .. } => group.clone(),
+            })
+            .collect()
     };
-    for (f, term, group) in [
-        ("y ~ x + (1 + x | a:b)", "(1+x|a:b)", "a:b"),
-        ("y ~ x + (x | a:b)", "(x|a:b)", "a:b"),
-        ("y ~ x + (0 + x | a:b)", "(0+x|a:b)", "a:b"),
-        ("y ~ x + (1 + x | a/b)", "(1+x|a/b)", "a/b"),
-        ("y ~ x + (x | a/b)", "(x|a/b)", "a/b"),
-        ("y ~ x + (1 + log(x) | a:b)", "(1+log(x)|a:b)", "a:b"),
+    assert_eq!(groups("y ~ (1|g) + (1|a/b)"), ["a", "a:b", "g"]);
+    assert_eq!(groups("y ~ (1|g) + (1|a/b/c)"), ["g", "a", "a:b", "a:b:c"]);
+}
+
+/// The response as a term on the right-hand side is refused: as a main
+/// effect, in an interaction and as a random slope. A transform of it is a
+/// different term, and a `cbind()` response names no single column.
+#[test]
+fn the_response_on_the_right_hand_side_is_a_syntax_error() {
+    for f in [
+        "y ~ y",
+        "y ~ x + y + (1 | g)",
+        "y ~ x:y",
+        "y ~ x + (y | g)",
+        "y ~ x + (0 + y | g)",
     ] {
-        assert_eq!(parse(f), syntax_error(0, &slope(term, group)), "{f}");
+        assert!(
+            matches!(parse(f), Err(ParseError::Syntax { ref msg, .. }) if msg.contains("response 'y'")),
+            "{f}: {:?}",
+            parse(f)
+        );
     }
-    let three =
-        |term: &str| format!("'{term}': a grouping takes at most two factors (`a:b` or `a/b`)");
-    for (f, term) in [
-        ("y ~ x + (1 | a/b/c)", "(1|a/b/c)"),
-        ("y ~ x + (1 | a:b:c)", "(1|a:b:c)"),
-        ("y ~ x + (1 | a:b/c)", "(1|a:b/c)"),
-        ("y ~ x + (1 + x | a/b/c)", "(1+x|a/b/c)"),
+    for f in ["y ~ log(y)", "cbind(s, f) ~ s"] {
+        assert!(parse(f).is_ok(), "{f}");
+    }
+}
+
+/// A grouping is column names joined by `:` or `/`; an empty piece is a
+/// syntax error in every random-effect form.
+#[test]
+fn malformed_groupings_are_syntax_errors() {
+    for f in [
+        "y ~ x + (1 | a//b)",
+        "y ~ x + (1 | a/)",
+        "y ~ x + (1 | /a)",
+        "y ~ x + (1 | a:)",
+        "y ~ x + (x || a/)",
     ] {
-        assert_eq!(parse(f), syntax_error(0, &three(term)), "{f}");
-    }
-    for f in ["y ~ x + (1 | a/b)", "y ~ x + (1 | a:b)"] {
-        assert!(parse(f).is_ok(), "{f}: {:?}", parse(f));
+        assert!(
+            matches!(parse(f), Err(ParseError::Syntax { .. })),
+            "{f}: {:?}",
+            parse(f)
+        );
     }
 }
 

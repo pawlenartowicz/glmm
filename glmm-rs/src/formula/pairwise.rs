@@ -670,7 +670,11 @@ fn z_test(beta: &[f64], vcov: &[Vec<f64>], aliased: &[bool], l: &[f64]) -> Test 
             notes,
         };
     }
-    let kept: Vec<usize> = (0..l.len()).filter(|&j| !aliased[j]).collect();
+    // Only the columns `l` touches: a NaN `vcov` row outside a restricted
+    // `se_for` must not reach the sum through a zero weight.
+    let kept: Vec<usize> = (0..l.len())
+        .filter(|&j| !aliased[j] && l[j] != 0.0)
+        .collect();
     let estimate: f64 = kept.iter().map(|&j| l[j] * beta[j]).sum();
     let var: f64 = kept
         .iter()

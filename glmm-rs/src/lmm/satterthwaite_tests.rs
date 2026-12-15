@@ -2,7 +2,7 @@
 //! balanced one-way design, the small-θ̂ designs' closed forms, `C` against
 //! `Fit::vcov`, and the assembly's failure path. Then the gates: the exact
 //! pass against the value route on the same fits, the value route's step
-//! sweep that pins [`ETA`] and [`DF_FD_REL`], dense against sparse and QR
+//! sweep at [`ETA`], dense against sparse and QR
 //! against Gram at one θ, the invariances, and the boundary cases (the
 //! canonical correlation boundary, a wide block pinned without
 //! canonicalization).
@@ -13,7 +13,11 @@ use super::{
 };
 #[cfg(feature = "formula")]
 use super::{restore_response, shift_response, ETA};
-use crate::fit::common_tests::{lcg, sim_clustered};
+#[cfg(feature = "formula")]
+use crate::fit::common_tests::{assert_abs, assert_no_se_on_scale};
+use crate::fit::common_tests::{
+    assert_exact, assert_exact_on_scale, assert_no_se, lcg, sim_clustered,
+};
 use crate::fit::fit_keep_workspace;
 use crate::fit::SizedSpec;
 #[cfg(feature = "formula")]
@@ -26,23 +30,6 @@ use crate::test_support::intercept_only_spec;
 use crate::SeFor;
 use crate::{Data, Family, Fit, FitOptions, GroupIds, ModelSpec, ReStructure};
 use faer::Mat;
-
-/// Two routes to the same df that differ only in rounding: `C` read off the
-/// mapped factor against `C` read off the unmapped one through `M = B·U⁻¹`,
-/// amplified by the `1/(2h)` of the central difference (about `1e-15/ETA`).
-#[cfg(feature = "formula")]
-const ROUTE_REL: f64 = 1e-9;
-
-/// `df_fd_rel` in `validation/grid/tol.R` (`TOL_INFERENCE`): the value route's
-/// finite-difference band on a df, measured by
-/// `formula_gates::step_sweep_is_flat_at_eta`.
-/// Change together.
-#[cfg(feature = "formula")]
-pub(crate) const DF_FD_REL: f64 = 4e-5;
-
-fn rel(got: f64, want: f64) -> f64 {
-    (got - want).abs() / want.abs()
-}
 
 /// Every coefficient's df, each checked to lie in `(0, ν]` (gate 5).
 fn coef_df_in_range(st: &SatterthwaiteState) -> Vec<f64> {
@@ -173,18 +160,12 @@ fn balanced_one_way_intercept_df_is_k_minus_one() {
         let groupings = ws.kernel.groupings();
         let mut scratch = vec![0.0; groupings.re_map_scratch_len()];
         groupings.theta_caller_to_design(&mut theta, &mut scratch, map);
-        let at_reml = coef_df_in_range(&pass_at(ws, &theta, map, units))[0];
-        assert!(
-            rel(at_reml, (K - 1) as f64) <= 1e-6,
-            "df at the analytic θ̂ {at_reml}"
-        );
+        let at_reml = coef_df_in_range(&pass_at(ws, &theta, map, units));
+        assert_exact(&at_reml, &[(K - 1) as f64], 1.0, "df at the analytic θ̂");
         // The fitted θ̂ is within RHO_END = 1e-6 of it, which moves df at first
         // order.
-        let at_fit = coef_df_in_range(&pass(ws, map, units))[0];
-        assert!(
-            rel(at_fit, (K - 1) as f64) <= 1e-5,
-            "df at the fitted θ̂ {at_fit}"
-        );
+        let at_fit = coef_df_in_range(&pass(ws, map, units));
+        assert_no_se(&at_fit, &[(K - 1) as f64], "df at the fitted θ̂");
     });
 }
 
@@ -335,18 +316,16 @@ fn state_c_matches_fit_vcov() {
             assert_eq!(st.route, DerivRoute::Exact);
             assert_eq!((st.dropped, st.negative), (0, 0), "an interior fit");
             // τ̂ is on the scale the fit reports σ̂² (the weight scale undone).
-            assert!(rel(st.tau, fit.dispersion) <= 1e-12, "τ̂ {}", st.tau);
+            assert_exact(&[st.tau], &[fit.dispersion], 1.0, "τ̂");
+            let v = fit.vcov();
+            let (mut got, mut scale) = (vec![], vec![]);
             for a in 0..p {
                 for b in 0..p {
-                    let want = fit.vcov()[a * p + b];
-                    let scale = (fit.vcov()[a * p + a] * fit.vcov()[b * p + b]).sqrt();
-                    assert!(
-                        (st.c[(a, b)] - want).abs() <= 1e-12 * scale,
-                        "weighted {weighted}: C[{a},{b}] {} against vcov {want}",
-                        st.c[(a, b)]
-                    );
+                    got.push(st.c[(a, b)]);
+                    scale.push((v[a * p + a] * v[b * p + b]).sqrt());
                 }
             }
+            assert_exact_on_scale(&got, v, &scale, &format!("weighted {weighted}: C vs vcov"));
         });
     }
 }
@@ -418,16 +397,18 @@ fn assemble_two_coordinates_matches_closed_form() {
         assert!(!st.is_failed());
         assert_eq!((st.dropped, st.negative), (0, 0));
         for (i, row) in h_inv.iter().enumerate() {
-            for (j, &hij) in row.iter().enumerate() {
-                let a = st.a_eff[(i, j)];
-                assert!((a - 2.0 * hij).abs() <= 1e-12, "A_eff[{i},{j}] {a}");
-            }
+            let a: Vec<f64> = (0..2).map(|j| st.a_eff[(i, j)]).collect();
+            let want: Vec<f64> = row.iter().map(|h| 2.0 * h).collect();
+            assert_exact(&a, &want, 1.0, &format!("H {hess:?}: A_eff row {i}"));
             assert_eq!((st.a_eff[(i, 2)], st.a_eff[(2, i)]), (0.0, 0.0));
         }
-        assert!((st.a_eff[(2, 2)] - 0.2).abs() <= 1e-15);
-        for (k, (df, w)) in coef_df_in_range(&st).iter().zip(want).enumerate() {
-            assert!(rel(*df, w) <= 1e-12, "H {hess:?}: df[{k}] {df} against {w}");
-        }
+        assert_exact(&[st.a_eff[(2, 2)]], &[0.2], 1.0, "A_eff[2,2]");
+        assert_exact(
+            &coef_df_in_range(&st),
+            &want,
+            1.0,
+            &format!("H {hess:?}: df"),
+        );
     }
 }
 
@@ -452,13 +433,13 @@ fn assemble_nonfinite_point_gives_nan_df() {
 // ---------------------------------------------------------------------------
 
 /// Gate 5 on a dense and a sparse route: rescaling a slope covariate by 10³
-/// refits the same model, and every df stays within the route's band of
-/// `src/fit/standardize_tests.rs::unit_invariance_on_every_route` (1e-6 dense,
-/// 1e-4 sparse; measured 2026-10-11: 2.7e-7 and 3.5e-6, the refit's θ̂ moving
-/// within the search's tolerance). With every coordinate pinned the pass
-/// returns ν exactly. The dense fixture is that test's `lmm_dense` (a `q = 2`
-/// block whose fit is on the correlation boundary), the sparse one its
-/// `lmm_sparse` (a crossed `q = 5` block beside a `q = 2` primary).
+/// refits the same model, a twin fit whose θ̂ moves within the search's
+/// tolerance, so every df is a searched quantity. With every coordinate pinned
+/// the pass returns ν exactly. The dense fixture is
+/// `src/fit/standardize_tests.rs::unit_invariance_on_every_route`'s
+/// `lmm_dense` (a `q = 2` block whose fit is on the correlation boundary), the
+/// sparse one its `lmm_sparse` (a crossed `q = 5` block beside a `q = 2`
+/// primary).
 #[test]
 fn slope_rescale_keeps_df_and_all_pinned_gives_nu() {
     let (x, y, ids, _) = sim_clustered(include_str!(
@@ -487,9 +468,7 @@ fn slope_rescale_keeps_df_and_all_pinned_gives_nu() {
         family: Family::Gaussian,
         ..model
     };
-    for (sparse, band, (x, y, p, model, ids)) in
-        [(false, 1e-6, dense), (true, 1e-4, (x, y, p, model, ids))]
-    {
+    for (sparse, (x, y, p, model, ids)) in [(false, dense), (true, (x, y, p, model, ids))] {
         let n = y.len();
         let df_at = |scale: f64| {
             let mut x = x.clone();
@@ -516,12 +495,11 @@ fn slope_rescale_keeps_df_and_all_pinned_gives_nu() {
             df
         };
         let (base, scaled) = (df_at(1.0), df_at(1e3));
-        for (i, (&s, &b)) in scaled.iter().zip(&base).enumerate() {
-            assert!(
-                rel(s, b) <= band,
-                "sparse {sparse}: df[{i}] {s} against {b}"
-            );
-        }
+        assert_no_se(
+            &scaled,
+            &base,
+            &format!("sparse {sparse}: df, x1·1e3 vs x1"),
+        );
     }
 }
 
@@ -544,18 +522,6 @@ mod formula_gates {
 
     /// The step sweep of gate 3, [`ETA`] its third step.
     const SWEEP: [f64; 4] = [3e-5, 1e-4, 3e-4, 1e-3];
-
-    /// The band of `dense_and_sparse_kernels_agree` on the exact pass, two
-    /// exact passes that differ only in rounding: twice the largest measured
-    /// gap, rounded up to one significant figure (measured 2026-11-21,
-    /// x86_64: 8.7e-14, the design with 150 crossed levels).
-    const DENSE_SPARSE_REL: f64 = 2e-13;
-
-    /// The band of `qr_pass_df_match_the_gram_pass`, two exact passes that
-    /// differ only in rounding: twice the largest measured gap, rounded up to
-    /// one significant figure (measured 2026-11-22, plain wasm32-wasip1:
-    /// 2.7e-14, `nest2` df[0]; x86_64: 3.9e-15).
-    const QR_GRAM_REL: f64 = 6e-14;
 
     /// The pass's `collect` on the value route at the step factor `eta`, or
     /// with `exact` on the exact pass where it covers the kernel.
@@ -948,22 +914,29 @@ mod formula_gates {
     /// block maximum 1e-3 `[29, 29]`. Both hold exactly at the REML optimum of
     /// these balanced designs (the between-group estimate is the sample
     /// covariance, Wishart on `K − 1` df). At the generating θ̂ mapped into
-    /// kernel units the band is 1e-9 relative: the exact terms cancel by
-    /// about `4KM/H_p ≈ 1e3`, so the round-off is about `1e3·ε`. At the fitted
-    /// θ̂ the band is 1e-2: the df move at first order with θ̂ (θ̂ × 1.001
-    /// moves them by 1e-3 relative), and the search stops within about
-    /// `RHO_END` = 1e-6 of θ̂ = 1e-3, a relative 1e-3.
+    /// kernel units the pass is exact: the exact terms cancel by about
+    /// `4KM/H_p ≈ 1e3`, so the round-off is about `1e3·ε`. At the fitted θ̂
+    /// the one-way df take the no-SE class band, and the slope block's
+    /// `FITTED_SMALL_THETA_DF_REL`.
     #[test]
     fn small_theta_df_match_the_closed_form() {
         const K: f64 = 30.0;
         const N: f64 = 30_000.0;
-        let mut failures = vec![];
-        for (name, theta, want) in [
-            ("one-way θ 1e-3", &[1e-3][..], [K - 1.0, N - K - 1.0]),
+        /// The slope block's band at the fitted θ̂, from the search's
+        /// resolution rather than the class band. The df move at first order
+        /// with θ̂ (θ̂ × 1.001 moves them by 1e-3 relative), and `RHO_END` =
+        /// 1e-6, BOBYQA's target resolution on each θ entry, is a relative
+        /// error of `RHO_END/θ_i` per entry; summed over the block's three
+        /// entries, 1e-6·(1/1e-3 + 1/3e-4 + 1/5e-4) = 6.3e-3, rounded up. The
+        /// one-way design's single entry at 1e-3 stays inside the class band.
+        const FITTED_SMALL_THETA_DF_REL: f64 = 1e-2;
+        for (name, theta, want, fitted_band) in [
+            ("one-way θ 1e-3", &[1e-3][..], [K - 1.0, N - K - 1.0], None),
             (
                 "slope block max 1e-3",
                 &[1e-3, 3e-4, 5e-4][..],
                 [K - 1.0, K - 1.0],
+                Some(FITTED_SMALL_THETA_DF_REL),
             ),
         ] {
             let (table, formula) = small_theta_shape(theta, 811_003);
@@ -976,26 +949,26 @@ mod formula_gates {
                 let root_s = units.s().sqrt();
                 th.iter_mut().for_each(|t| *t *= root_s);
                 let st = pass_at(ws, &th, map, units);
+                assert_eq!(st.route, DerivRoute::Exact, "{name}");
                 let at_closed = coef_df_in_range(&st);
+                assert_exact(
+                    &at_closed,
+                    &want,
+                    1.0,
+                    &format!("{name} at the closed-form θ̂"),
+                );
                 let at_fit = coef_df_in_range(&pass(ws, map, units));
-                for (at, df, band) in [
-                    ("closed-form θ̂", &at_closed, 1e-9),
-                    ("fitted θ̂", &at_fit, 1e-2),
-                ] {
-                    for (i, (&d, &w)) in df.iter().zip(&want).enumerate() {
-                        let r = rel(d, w);
-                        eprintln!(
-                            "SMALL-THETA {name} {at} ({:?} route): df[{i}] {d} closed form {w} rel {r:.2e} band {band:e}",
-                            st.route
-                        );
-                        if r > band {
-                            failures.push(format!("{name} at the {at}: df[{i}] {d} against {w} (rel {r:.2e} > {band:e})"));
-                        }
+                let what = format!("{name} at the fitted θ̂: df / closed form");
+                match fitted_band {
+                    None => assert_no_se(&at_fit, &want, &what),
+                    Some(band) => {
+                        let ratio: Vec<f64> =
+                            at_fit.iter().zip(&want).map(|(d, w)| d / w).collect();
+                        assert_abs(&ratio, &[1.0; 2], band, &what);
                     }
                 }
             });
         }
-        assert!(failures.is_empty(), "{failures:#?}");
     }
 
     /// A balanced two-way crossed design `y ~ 1 + (1 | a) + (1 | b)`, `A = 20`
@@ -1074,9 +1047,8 @@ mod formula_gates {
     /// its level size `M·B` = 1200 (`M·B·θ̂²` = 1.2e-3, as the one-way design
     /// of `small_theta_df_match_the_closed_form`). On the dense kernel (the
     /// fit's own, `a` crossed) and the sparse kernel (fitted on the design as
-    /// given, so its θ̃ is the caller's, with `a` its primary and `b` crossed),
-    /// with the bands of the one-way design: 1e-9 at the closed-form θ̂, 1e-2
-    /// at the fitted θ̂.
+    /// given, so its θ̃ is the caller's, with `a` its primary and `b` crossed):
+    /// exact at the closed-form θ̂, a searched quantity at the fitted θ̂.
     #[test]
     fn two_way_crossed_df_match_the_closed_form() {
         let (theta_a, theta_b) = (1e-3, 0.5);
@@ -1084,17 +1056,17 @@ mod formula_gates {
         let want = (ms_a + ms_b - ms_e).powi(2)
             / (ms_a * ms_a / 19.0 + ms_b * ms_b / 29.0 + ms_e * ms_e / df_e);
         let formula = "y ~ 1 + (1 | a) + (1 | b)";
-        let mut failures = vec![];
-        let mut check = |kernel: &str, at: &str, df: f64, band: f64, route: DerivRoute| {
-            let r = rel(df, want);
-            eprintln!(
-                "TWO-WAY {kernel} {at} ({route:?} route): df {df} closed form {want} rel {r:.2e} band {band:e}"
-            );
+        let check = |kernel: &str, fitted: bool, df: f64, route: DerivRoute| {
             assert_eq!(route, DerivRoute::Exact, "{kernel}");
-            if r > band {
-                failures.push(format!(
-                    "{kernel} at the {at}: df {df} against {want} (rel {r:.2e} > {band:e})"
-                ));
+            if fitted {
+                assert_no_se(&[df], &[want], &format!("{kernel} at the fitted θ̂"));
+            } else {
+                assert_exact(
+                    &[df],
+                    &[want],
+                    1.0,
+                    &format!("{kernel} at the closed-form θ̂"),
+                );
             }
         };
         with_formula_fit(formula, &table, |fit, ws, map, units| {
@@ -1113,21 +1085,9 @@ mod formula_gates {
             let root_s = units.s().sqrt();
             th.iter_mut().for_each(|t| *t *= root_s);
             let st = pass_at(ws, &th, map, units);
-            check(
-                "dense",
-                "closed-form θ̂",
-                coef_df_in_range(&st)[0],
-                1e-9,
-                st.route,
-            );
+            check("dense", false, coef_df_in_range(&st)[0], st.route);
             let st = pass(ws, map, units);
-            check(
-                "dense",
-                "fitted θ̂",
-                coef_df_in_range(&st)[0],
-                1e-2,
-                st.route,
-            );
+            check("dense", true, coef_df_in_range(&st)[0], st.route);
         });
         // `both_kernels` keeps the formula's order: `a` is its primary.
         let (_, mut sparse) = both_kernels(&table, formula);
@@ -1143,13 +1103,7 @@ mod formula_gates {
             ColumnScaling::IDENTITY,
             Units::IDENTITY,
         );
-        check(
-            "sparse",
-            "closed-form θ̂",
-            coef_df_in_range(&st)[0],
-            1e-9,
-            st.route,
-        );
+        check("sparse", false, coef_df_in_range(&st)[0], st.route);
         let theta = sparse.theta.clone();
         let st = pass_at(
             &mut sparse,
@@ -1157,14 +1111,7 @@ mod formula_gates {
             ColumnScaling::IDENTITY,
             Units::IDENTITY,
         );
-        check(
-            "sparse",
-            "fitted θ̂",
-            coef_df_in_range(&st)[0],
-            1e-2,
-            st.route,
-        );
-        assert!(failures.is_empty(), "{failures:#?}");
+        check("sparse", true, coef_df_in_range(&st)[0], st.route);
     }
 
     /// The step sweep's fixtures, `(name, table, formula)`, in the order of
@@ -1237,7 +1184,7 @@ mod formula_gates {
         v
     }
 
-    /// Gate 3: the df is flat in the step at [`ETA`], the band [`DF_FD_REL`].
+    /// Gate 3: the df is flat in the step at [`ETA`], an FD quantity.
     ///
     /// Each fixture is fitted, then its df computed at the fitted θ̂ with every
     /// step of [`SWEEP`]. The spread between two steps is the largest relative
@@ -1272,11 +1219,7 @@ mod formula_gates {
     /// which the response shift cannot remove (sim_dynrange_lmm,
     /// sim_nested_crossed_mix); above it truncation grows as η². So `ETA = 3e-4`,
     /// the lower step of that pair, and the gate is the spread over the pair.
-    /// `DF_FD_REL = 4e-5` is the house rule (twice the maximum, rounded up to one
-    /// significant figure) on the largest spread here, 1.9e-5
-    /// (sim_nested_crossed_mix); the largest df gap of `exact_pass_agrees_with_value_route`,
-    /// 1.75e-5 on plain wasm32-wasip1 (2026-11-22), is below it. As a
-    /// diagnostic only, Richardson extrapolation from
+    /// As a diagnostic only, Richardson extrapolation from
     /// the steps 5e-4 and 1e-3 puts the error of the df at 3e-4 at 1.8e-5 or below
     /// on every fixture (sim_nested_crossed_mix), against 1.9e-5 at 1e-3 (q3s
     /// near-zero).
@@ -1299,36 +1242,10 @@ mod formula_gates {
                     })
                     .collect();
                 assert_eq!(bits(&df[2]), bits(&coef_df_in_range(&st)), "{name}");
-                for (i, (&at, &up)) in df[2].iter().zip(&df[3]).enumerate() {
-                    assert!(
-                        rel(up, at) <= DF_FD_REL,
-                        "{name}: df[{i}] {at} at η = {}, {up} at {}",
-                        SWEEP[2],
-                        SWEEP[3]
-                    );
-                }
+                assert_no_se(&df[3], &df[2], &format!("{name}: df at η = 1e-3 vs at ETA"));
             });
         }
     }
-
-    /// The fixture whose `H_p` is not compared, because the value route's own
-    /// round-off puts an entry outside the band: on `cross6 near-zero` the primary
-    /// coordinate is θ̃ = 0.072, and its curvature at the step `ETA·θ̃` is off
-    /// by 4.3e-4 (REML) and 3.6e-4 (ML) relative. The exact `H_00` 8.908827 is
-    /// what the value route converges to at larger steps (8.908848 at η =
-    /// 3e-3, a truncation error of 2.3e-6), while the round-off grows as the
-    /// step shrinks (8.904981 at η = 3e-4, 8.899516 at 1e-4, 8.732160 at
-    /// 3e-5); measured 2026-11-21, x86_64. Its df agree within the band.
-    const H_VALUE_ROUNDOFF: &str = "cross6 near-zero";
-
-    /// The band on `H_p` entries in `exact_pass_agrees_with_value_route`: twice
-    /// the largest measured gap, rounded up to one significant figure (measured
-    /// 2026-11-22, plain wasm32-wasip1: 2.2e-5, `sim_nested_crossed_mix` ML
-    /// H[0,0]; x86_64: 1.8e-5). The gap is the value route's round-off at
-    /// `ETA`: on that entry 1.1e-5 on x86_64 and 2.2e-5 on plain wasm32,
-    /// falling to 2.6e-6 and 1.6e-6 at η = 1e-3; from η = 3e-3 up only the
-    /// truncation error remains, equal on both targets (1.26e-5 at 3e-3).
-    const H_FD_REL: f64 = 5e-5;
 
     /// The exact pass against the value route at the fitted θ̂, each under
     /// REML and ML: on the per-group fixtures and the step sweep's fixtures
@@ -1339,21 +1256,13 @@ mod formula_gates {
     /// factor), `cross4` (a dense tail, 90 crossed levels) and a design with
     /// 150 crossed levels (the sparse kernel's fill-reducing tail), and
     /// `sim_nested_crossed_mix` with a slope on `c1` (a nested child on the
-    /// sparse kernel). Every df
-    /// within [`DF_FD_REL`] of the value route's, and every entry `(i, j)` of
-    /// `H_p` within [`H_FD_REL`]`·√(H_ii·H_jj)` of it, except on
-    /// [`H_VALUE_ROUNDOFF`]. The value route's own error is the limit:
-    /// `step_sweep_is_flat_at_eta` measured its df error into [`DF_FD_REL`]. Fits with no
-    /// free coordinate are not compared; the count of compared fits is pinned.
-    /// Measured 2026-11-21 (x86_64), the largest over the 56 fits: df 1.7e-5
-    /// and, outside [`H_VALUE_ROUNDOFF`], `H_p` 1.8e-5, both on
-    /// `sim_nested_crossed_mix` with the slope (sparse kernel); plain
-    /// wasm32-wasip1 (2026-11-22): df 1.75e-5 (`sim_dynrange_lmm` REML) and
-    /// `H_p` 2.2e-5 (`sim_nested_crossed_mix` ML).
+    /// sparse kernel). The value route is a finite difference, so every df and
+    /// every entry `(i, j)` of `H_p`, on the scale `√(H_ii·H_jj)`, is an FD
+    /// quantity against the exact pass's. Fits with no free coordinate are not
+    /// compared; the count of compared fits is pinned.
     #[test]
     fn exact_pass_agrees_with_value_route() {
-        let (mut compared, mut worst_df, mut worst_h) =
-            (0usize, (0.0f64, String::new()), (0.0f64, String::new()));
+        let mut compared = 0usize;
         let mut check = |name: &str, ws: &mut LmmWorkspace, map: &ColumnScaling, units: &Units| {
             let theta = ws.theta.clone();
             let exact = collect_eta(ws, &theta, map, units, ETA, true);
@@ -1367,35 +1276,20 @@ mod formula_gates {
             let (st, sv) = (assemble(&exact), assemble(&value));
             assert_eq!((st.route, sv.route), (DerivRoute::Exact, DerivRoute::Value));
             let (de, dv) = (coef_df_in_range(&st), coef_df_in_range(&sv));
-            for (i, (&e, &v)) in de.iter().zip(&dv).enumerate() {
-                let r = rel(e, v);
-                if r > worst_df.0 {
-                    worst_df = (r, format!("{name} df[{i}]"));
-                }
-                assert!(r <= DF_FD_REL, "{name}: df[{i}] {e} exact, {v} value");
-            }
+            assert_no_se(&dv, &de, &format!("{name}: df, value vs exact"));
             let (he, hv) = (hessian(&exact), hessian(&value));
             let n = hv.nrows();
             assert_eq!(n, he.nrows(), "{name}");
-            let h_compared = !name.starts_with(H_VALUE_ROUNDOFF);
-            if h_compared {
-                for i in 0..n {
-                    for j in 0..n {
-                        let scale = (hv[(i, i)] * hv[(j, j)]).abs().sqrt();
-                        let r = (he[(i, j)] - hv[(i, j)]).abs() / scale;
-                        if r > worst_h.0 {
-                            worst_h = (r, format!("{name} H[{i},{j}]"));
-                        }
-                        assert!(
-                            r <= H_FD_REL,
-                            "{name}: H[{i},{j}] {} exact, {} value",
-                            he[(i, j)],
-                            hv[(i, j)]
-                        );
-                    }
+            let (mut got, mut want, mut scale) = (vec![], vec![], vec![]);
+            for i in 0..n {
+                for j in 0..n {
+                    got.push(hv[(i, j)]);
+                    want.push(he[(i, j)]);
+                    scale.push((hv[(i, i)] * hv[(j, j)]).abs().sqrt());
                 }
             }
-            eprintln!("EXACT-VALUE {name}: compared, n_free {n}, H_p compared {h_compared}");
+            assert_no_se_on_scale(&got, &want, &scale, &format!("{name}: H_p, value vs exact"));
+            eprintln!("EXACT-VALUE {name}: compared, n_free {n}");
             compared += 1;
         };
         let mut fixtures = per_group_fixtures();
@@ -1452,10 +1346,6 @@ mod formula_gates {
             &mut ws,
             ColumnScaling::IDENTITY,
             Units::IDENTITY,
-        );
-        eprintln!(
-            "EXACT-VALUE largest gaps: df {:.2e} ({}), H {:.2e} ({}); {compared} fits compared",
-            worst_df.0, worst_df.1, worst_h.0, worst_h.1
         );
         assert_eq!(compared, 56, "fits compared");
     }
@@ -1576,12 +1466,11 @@ mod formula_gates {
     /// Gate 4: on the designs of [`sparse_fixtures`] (`q2s`, `cross4` and 150
     /// crossed levels, the last on the sparse kernel's fill-reducing tail) the
     /// two kernels run the pass at one shared θ, the dense fit's: the two
-    /// exact passes give every df within [`DENSE_SPARSE_REL`], and the two
-    /// value routes within the value band [`DF_FD_REL`]. Their deviances agree
-    /// to round-off there first, so the two hold the same design.
+    /// exact passes give the same df to round-off, and the two value routes,
+    /// finite differences, agree as FD quantities. Their deviances agree to
+    /// round-off there first, so the two hold the same design.
     #[test]
     fn dense_and_sparse_kernels_agree() {
-        let mut worst = 0.0f64;
         for (name, table, formula) in sparse_fixtures() {
             let (mut dense, mut sparse) = both_kernels(&table, &formula);
             let theta = dense.theta.clone();
@@ -1589,14 +1478,13 @@ mod formula_gates {
                 dense.kernel.deviance(&theta),
                 sparse.kernel.deviance(&theta),
             );
-            assert!(
-                rel(fs, fd) <= 1e-12,
-                "{name}: deviance {fd} dense, {fs} sparse"
+            assert_exact(
+                &[fs],
+                &[fd],
+                1.0,
+                &format!("{name}: deviance, sparse vs dense"),
             );
-            for (route, band) in [
-                (DerivRoute::Exact, DENSE_SPARSE_REL),
-                (DerivRoute::Value, DF_FD_REL),
-            ] {
+            for route in [DerivRoute::Exact, DerivRoute::Value] {
                 let on = |ws: &mut LmmWorkspace| {
                     let st = match route {
                         DerivRoute::Exact => {
@@ -1610,22 +1498,13 @@ mod formula_gates {
                     coef_df_in_range(&st)
                 };
                 let (want, got) = (on(&mut dense), on(&mut sparse));
-                for (i, (&g, &w)) in got.iter().zip(&want).enumerate() {
-                    let r = rel(g, w);
-                    eprintln!(
-                        "DENSE-SPARSE {name} {route:?}: df[{i}] sparse {g} dense {w} rel {r:.2e}"
-                    );
-                    if route == DerivRoute::Exact {
-                        worst = worst.max(r);
-                    }
-                    assert!(
-                        r <= band,
-                        "{name}: df[{i}] {g} sparse, {w} dense ({route:?})"
-                    );
+                let what = format!("{name}: df, sparse vs dense ({route:?})");
+                match route {
+                    DerivRoute::Exact => assert_exact(&got, &want, 1.0, &what),
+                    DerivRoute::Value => assert_no_se(&got, &want, &what),
                 }
             }
         }
-        eprintln!("DENSE-SPARSE largest exact gap {worst:.2e}");
     }
 
     /// The tail width: a design with `EXACT_TAIL_MAX` crossed levels takes the
@@ -1717,10 +1596,11 @@ mod formula_gates {
                 llt.solve_in_place(x.as_mut());
                 let ghg: f64 = (0..n).map(|k| g[k] * x[(k, 0)]).sum();
                 let want = v * v / (ghg + v * v / st.nu);
-                assert!(
-                    rel(df[t], want) <= ROUTE_REL,
-                    "coefficient {t}: df {} against {want}",
-                    df[t]
+                assert_exact(
+                    &df[t..=t],
+                    &[want],
+                    1.0,
+                    &format!("coefficient {t}: df vs the hand stencil"),
                 );
             }
         });
@@ -1815,11 +1695,10 @@ mod formula_gates {
     }
 
     /// The exact pass on the QR kernel gives the Gram kernel's df at the same
-    /// θ̂ within [`QR_GRAM_REL`] (`q2s`, random slopes on the primary, and
+    /// θ̂ to round-off (`q2s`, random slopes on the primary, and
     /// `nest2`, a nested intercept under the primary one).
     #[test]
     fn qr_pass_df_match_the_gram_pass() {
-        let mut worst = 0.0f64;
         for (name, q, nested) in [("q2s", &[2][..], false), ("nest2", &[1, 1][..], true)] {
             let (table, formula) = speed_shape(q, nested, false, 811_001);
             let lo = lower(&formula, &table, Family::Gaussian).expect("the fixture lowers");
@@ -1840,19 +1719,8 @@ mod formula_gates {
             let qr = st.coef_df();
             assert_eq!(qr.len(), lo.p);
             assert_eq!(gram.len(), qr.len());
-            for (t, (&q, &g)) in qr.iter().zip(&gram).enumerate() {
-                eprintln!(
-                    "QR-GRAM {name}: df[{t}] QR {q} Gram {g} rel {:.2e}",
-                    rel(q, g)
-                );
-                worst = worst.max(rel(q, g));
-                assert!(
-                    rel(q, g) <= QR_GRAM_REL,
-                    "{name}: coefficient {t}: QR df {q} against Gram {g}"
-                );
-            }
+            assert_exact(&qr, &gram, 1.0, &format!("{name}: df, QR vs Gram"));
         }
-        eprintln!("QR-GRAM largest gap {worst:.2e}");
     }
 
     /// The canonical correlation boundary (`sim_corr_boundary`, `y ~ x + (x | g)`):
@@ -1899,10 +1767,11 @@ mod formula_gates {
                 let g1 = (c1p[t] - c1m[t]) / (2.0 * h[1]);
                 let ghg = (c * g0 * g0 - 2.0 * b * g0 * g1 + a * g1 * g1) / (a * c - b * b);
                 let want = v * v / (ghg + v * v / st.nu);
-                assert!(
-                    rel(df[t], want) <= ROUTE_REL,
-                    "coefficient {t}: df {} against {want}",
-                    df[t]
+                assert_exact(
+                    &df[t..=t],
+                    &[want],
+                    1.0,
+                    &format!("coefficient {t}: df vs the hand stencil"),
                 );
             }
         });
@@ -2062,6 +1931,7 @@ mod formula_gates {
 #[cfg(feature = "oracle-tests")]
 pub(crate) mod gate1 {
     use super::*;
+    use crate::fit::common_tests::{EXACT_REL, NO_SE_REL};
     use crate::fit::spec_sized_from_ids;
     use crate::formula::hypotheses_tests::table_of;
     use crate::formula::{lower, Column, Lowered};
@@ -2075,20 +1945,50 @@ pub(crate) mod gate1 {
     /// Change together.
     pub(crate) const DF_LMERTEST_FLOOR_REL: f64 = 1e-6;
 
-    /// Gate 1's band at lme4's θ̂ on `route`, relative to lmerTest's value.
-    /// The error sources add: lmerTest's own finite-difference `spread` (the
-    /// frozen second-setting values) floored at [`DF_LMERTEST_FLOOR_REL`], the
-    /// value route's own band [`DF_FD_REL`] (the exact pass has no step and
-    /// no such term), and `nonstat`, how far the df moves over one Newton
-    /// step from lme4's θ̂ toward the crate's stationary point
+    /// lmerTest's own df error, relative, on the references where the frozen
+    /// spread and the Newton-step move understate it, per (reference,
+    /// coefficient): the larger df move under numDeriv steps 4 and 1/4 times
+    /// the default (lmerTest's FD error), plus the move after an lme4 refit at `xtol_abs`
+    /// 1e-14 (lme4's stopping point, which carries `sleepstudy`'s Days df).
+    /// Measured and printed (`ref_err`) by
+    /// `validation/tools/prep/lmertest_df_reference_error.R`; change together.
+    const DF_LMERTEST_REF_REL: &[(&str, &str, f64)] = &[
+        ("lmertest_sim_dynrange_lmm", "(Intercept)", 7.15e-6),
+        ("lmertest_sim_dynrange_lmm", "u", 5.50e-6),
+        ("lmertest_sim_dynrange_lmm", "w", 4.62e-7),
+        ("lmertest_sim_dynrange_lmm_ml", "(Intercept)", 6.58e-6),
+        ("lmertest_sim_dynrange_lmm_ml", "u", 3.48e-6),
+        ("lmertest_sim_dynrange_lmm_ml", "w", 4.03e-7),
+        ("lmertest_sleepstudy", "(Intercept)", 1.63e-5),
+        ("lmertest_sleepstudy", "Days", 1.06e-6),
+    ];
+
+    /// [`DF_LMERTEST_REF_REL`] of coefficient `coef` on reference `name`, 0
+    /// where none is measured.
+    pub(crate) fn ref_error(name: &str, coef: &str) -> f64 {
+        DF_LMERTEST_REF_REL
+            .iter()
+            .find(|(n, c, _)| *n == name && *c == coef)
+            .map_or(0.0, |e| e.2)
+    }
+
+    /// Gate 1's band at lme4's θ̂ on `route`, relative to lmerTest's value:
+    /// the class band of the route plus the reference's own error. At lme4's
+    /// θ̂ neither side searches, so the exact pass, which takes no step, is
+    /// [`EXACT_REL`], and the value route, a finite-difference stencil, is
+    /// [`NO_SE_REL`]. The reference's own error has three parts: lmerTest's
+    /// own finite-difference `spread` (the frozen second-setting values)
+    /// floored at [`DF_LMERTEST_FLOOR_REL`]; `nonstat`, how far the df moves
+    /// over one Newton step from lme4's θ̂ toward the crate's stationary point
     /// ([`newton_point`]): the identity with lmerTest's coordinates holds only
-    /// at a stationary θ̂, and lme4's stops at its optimizer's tolerance.
-    pub(crate) fn band(route: DerivRoute, spread: f64, nonstat: f64) -> f64 {
-        let route_rel = match route {
-            DerivRoute::Exact => 0.0,
-            DerivRoute::Value => DF_FD_REL,
+    /// at a stationary θ̂, and lme4's stops at its optimizer's tolerance; and
+    /// `ref_err`, the measured [`ref_error`] of the row.
+    pub(crate) fn band(route: DerivRoute, spread: f64, nonstat: f64, ref_err: f64) -> f64 {
+        let class = match route {
+            DerivRoute::Exact => EXACT_REL,
+            DerivRoute::Value => NO_SE_REL,
         };
-        spread.max(DF_LMERTEST_FLOOR_REL) + route_rel + nonstat
+        class + spread.max(DF_LMERTEST_FLOOR_REL) + nonstat + ref_err
     }
 
     /// The references whose fit the exact pass covers (a crossed tail within
@@ -2543,7 +2443,7 @@ pub(crate) mod gate1 {
     /// reference of both criteria (the REML ones and the `_ml` ones, each
     /// fitted under its own `reml`) and on each route the fit can take
     /// ([`routes`]: the value route everywhere, the exact pass where it covers
-    /// the kernel): `|df − df_lmerTest| / df_lmerTest` within the route's
+    /// the kernel): `|df − df_lmerTest| / df_lmerTest` within
     /// [`band`], an over-band row excused only by an entry under `df_at_lme4`
     /// (the end-to-end gate on the same references keeps `df`). Also the
     /// pseudo-inverse direction check on the boundary references, the
@@ -2605,7 +2505,7 @@ pub(crate) mod gate1 {
                             let err = (df[i] - want[i]).abs() / want[i];
                             let sp = spread(want[i], &second[i]);
                             let nonstat = (df[i] - moved[i]).abs() / want[i];
-                            let b = band(route, sp, nonstat);
+                            let b = band(route, sp, nonstat, ref_error(name, &coef[i]));
                             eprintln!(
                                 "GATE1 {name} {route:?} {}: df {} lmerTest {} rel {err:.2e} spread {sp:.2e} nonstat {nonstat:.2e} band {b:.2e} n_free {}",
                                 coef[i], df[i], want[i], st.jac_theta.len()

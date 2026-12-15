@@ -376,6 +376,27 @@ const CALLS: &[(&str, bool, Call)] = &[
         Ok(vec![])
     }),
     ("n_eval", false, |c| Ok(vec![c.fit().n_eval() as f64])),
+    // None on every fit here: none has survey weights.
+    ("survey", false, |c| {
+        Ok(vec![f64::from(u8::from(c.fit().survey().is_some()))])
+    }),
+    ("SurveyInfo::n_groups", false, |c| {
+        Ok(c.fit()
+            .survey()
+            .map_or(vec![], |s| s.n_groups().iter().map(|&n| n as f64).collect()))
+    }),
+    ("SurveyInfo::levels", false, |c| {
+        Ok(c.fit()
+            .survey()
+            .map_or(vec![], |s| s.levels().iter().map(|&g| g as f64).collect()))
+    }),
+    ("SurveyInfo::scaling", false, |c| {
+        Ok(c.fit().survey().map_or(vec![], |s| {
+            vec![f64::from(u8::from(
+                s.scaling() != glmm::SurveyScaling::None,
+            ))]
+        }))
+    }),
     ("diagnostics", false, |c| {
         Ok(vec![c.fit().diagnostics().notes.len() as f64])
     }),
@@ -825,6 +846,7 @@ fn satterthwaite_record_on_every_gaussian_fit() {
             None,
             None,
             None,
+            None,
             TermTest::Wald,
         );
         let Ok(r) = fitted else { continue };
@@ -890,6 +912,24 @@ fn no_fit_is_at_the_negative_binomial_shape_limit() {
             !notes
                 .iter()
                 .any(|n| matches!(n, Note::NbShapeAtLimit { .. })),
+            "{}: {notes:?}",
+            c.row.label()
+        );
+    }
+    assert_eq!(fits.len(), 39);
+}
+
+/// No fit carries `Note::WeightPowerNotEstimated`: no row has weights, so the
+/// note on any of them is raised on a fit that had no weight power to fit.
+#[test]
+fn no_fit_carries_the_weights_as_given_note() {
+    let fits = fits();
+    for c in &fits {
+        let notes = &c.fit().diagnostics().notes;
+        assert!(
+            !notes
+                .iter()
+                .any(|n| matches!(n, Note::WeightPowerNotEstimated)),
             "{}: {notes:?}",
             c.row.label()
         );

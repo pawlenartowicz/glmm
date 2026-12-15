@@ -1,0 +1,38 @@
+{
+  "dataset": "svy3_bin_agq",
+  "engine": "WeMix",
+  "engine_version": "4.0.3",
+  "family": "binomial",
+  "converged": true,
+  "coef_names": ["(Intercept)", "x"],
+  "estimates": {
+    "beta": [0.717673560572158, 0.745810091454811],
+    "se": [0.0965317468150126, 0.0678602277403904],
+    "varcomp": [
+      {
+        "group": "class",
+        "terms": ["(Intercept)"],
+        "stddev": [0.365160651182589],
+        "corr": [
+          [1]
+        ]
+      },
+      {
+        "group": "school",
+        "terms": ["(Intercept)"],
+        "stddev": [0.643368238407446],
+        "corr": [
+          [1]
+        ]
+      }
+    ]
+  },
+  "lnl": -20011.9677940511,
+  "lnlf": -20011.9677940511,
+  "se_vars": {
+    "class:(Intercept)": 0.0674977554074658,
+    "school:(Intercept)": 0.0807036580592346
+  },
+  "nquad": 13,
+  "lnl_constants": "full"
+}

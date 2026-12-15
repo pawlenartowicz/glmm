@@ -1,7 +1,7 @@
 {
-  "//": "Documented divergences from the reference engines, read by validation/grid/compare.R when it compares parameters against an oracle (gate 2) or Satterthwaite df against lmerTest (gate 5, quantity coef_df, in the glmm-vs-oracle scope) and when it scores truth error (gate 3), and by the in-crate goldens tier (tests/oracle_support) for entries scoped to it. Gate 3 judges a group of cells -- one family, estimator arm and quantity -- so there an entry on any cell of the group covers the whole group, and is stale when the group was scored and did not need it. The rules: a difference over band with no entry here FAILS; a difference over band that an entry covers is reported as DOC and passes; a difference that has grown past its entry's max_rel FAILS, so a divergence is never silently absorbed; and an entry whose cell was compared but whose divergence did not fire FAILS as stale, so this file lists only what is still true. `summary` is the standalone short form, so an entry means something without the long form.",
-  "//fields": "id: stable key. cell: which fixture -- a grid cell id for the grid's own consumers, a golden's or an inference reference's name for an 'oracle-tier' entry. comparison: 'glmm-vs-oracle' for a glmm-against-an-oracle difference, 'glmm-vs-truth' for a truth-gate group where glmm's mean error against the generating truth is above the best oracle's by more than the band, 'oracle-tier' for the in-crate oracle-tests tiers (the goldens and the inference references); an entry may list several. quantities: the comparison labels each consumer uses. max_rel: the largest relative difference the entry covers (the largest absolute difference for a quantity its consumer compares absolutely, such as the oracle tier's 'lrt'; for 'glmm-vs-truth', the largest amount by which glmm's mean truth error may sit above the best oracle's plus the band) — an observation exceeding it FAILS, so a divergence that grows is not silently absorbed. direction: which way the criterion moved.",
-  "//scope": "Every entry here is an oracle defect, a parameter the data does not determine, or, in the oracle tier only, one of two kinds that need extra support. (a) An oracle that maximises a different objective from glmm's: admitted only where the comparison cannot move to a twin on glmm's own objective, and only when such a twin (a glmmTMB `_tmb` golden, or the population-mode rows of the same reference's glmmTMB block) is gated at the ordinary bands in the same tier. The goldens tier compares the parameters of such an lme4 golden on its twin alone, so it needs no entry. (b) A convention difference, where the oracle reports another named quantity at its fit (another covariance or information matrix): admitted only when the entry names both conventions and either the same tier gates glmm's own computation of the oracle's convention at the ordinary bands (as the `WaldSe::Rx` refit is gated against lme4's `se.fit`), or, where glmm has no switch for it, the entry records a closed-form check that reproduces each side's values to round-off. A real glmm defect is never registered — it stays red and is tracked as a bug — because an entry would let it pass.",
+  "//": "Documented divergences from the reference engines, read by validation/grid/compare.R when it compares parameters against an oracle (gate 2) or Satterthwaite df against lmerTest (gate 5, quantity coef_df, in the glmm-vs-oracle scope) and when it scores truth error (gate 3), and by the in-crate goldens tier (tests/oracle_support) for entries scoped to it. Gate 3 judges a group of cells -- one family, estimator arm and quantity -- so there an entry on any cell of the group covers the whole group, and is stale when the group was scored and did not need it. The rules: a difference over band with no entry here FAILS; a difference over band that an entry covers is reported as DOC and passes; a difference that has grown past its entry's max_rel FAILS, so a divergence is never silently absorbed; and a quantity of an entry whose cell was compared but whose divergence did not fire FAILS as stale and is removed from its entry (the entry goes with its last quantity), so this file lists only what is still true. `summary` is the standalone short form, so an entry means something without the long form.",
+  "//fields": "id: stable key. cell: which fixture -- a grid cell id for the grid's own consumers, a golden's or an inference reference's name for an 'oracle-tier' entry. comparison: 'glmm-vs-oracle' for a glmm-against-an-oracle difference, 'glmm-vs-truth' for a truth-gate group where glmm's mean error against the generating truth is above the best oracle's by more than the band, 'oracle-tier' for the in-crate oracle-tests tiers (the goldens and the inference references); an entry may list several. quantities: the comparison labels each consumer uses. max_rel: one magnitude per listed quantity, in the unit its consumer compares that quantity in: beta on a Laplace grid cell in units of glmm's SE, beta on an AGQ grid cell and most other quantities relative, absolute for a quantity compared absolutely (such as the oracle tier's 'lrt'), and for 'glmm-vs-truth' the largest amount by which glmm's mean truth error may sit above the best oracle's plus the band — an observation exceeding it FAILS, so a divergence that grows is not silently absorbed. direction: which way the criterion moved.",
+  "//scope": "Every entry here is an oracle defect, a parameter the data does not determine, or, in the oracle tier only, one of two kinds that need extra support. (a) An oracle that maximises a different objective from glmm's: admitted only where the comparison cannot move to a twin on glmm's own objective, and only when such a twin (a glmmTMB `_tmb` golden, or the population-mode rows of the same reference's glmmTMB block) is gated at the ordinary bands in the same tier. The goldens tier compares the parameters of such an lme4 golden on its twin alone, so it needs no entry. (b) A convention difference, where the oracle reports another named quantity at its fit (another covariance or information matrix): admitted only when the entry names both conventions and either the same tier gates glmm's own computation of the oracle's convention at the ordinary bands (as the `WaldSe::Rx` refit is gated against lme4's `se.fit`), or, where glmm has no switch for it, the entry records a rebuild of each side's values from that side's own pieces (a closed form, or a numerical one such as a finite-difference Hessian of the oracle's own objective) that reproduces them within the class band of the quantity. A real glmm defect is never registered — it stays red and is tracked as a bug — because an entry would let it pass.",
   "entries": [
     {
       "id": "grid-gami-cross6-stddev-pinned-to-zero",
@@ -12,7 +12,9 @@
       "quantities": [
         "stddev"
       ],
-      "max_rel": 0.004,
+      "max_rel": {
+        "stddev": 0.004
+      },
       "direction": "glmm's fourth crossed SD is 3.9e-03 relative below glmmTMB's (0.15416 against 0.15477) at the same optimum; glmm holds the lower deviance by 7.4e-06",
       "summary": "glmmTMB is the only converged oracle on glmm's objective here (lme4 fits a different objective on Gamma). The two engines reach the same optimum, glmm's deviance 7.4e-06 lower. Three of the six crossed random-intercept SDs are 0 there (glmm exactly 0, glmmTMB 2.8e-07, 8.2e-06 and 1.1e-03, below sd_boundary_abs), and the fourth differs by 3.9e-03 relative inside the same deviance gap: the likelihood is flat along these components and the data do not determine the fourth to the 1e-03 band. Measured 2026-09-26; 3.92e-03 re-measured 2026-10-27 on the kept 0.7.0 run against the glmmTMB run of 2026-10-27."
     },
@@ -25,22 +27,11 @@
       "quantities": [
         "stddev"
       ],
-      "max_rel": 0.0032,
+      "max_rel": {
+        "stddev": 0.0032
+      },
       "direction": "glmm's x1 slope SD is 3.1e-03 relative below glmmTMB's (0.29488 against 0.29581) at the same optimum; glmm holds the lower deviance by 2.0e-05",
       "summary": "Same kind as gami_cross6_g3000p20_bal_base. glmmTMB is the only converged oracle on glmm's objective here (lme4 fits a different objective on Gamma). The two engines reach the same optimum, glmm's deviance 2.0e-05 lower. The g1 intercept SD of the uncorrelated (x1 || g1) term is 0 there (glmm exactly 0, glmmTMB 3.7e-03, below sd_boundary_abs), and the x1 slope SD differs by 3.1e-03 relative inside the same deviance gap: the data do not determine it to the 1e-03 band. Measured 2026-10-27 on the kept 0.7.0 run, 3.15e-03, against the glmmTMB run of 2026-10-27."
-    },
-    {
-      "id": "grid-clla-cross4-beta-intercept-not-determined",
-      "cell": "clla_cross4_g3000p20_bal_base",
-      "comparison": [
-        "glmm-vs-oracle"
-      ],
-      "quantities": [
-        "beta"
-      ],
-      "max_rel": 0.0038,
-      "direction": "glmm's intercept is 8.2e-06 above glmmTMB's; glmm holds the lower deviance by 5.7e-09",
-      "summary": "The estimated intercept is 0.0022 and its standard error is 0.13, sixty times larger, so the data do not determine it to the 1e-03 relative band: that band asks for agreement to 2.2e-06, which is 1.7e-05 standard errors. glmm and glmmTMB differ by 8.2e-06, which is 6.2e-05 standard errors. On a quadratic surface that costs 3.9e-09 deviance units, which matches the measured 5.7e-09 gap and is below what either optimizer resolves. The slope agrees to 3.2e-07. lme4 and MixedModels fit a different objective on this cloglog cell and are not references. Measured 2026-09-26 on the accuracy grid."
     },
     {
       "id": "grid-binb-q2s-g60p5-agq7-glmmadaptive-short-of-boundary",
@@ -53,7 +44,11 @@
         "se_hessian",
         "stddev"
       ],
-      "max_rel": 0.075,
+      "max_rel": {
+        "beta": 0.0033,
+        "se_hessian": 0.051,
+        "stddev": 0.075
+      },
       "direction": "glmm's correlation is exactly 1 and GLMMadaptive's 0.999995; under GLMMadaptive's own quadrature rule glmm's estimates hold the lower deviance by 1.2e-04",
       "summary": "On this cell glmm puts the two-term g1 block on the boundary, with correlation exactly 1. GLMMadaptive stops at 0.999995 and warns that its Hessian at convergence is not positive definite. Evaluated under GLMMadaptive's own quadrature rule at glmm's estimates, with the correlation taken toward 1, the deviance is 78.59599802: 1.2e-04 below GLMMadaptive's reported optimum (78.59611657) and equal to glmm's own deviance to 4e-12. So GLMMadaptive stops short of its own optimum. The differences are 3.2e-03 on beta, 5.0e-02 on se_hessian and 7.5e-02 on the intercept SD (0.0589 against 0.0545); the slope SD agrees to 8e-04. GLMMadaptive is the only oracle on the AGQ arm for this cell. Measured 2026-10-05 against the 2026-10-05 grid run, GLMMadaptive run of 2026-10-05."
     },
@@ -66,9 +61,11 @@
       "quantities": [
         "p_value"
       ],
-      "max_rel": 1.3,
+      "max_rel": {
+        "p_value": 1.3
+      },
       "direction": "glmm's p is exactly 1 (its pinned fit gives a statistic of exactly 0, so no null is drawn); RLRsim's is 0.4392, a simulation on a statistic of 5.68e-14",
-      "summary": "On Dyestuff2 the between-batch variance is estimated at exactly 0: lme4 reports a singular fit at theta = 0 and glmm pins the component. lme4's REML logLik then equals logLik(lm, REML = TRUE) to the last digit (-80.914138906144217 both in R 4.5.3 with lme4 2.0-6, checked 2026-10-12; the frozen rlrt_dyestuff2.json stores 15 digits, -80.9141389061442), but RLRsim's exactRLRT recomputes the theta = 0 value through its own QR (reml.H0) and takes the difference, 5.68e-14 (2^-44, round-off). That is not 0, so it simulates and reports p = mean(5.68e-14 < sample) = 0.4392 (nsim 1e5, set.seed(20261002)), one minus the share of its null's draws that are exactly 0 (56080 of 1e5). The exact p-value at a zero statistic is 1, and RLRsim itself gives 1 without simulating when its statistic is exactly 0. glmm's statistic agrees with RLRsim's within the statistic's band (4e-6), so only the p-value is registered: |1 - 0.4392| / 0.4392 = 1.2769, an oracle defect. Measured 2026-10-12 against the frozen rlrt_dyestuff2.json."
+      "summary": "On Dyestuff2 the between-batch variance is estimated at exactly 0: lme4 reports a singular fit at theta = 0 and glmm pins the component. lme4's REML logLik then equals logLik(lm, REML = TRUE) to the last digit (-80.914138906144217 both in R 4.5.3 with lme4 2.0-6, checked 2026-10-12; the frozen rlrt_dyestuff2.json stores 15 digits, -80.9141389061442), but RLRsim's exactRLRT recomputes the theta = 0 value through its own QR (reml.H0) and takes the difference, 5.68e-14 (2^-44, round-off). That is not 0, so it simulates and reports p = mean(5.68e-14 < sample) = 0.4392 (nsim 1e5, set.seed(20261002)), one minus the share of its null's draws that are exactly 0 (56080 of 1e5). The exact p-value at a zero statistic is 1, and RLRsim itself gives 1 without simulating when its statistic is exactly 0. glmm's statistic agrees with RLRsim's within the statistic's band (rlrt_stat_abs, 2e-4), so only the p-value is registered: |1 - 0.4392| / 0.4392 = 1.2769, an oracle defect. Measured 2026-10-12 against the frozen rlrt_dyestuff2.json."
     },
     {
       "id": "oracle-anova-glmm-vs-glm-sim-nb-lrt-lme4-objective",
@@ -79,7 +76,9 @@
       "quantities": [
         "lrt"
       ],
-      "max_rel": 0.025,
+      "max_rel": {
+        "lrt": 0.025
+      },
       "direction": "glmm's deviance is 0.0243 above lme4's reported one, which is not the same function of the parameters; glmm's agrees with glmmTMB's (sim_nb_glmm_tmb) to 1.2e-09",
       "summary": "The larger model of this pair is lme4's glmer.nb fit of y ~ 1 + x + grp + (1 | cluster) on sim_nb, the model of the goldens tier's sim_nb_glmm. lme4's glmer.nb builds the Laplace log-determinant from the expected (Fisher) weight, which on the negative-binomial log link is not the curvature of the integrand at the mode, so its logLik is not the Laplace approximation glmm and glmmTMB maximise. The smaller model (MASS::glm.nb) agrees with glmm to 1.7e-12 in deviance, so the comparison carries the whole gap. The deviance gate reads the glmer.nb side against the frozen glmmTMB fit of the same model instead (sim_nb_glmm_tmb, gap 1.2e-09). glmm's likelihood-ratio statistic is 31.71512 against lme4's 31.73942, an absolute difference of 0.0243 (the quantity lrt is compared absolutely). Measured 2026-10-12."
     },
@@ -92,7 +91,9 @@
       "quantities": [
         "p_value"
       ],
-      "max_rel": 0.013,
+      "max_rel": {
+        "p_value": 0.013
+      },
       "direction": "glmm's deviance is 0.0243 above lme4's reported one, which is not the same function of the parameters; glmm's agrees with glmmTMB's (sim_nb_glmm_tmb) to 1.2e-09",
       "summary": "The larger model of this pair is lme4's glmer.nb fit of y ~ 1 + x + grp + (1 | cluster) on sim_nb, the model of the goldens tier's sim_nb_glmm. lme4's glmer.nb builds the Laplace log-determinant from the expected (Fisher) weight, which on the negative-binomial log link is not the curvature of the integrand at the mode, so its logLik is not the Laplace approximation glmm and glmmTMB maximise. The smaller model (MASS::glm.nb) agrees with glmm to 1.7e-12 in deviance, so the comparison carries the whole gap. The deviance gate reads the glmer.nb side against the frozen glmmTMB fit of the same model instead (sim_nb_glmm_tmb, gap 1.2e-09). The 50:50 mixture p-value (k = 0) moves with the statistic: glmm 8.926e-09 against lme4's 8.815e-09, 0.0126 relative. Measured 2026-10-12."
     },
@@ -105,7 +106,9 @@
       "quantities": [
         "se_fit"
       ],
-      "max_rel": 0.049,
+      "max_rel": {
+        "se_fit": 0.049
+      },
       "direction": "glmm's conditional-mode standard errors are above lme4's on every over-band row (0.805618 against 0.771295 on the worst row); glmm's default fit reads the Hessian covariance of the fixed effects, lme4's se.fit the RX one",
       "summary": "lme4's predict(se.fit = TRUE) builds the fixed-effect part of the standard error from vcov_full, the RX (expected-information) covariance, even on a fit whose vcov() is the Hessian one; glmm's default fit (WaldSe::Hessian) uses the Hessian covariance of the joint (theta, beta) Laplace deviance. On this binomial GLMM the two differ by up to 0.10 relative on the diagonal (lme4's own vcov(use.hessian = TRUE) against use.hessian = FALSE). glmmTMB's conditional se.fit is a third convention: it adds the uncertainty of the variance parameter on seen levels and the prior variance of the effect on unseen ones, so it is no nearer. 58 conditional-mode lines are over the band (both scales), from 1.13e-03 to 4.45e-02 relative to the nearer reference; the worst rows are the unseen-level rows 5 and 17. Population-mode standard errors pass against glmmTMB. The same driver refits under WaldSe::Rx and gates that fit's se.fit against lme4's at the ordinary band, hard: worst 1.6e-04 relative, so the formula is lme4's and only the covariance differs. Measured 2026-10-26 against the frozen predict_glmm_sim_factorial_bern.json."
     },
@@ -118,9 +121,26 @@
       "quantities": [
         "se_fit"
       ],
-      "max_rel": 0.15,
+      "max_rel": {
+        "se_fit": 0.15
+      },
       "direction": "the worst rows are unseen-level rows, where glmm's standard error is above lme4's (0.32079 against 0.28186 on row 8, response scale); glmm's estimates are maximum likelihood, lme4's are not",
       "summary": "On a Gamma GLMM lme4's glmer does not maximise the Laplace likelihood over the dispersion: it plugs in its pwrss/n scale, so its estimates are not maximum likelihood (random-intercept variance 0.2354 against glmm's 0.3225, phi 0.5726 against 0.5391; glmmTMB agrees with glmm to six digits). On the four unseen-level rows (2, 5, 8, 11) lme4's conditional se.fit is its population one, x'Vx, at those estimates: evaluated at glmm's estimates the same formula moves from 0.12283 to 0.13571 on row 8, against glmm's 0.13640, the small rest being the RX covariance lme4 reads in place of glmm's Hessian one. glmmTMB adds the prior variance of the new effect there, so it is no nearer (0.58407). In population mode glmm and glmmTMB agree to six digits and pass. The seen-level conditional rows fall under this entry too, because the registry is keyed by reference and quantity: there lme4's conditional variance is the expected-information one (see oracle-predict-glmm-sim-gamma-condvar-lme4-expected-information) and glmmTMB's se.fit adds the uncertainty of the variance parameter, up to 2.13e-02 relative to the nearer reference. 18 lines over the band, from 1.19e-03 to 1.381e-01 relative; the worst is unseen row 8 on the response scale. Measured 2026-10-26 against the frozen predict_glmm_sim_gamma.json."
+    },
+    {
+      "id": "oracle-predict-glmm-sim-gamma-predict-lme4-estimates",
+      "cell": "predict_glmm_sim_gamma",
+      "comparison": [
+        "oracle-tier"
+      ],
+      "quantities": [
+        "predict"
+      ],
+      "max_rel": {
+        "predict": 0.07
+      },
+      "direction": "glmm's predictions are above lme4's on every row (147.654 against 139.093 on conditional response row 4); glmm's estimates are maximum likelihood, lme4's are not",
+      "summary": "On a Gamma GLMM lme4's glmer does not maximise the Laplace likelihood over the dispersion (see oracle-predict-glmm-sim-gamma-se-fit-lme4-estimates), so its fixed effects and conditional modes, and the predictions built from them, are another objective's. glmmTMB, which agrees with glmm's estimates to six digits, is gated against glmm's population-mode se.fit in the same tier. All 48 prediction lines (12 rows, population and conditional, link and response scale) are over the band, from 5.811e-03 to 6.155e-02 relative; the worst is conditional row 4 on the response scale. Measured 2026-11-27 against the frozen predict_glmm_sim_gamma.json."
     },
     {
       "id": "oracle-predict-glmm-sim-gamma-condvar-lme4-expected-information",
@@ -131,7 +151,9 @@
       "quantities": [
         "condvar"
       ],
-      "max_rel": 0.19,
+      "max_rel": {
+        "condvar": 0.19
+      },
       "direction": "glmm's conditional variances spread around lme4's single value (0.03467 to 0.04644 against 0.03967 on every level); glmm uses the observed information of each level's effect, lme4 the expected one",
       "summary": "lme4's ranef(condVar = TRUE) on a GLMM is the expected-information conditional variance, 1/(1/sigma_b^2 + n_j/phi) on a Gamma log-link random intercept: it reproduces lme4's postVar to 6.9e-18, and it is one value for every level of the same size (all 24 clusters have 12 rows, so lme4 reports 0.03967 on each). glmm's condvar is the inverse of the observed curvature of the Laplace integrand at the mode, which depends on each level's data; it matches the observed-information formula to 4.4e-16. On the canonical-link entries (binomial logit, Poisson log) the two coincide and pass; on Gamma's log link they do not. lme4's estimates are also not maximum likelihood here (see oracle-predict-glmm-sim-gamma-se-fit-lme4-estimates), which adds to the gap. 44 lines over the band (22 postVar entries, 22 condsd), from 4.46e-03 to 1.704e-01 relative; the worst is cluster 10's postVar. Measured 2026-10-26 against the frozen predict_glmm_sim_gamma.json."
     },
@@ -144,9 +166,254 @@
       "quantities": [
         "se_fit"
       ],
-      "max_rel": 0.64,
+      "max_rel": {
+        "se_fit": 0.64
+      },
       "direction": "lme4's conditional-mode standard errors are wrong in both directions (2.37542 against the exact 0.57250 on row 1, 0.70638 against 1.11555 on row 7); glmm's are the exact joint value",
       "summary": "On Pastes (strength ~ 1 + (1 | batch/cask)) lme4 2.0-6's predict(se.fit = TRUE) has two defects. vcov_full rebuilds the joint covariance from RZX without the fill-reducing permutation P of the sparse factor, while RZX is permuted, so its covariance is wrong whenever P is not the identity (4.2 off the exact joint inverse here, in the largest entry; on the balanced Penicillin, where vcov_full matches, RZX is the same with or without P). And predict.merMod pairs the columns of the new data's Z with the rows of that covariance by position, not by level, so a row reads another level's variance. glmm's se.fit on the seen rows is 0.5725015 against the exact full-joint value 0.5725018 at lme4's own parameters. glmmTMB adds the uncertainty of the variance parameters, and the prior variance on new levels, so it is up to 2.1e-03 off the exact value on the seen rows and far off on the new-level rows. 10 conditional-mode lines over the band (both scales), from 1.286e-03 to 5.793e-01 relative to the nearer reference; the worst is row 7 (batch A, a new cask). Population mode passes. An oracle defect, recorded in reference_disagreements.md section 2. Measured 2026-10-26 against the frozen predict_pastes.json."
+    },
+    {
+      "id": "oracle-survey-svy-ss-int-se-wemix-block-diagonal-gaussian-sandwich",
+      "cell": "svy_ss_int",
+      "comparison": [
+        "oracle-tier"
+      ],
+      "quantities": [
+        "se_vars"
+      ],
+      "max_rel": {
+        "se_vars": 0.0023
+      },
+      "direction": "glmm's joint I^-1 J I^-1 against WeMix's block-diagonal Gaussian sandwich; worst se_vars Subject.(Intercept), 516.8553 against 518.0216 (2.25e-3)",
+      "summary": "WeMix 4.0.3's Gaussian mix() gives the SEs of the fixed effects from the beta blocks of I and J alone (cov_mat J_bb cov_mat, with cov_mat the inverse beta block of the information at fixed variances) and the SEs of the variances from a (theta, sigma) sandwich at fixed beta, mapped to the variance scale by the delta method; its vignette Weighted_Linear_Mixed_Effects_Models says \"These variance terms have their variance estimated assuming that they are uncorrelated with the beta terms\". glmm's SEs are the joint sandwich I^-1 J I^-1 over all of (beta, Sigma, sigma^2) (Rabe-Hesketh and Skrondal 2006). Both conventions were rebuilt from WeMix's own pieces (I the numDeriv Hessian of WeMix's lnl(beta, theta, sigma) at its optimum, J WeMix's own joint score cross-product bhatq$Jacobian): the block-diagonal form reproduces the frozen WeMix SEs to 1e-11 relative on beta and 1e-7 on the variances, and the joint form reproduces glmm's SEs to 2e-6 relative on every quantity of the four Gaussian survey cells. The two differ most where a random slope's variance is correlated with its fixed slope. On svy_ss_int (sleepstudy, random intercept) the beta SEs agree within 4.9e-4 and the intercept variance's SE differs by 2.25e-3. Measured 2026-11-27 against the frozen svy_ss_int.json."
+    },
+    {
+      "id": "oracle-survey-svy-ss-slope-se-wemix-block-diagonal-gaussian-sandwich",
+      "cell": "svy_ss_slope",
+      "comparison": [
+        "oracle-tier"
+      ],
+      "quantities": [
+        "se",
+        "se_vars"
+      ],
+      "max_rel": {
+        "se": 0.069,
+        "se_vars": 0.038
+      },
+      "direction": "glmm's joint I^-1 J I^-1 against WeMix's block-diagonal Gaussian sandwich; worst se[1] (Days) 1.746997 against 1.634953 (6.85e-2), worst se_vars Subject.Days.(Intercept) 41.2132 against 39.7294 (3.74e-2)",
+      "summary": "WeMix 4.0.3's Gaussian mix() gives the SEs of the fixed effects from the beta blocks of I and J alone (cov_mat J_bb cov_mat, with cov_mat the inverse beta block of the information at fixed variances) and the SEs of the variances from a (theta, sigma) sandwich at fixed beta, mapped to the variance scale by the delta method; its vignette Weighted_Linear_Mixed_Effects_Models says \"These variance terms have their variance estimated assuming that they are uncorrelated with the beta terms\". glmm's SEs are the joint sandwich I^-1 J I^-1 over all of (beta, Sigma, sigma^2) (Rabe-Hesketh and Skrondal 2006). Both conventions were rebuilt from WeMix's own pieces (I the numDeriv Hessian of WeMix's lnl(beta, theta, sigma) at its optimum, J WeMix's own joint score cross-product bhatq$Jacobian): the block-diagonal form reproduces the frozen WeMix SEs to 1e-11 relative on beta and 1e-7 on the variances, and the joint form reproduces glmm's SEs to 2e-6 relative on every quantity of the four Gaussian survey cells. The two differ most where a random slope's variance is correlated with its fixed slope. On svy_ss_slope (sleepstudy, random intercept and Days slope) the Days slope's SE differs by 6.85e-2 relative and the variance SEs by up to 3.74e-2 (the covariance). Measured 2026-11-27 against the frozen svy_ss_slope.json."
+    },
+    {
+      "id": "oracle-survey-svy-gau-int-se-wemix-block-diagonal-gaussian-sandwich",
+      "cell": "svy_gau_int",
+      "comparison": [
+        "oracle-tier"
+      ],
+      "quantities": [
+        "se_vars"
+      ],
+      "max_rel": {
+        "se_vars": 0.0017
+      },
+      "direction": "glmm's joint I^-1 J I^-1 against WeMix's block-diagonal Gaussian sandwich; worst se_vars g.(Intercept), 0.0628258 against 0.0627204 (1.68e-3)",
+      "summary": "WeMix 4.0.3's Gaussian mix() gives the SEs of the fixed effects from the beta blocks of I and J alone (cov_mat J_bb cov_mat, with cov_mat the inverse beta block of the information at fixed variances) and the SEs of the variances from a (theta, sigma) sandwich at fixed beta, mapped to the variance scale by the delta method; its vignette Weighted_Linear_Mixed_Effects_Models says \"These variance terms have their variance estimated assuming that they are uncorrelated with the beta terms\". glmm's SEs are the joint sandwich I^-1 J I^-1 over all of (beta, Sigma, sigma^2) (Rabe-Hesketh and Skrondal 2006). Both conventions were rebuilt from WeMix's own pieces (I the numDeriv Hessian of WeMix's lnl(beta, theta, sigma) at its optimum, J WeMix's own joint score cross-product bhatq$Jacobian): the block-diagonal form reproduces the frozen WeMix SEs to 1e-11 relative on beta and 1e-7 on the variances, and the joint form reproduces glmm's SEs to 2e-6 relative on every quantity of the four Gaussian survey cells. The two differ most where a random slope's variance is correlated with its fixed slope. On svy_gau_int (simulated, random intercept) the beta SEs agree within 6.4e-4 and the intercept variance's SE differs by 1.68e-3. Measured 2026-11-27 against the frozen svy_gau_int.json."
+    },
+    {
+      "id": "oracle-survey-svy-gau-slope-se-wemix-block-diagonal-gaussian-sandwich",
+      "cell": "svy_gau_slope",
+      "comparison": [
+        "oracle-tier"
+      ],
+      "quantities": [
+        "se",
+        "se_vars"
+      ],
+      "max_rel": {
+        "se": 0.0096,
+        "se_vars": 0.0067
+      },
+      "direction": "glmm's joint I^-1 J I^-1 against WeMix's block-diagonal Gaussian sandwich; worst se[1] (x) 0.0581445 against 0.0575942 (9.56e-3), worst se_vars g.x.(Intercept) 0.0568918 against 0.0565160 (6.65e-3)",
+      "summary": "WeMix 4.0.3's Gaussian mix() gives the SEs of the fixed effects from the beta blocks of I and J alone (cov_mat J_bb cov_mat, with cov_mat the inverse beta block of the information at fixed variances) and the SEs of the variances from a (theta, sigma) sandwich at fixed beta, mapped to the variance scale by the delta method; its vignette Weighted_Linear_Mixed_Effects_Models says \"These variance terms have their variance estimated assuming that they are uncorrelated with the beta terms\". glmm's SEs are the joint sandwich I^-1 J I^-1 over all of (beta, Sigma, sigma^2) (Rabe-Hesketh and Skrondal 2006). Both conventions were rebuilt from WeMix's own pieces (I the numDeriv Hessian of WeMix's lnl(beta, theta, sigma) at its optimum, J WeMix's own joint score cross-product bhatq$Jacobian): the block-diagonal form reproduces the frozen WeMix SEs to 1e-11 relative on beta and 1e-7 on the variances, and the joint form reproduces glmm's SEs to 2e-6 relative on every quantity of the four Gaussian survey cells. The two differ most where a random slope's variance is correlated with its fixed slope. On svy_gau_slope (simulated, random intercept and x slope) the x slope's SE differs by 9.56e-3 relative and the variance SEs by up to 6.65e-3 (the covariance). Measured 2026-11-27 against the frozen svy_gau_slope.json."
+    },
+    {
+      "id": "oracle-survey-svy-bin-int-se-vars-wemix-shifted-hessian",
+      "cell": "svy_bin_int",
+      "comparison": [
+        "oracle-tier"
+      ],
+      "quantities": [
+        "se_vars"
+      ],
+      "max_rel": {
+        "se_vars": 0.0011
+      },
+      "direction": "glmm's variance SE is below WeMix 4.0.3's, which takes the Hessian off the optimum; 0.1319867 against 0.1321280 (1.07e-3)",
+      "summary": "WeMix 4.0.3's binomial and Poisson mix() takes the Hessian behind every SE at the estimate plus 2e-4 times the index of each variance below 1 (need_fix_vars), not at the optimum, so its SEs carry the error of that shift. Rebuilt from WeMix's own pieces with the Hessian at its optimum (numDeriv Hessian of its summed lnl, J from its per-group lnl), WeMix's sandwich gives a variance SE of 0.1319864, against the frozen 0.1321280; glmm's is 0.1319867, 2e-6 relative from the at-optimum value. WeMix's development version 4.0.4 (GitHub main, commit of 2026-11-24, not on CRAN on 2026-11-27) takes the Hessian at the optimum and gives 0.1319864097. The beta SEs move by at most 3.3e-4 relative under the shift and stay inside the band. Measured 2026-11-27 against the frozen svy_bin_int.json."
+    },
+    {
+      "id": "oracle-survey-svy-poi-int-se-vars-wemix-shifted-hessian",
+      "cell": "svy_poi_int",
+      "comparison": [
+        "oracle-tier"
+      ],
+      "quantities": [
+        "se_vars"
+      ],
+      "max_rel": {
+        "se_vars": 0.0013
+      },
+      "direction": "glmm's variance SE is below WeMix 4.0.3's, which takes the Hessian off the optimum; 0.1327244 against 0.1328959 (1.29e-3)",
+      "summary": "WeMix 4.0.3's binomial and Poisson mix() takes the Hessian behind every SE at the estimate plus 2e-4 times the index of each variance below 1 (need_fix_vars), not at the optimum, so its SEs carry the error of that shift. Rebuilt from WeMix's own pieces with the Hessian at its optimum (numDeriv Hessian of its summed lnl, J from its per-group lnl), WeMix's sandwich gives a variance SE of 0.1327247, against the frozen 0.1328959; glmm's is 0.1327244, 2e-6 relative from the at-optimum value. WeMix's development version 4.0.4 (GitHub main, commit of 2026-11-24, not on CRAN on 2026-11-27) takes the Hessian at the optimum and gives 0.1327246691. The beta SEs move by at most 3.3e-4 relative under the shift and stay inside the band. Measured 2026-11-27 against the frozen svy_poi_int.json."
+    },
+    {
+      "id": "oracle-survey-svy3-gau-int-se-wemix-block-diagonal-gaussian-sandwich",
+      "cell": "svy3_gau_int",
+      "comparison": [
+        "oracle-tier"
+      ],
+      "quantities": [
+        "se",
+        "se_vars"
+      ],
+      "max_rel": {
+        "se": 0.0024,
+        "se_vars": 0.0068
+      },
+      "direction": "glmm's joint I^-1 J I^-1 against WeMix's block-diagonal Gaussian sandwich; worst se[0] (Intercept) 0.1093473 against 0.1090917 (2.34e-3), worst se_vars Residual 0.0438028 against 0.0435076 (6.74e-3)",
+      "summary": "WeMix 4.0.3's Gaussian mix() gives the SEs of the fixed effects from the beta blocks of I and J alone (cov_mat J_bb cov_mat, with cov_mat the inverse beta block of the information at fixed variances) and the SEs of the variances one level at a time, from a sandwich over that level's theta and sigma at fixed beta, with no covariances between levels; its vignette Weighted_Linear_Mixed_Effects_Models says \"These variance terms have their variance estimated assuming that they are uncorrelated with the beta terms\". glmm's SEs are the joint sandwich I^-1 J I^-1 over all of (beta, Sigma of every level, sigma^2) (Rabe-Hesketh and Skrondal 2006). Both conventions were rebuilt from WeMix's own pieces (I the numDeriv Hessian of WeMix's lnl(beta, theta, sigma) at its optimum, J WeMix's own score cross-product over the top-level units, bhatq$Jacobian): on svy3_gau_int the block-diagonal form reproduces the frozen WeMix SEs to 3e-10 relative on beta and 1e-7 on the variances, and the joint form reproduces glmm's SEs to 2e-7 relative on every quantity. On svy3_gau_int (simulated, random intercepts at levels 2 and 3) the beta SEs differ by up to 2.34e-3 relative and the variance SEs by up to 6.74e-3. Measured and rebuilt 2026-12-08 against the frozen svy3_gau_int.json."
+    },
+    {
+      "id": "oracle-survey-svy3-gau-slope3-se-wemix-block-diagonal-gaussian-sandwich",
+      "cell": "svy3_gau_slope3",
+      "comparison": [
+        "oracle-tier"
+      ],
+      "quantities": [
+        "se",
+        "se_vars"
+      ],
+      "max_rel": {
+        "se": 0.0015,
+        "se_vars": 0.028
+      },
+      "direction": "glmm's joint I^-1 J I^-1 against WeMix's block-diagonal Gaussian sandwich; worst se[1] (x) 0.0555640 against 0.0556423 (1.41e-3), worst se_vars school.(Intercept) 0.0780502 against 0.0759039 (2.75e-2)",
+      "summary": "WeMix 4.0.3's Gaussian mix() gives the SEs of the fixed effects from the beta blocks of I and J alone (cov_mat J_bb cov_mat, with cov_mat the inverse beta block of the information at fixed variances) and the SEs of the variances one level at a time, from a sandwich over that level's theta and sigma at fixed beta, with no covariances between levels; its vignette Weighted_Linear_Mixed_Effects_Models says \"These variance terms have their variance estimated assuming that they are uncorrelated with the beta terms\". glmm's SEs are the joint sandwich I^-1 J I^-1 over all of (beta, Sigma of every level, sigma^2) (Rabe-Hesketh and Skrondal 2006). Both conventions were rebuilt from WeMix's own pieces (I the numDeriv Hessian of WeMix's lnl(beta, theta, sigma) at its optimum, J WeMix's own score cross-product over the top-level units, bhatq$Jacobian): on svy3_gau_slope3 the block-diagonal form reproduces the frozen WeMix SEs to 3e-10 relative on beta and 6e-7 on the variances, and the joint form reproduces glmm's SEs to 3e-6 relative on every quantity. On svy3_gau_slope3 (simulated, an x slope at level 3) the beta SEs differ by up to 1.41e-3 relative and the variance SEs by up to 2.75e-2. Measured and rebuilt 2026-12-08 against the frozen svy3_gau_slope3.json."
+    },
+    {
+      "id": "oracle-survey-svy3-gau-slope2-se-wemix-block-diagonal-gaussian-sandwich",
+      "cell": "svy3_gau_slope2",
+      "comparison": [
+        "oracle-tier"
+      ],
+      "quantities": [
+        "se",
+        "se_vars"
+      ],
+      "max_rel": {
+        "se": 0.0082,
+        "se_vars": 0.016
+      },
+      "direction": "glmm's joint I^-1 J I^-1 against WeMix's block-diagonal Gaussian sandwich; worst se[1] (x) 0.0519173 against 0.0514938 (8.16e-3), worst se_vars school.(Intercept) 0.1082614 against 0.1065951 (1.54e-2)",
+      "summary": "WeMix 4.0.3's Gaussian mix() gives the SEs of the fixed effects from the beta blocks of I and J alone (cov_mat J_bb cov_mat, with cov_mat the inverse beta block of the information at fixed variances) and the SEs of the variances one level at a time, from a sandwich over that level's theta and sigma at fixed beta, with no covariances between levels; its vignette Weighted_Linear_Mixed_Effects_Models says \"These variance terms have their variance estimated assuming that they are uncorrelated with the beta terms\". glmm's SEs are the joint sandwich I^-1 J I^-1 over all of (beta, Sigma of every level, sigma^2) (Rabe-Hesketh and Skrondal 2006). Both conventions were rebuilt from WeMix's own pieces (I the numDeriv Hessian of WeMix's lnl(beta, theta, sigma) at its optimum, J WeMix's own score cross-product over the top-level units, bhatq$Jacobian): on svy3_gau_slope2 the block-diagonal form reproduces the frozen WeMix SEs to 2e-9 relative on beta and 4e-7 on the variances, and the joint form reproduces glmm's SEs to 3e-6 relative on every quantity. On svy3_gau_slope2 (simulated, an x slope at level 2) the beta SEs differ by up to 8.16e-3 relative and the variance SEs by up to 1.54e-2. Measured and rebuilt 2026-12-08 against the frozen svy3_gau_slope2.json."
+    },
+    {
+      "id": "oracle-survey-svy3-ss-se-wemix-block-diagonal-gaussian-sandwich",
+      "cell": "svy3_ss",
+      "comparison": [
+        "oracle-tier"
+      ],
+      "quantities": [
+        "se",
+        "se_vars"
+      ],
+      "max_rel": {
+        "se": 0.0064,
+        "se_vars": 0.014
+      },
+      "direction": "glmm's joint I^-1 J I^-1 against WeMix's block-diagonal Gaussian sandwich; worst se[0] (Intercept) 8.612078 against 8.557392 (6.35e-3), worst se_vars Subject.(Intercept) 202.5328 against 199.7523 (1.37e-2)",
+      "summary": "WeMix 4.0.3's Gaussian mix() gives the SEs of the fixed effects from the beta blocks of I and J alone (cov_mat J_bb cov_mat, with cov_mat the inverse beta block of the information at fixed variances) and the SEs of the variances one level at a time, from a sandwich over that level's theta and sigma at fixed beta, with no covariances between levels; its vignette Weighted_Linear_Mixed_Effects_Models says \"These variance terms have their variance estimated assuming that they are uncorrelated with the beta terms\". glmm's SEs are the joint sandwich I^-1 J I^-1 over all of (beta, Sigma of every level, sigma^2) (Rabe-Hesketh and Skrondal 2006). Both conventions were rebuilt from WeMix's own pieces (I the numDeriv Hessian of WeMix's lnl(beta, theta, sigma) at its optimum, J WeMix's own score cross-product over the top-level units, bhatq$Jacobian): on svy3_ss the block-diagonal form reproduces the frozen WeMix SEs to 1e-11 relative on beta and 3e-7 on the Subject and residual variances, and the SEs of the Group variances, of order 1e-9 to 1e-11, to 6e-3 relative. glmm holds the Group variances at 0 and gives them no SE, so the joint form leaves the Group block out; it reproduces glmm's other SEs to 5e-6 relative. On svy3_ss (WeMix's three-level sleepstudy example, two Group units, Group variances at 0 in glmm) the beta SEs differ by up to 6.35e-3 relative and the variance SEs by up to 1.37e-2. Measured and rebuilt 2026-12-08 against the frozen svy3_ss.json."
+    },
+    {
+      "id": "oracle-survey-svy4-gau-int-se-wemix-block-diagonal-gaussian-sandwich",
+      "cell": "svy4_gau_int",
+      "comparison": [
+        "oracle-tier"
+      ],
+      "quantities": [
+        "se",
+        "se_vars"
+      ],
+      "max_rel": {
+        "se": 0.0097,
+        "se_vars": 0.041
+      },
+      "direction": "glmm's joint I^-1 J I^-1 against WeMix's block-diagonal Gaussian sandwich; worst se[1] (x) 0.0332649 against 0.0335901 (9.68e-3), worst se_vars district.(Intercept) 0.0895564 against 0.0858911 (4.09e-2)",
+      "summary": "WeMix 4.0.3's Gaussian mix() gives the SEs of the fixed effects from the beta blocks of I and J alone (cov_mat J_bb cov_mat, with cov_mat the inverse beta block of the information at fixed variances) and the SEs of the variances one level at a time, from a sandwich over that level's theta and sigma at fixed beta, with no covariances between levels; its vignette Weighted_Linear_Mixed_Effects_Models says \"These variance terms have their variance estimated assuming that they are uncorrelated with the beta terms\". glmm's SEs are the joint sandwich I^-1 J I^-1 over all of (beta, Sigma of every level, sigma^2) (Rabe-Hesketh and Skrondal 2006). Both conventions were rebuilt from WeMix's own pieces (I the numDeriv Hessian of WeMix's lnl(beta, theta, sigma) at its optimum, J WeMix's own score cross-product over the top-level units, bhatq$Jacobian): on svy4_gau_int the block-diagonal form reproduces the frozen WeMix SEs to 2e-9 relative on beta and 8e-7 on the variances, and the joint form reproduces glmm's SEs to 2e-6 relative on every quantity. On svy4_gau_int (simulated, random intercepts at levels 2, 3 and 4) the beta SEs differ by up to 9.68e-3 relative and the variance SEs by up to 4.09e-2. Measured and rebuilt 2026-12-08 against the frozen svy4_gau_int.json."
+    },
+    {
+      "id": "oracle-survey-svy4-gau-slope-se-wemix-block-diagonal-gaussian-sandwich",
+      "cell": "svy4_gau_slope",
+      "comparison": [
+        "oracle-tier"
+      ],
+      "quantities": [
+        "se",
+        "se_vars"
+      ],
+      "max_rel": {
+        "se": 0.0082,
+        "se_vars": 0.066
+      },
+      "direction": "glmm's joint I^-1 J I^-1 against WeMix's block-diagonal Gaussian sandwich; worst se[1] (x) 0.0432517 against 0.0428985 (8.17e-3), worst se_vars school.(Intercept) 0.0887782 against 0.0830038 (6.50e-2)",
+      "summary": "WeMix 4.0.3's Gaussian mix() gives the SEs of the fixed effects from the beta blocks of I and J alone (cov_mat J_bb cov_mat, with cov_mat the inverse beta block of the information at fixed variances) and the SEs of the variances one level at a time, from a sandwich over that level's theta and sigma at fixed beta, with no covariances between levels; its vignette Weighted_Linear_Mixed_Effects_Models says \"These variance terms have their variance estimated assuming that they are uncorrelated with the beta terms\". glmm's SEs are the joint sandwich I^-1 J I^-1 over all of (beta, Sigma of every level, sigma^2) (Rabe-Hesketh and Skrondal 2006). Both conventions were rebuilt from WeMix's own pieces (I the numDeriv Hessian of WeMix's lnl(beta, theta, sigma) at its optimum, J WeMix's own score cross-product over the top-level units, bhatq$Jacobian): on svy4_gau_slope the block-diagonal form reproduces the frozen WeMix SEs to 2e-10 relative on beta and 1e-6 on the variances, and the joint form reproduces glmm's SEs to 9e-6 relative on every quantity. On svy4_gau_slope (simulated, intercepts at levels 2, 3 and 4 and an x slope at level 2) the beta SEs differ by up to 8.17e-3 relative and the variance SEs by up to 6.50e-2. Measured and rebuilt 2026-12-08 against the frozen svy4_gau_slope.json."
+    },
+    {
+      "id": "oracle-survey-svy3-bin-agq-se-wemix-shifted-hessian",
+      "cell": "svy3_bin_agq",
+      "comparison": [
+        "oracle-tier"
+      ],
+      "quantities": [
+        "se_vars"
+      ],
+      "max_rel": {
+        "se_vars": 0.0033
+      },
+      "direction": "glmm's SEs against WeMix 4.0.3's, which takes the Hessian off the optimum; worst se_vars school:(Intercept) 0.0804415 against 0.0807037 (3.25e-3)",
+      "summary": "WeMix 4.0.3's binomial and Poisson mix() takes the Hessian behind every SE at the estimate plus 2e-4 times the index of each variance below 1 (need_fix_vars), not at the optimum, as on the two-level cells (svy_bin_int, svy_poi_int), where rebuilding WeMix's sandwich at the optimum reproduced glmm's SEs. Both variances of this cell are below 1. Rebuilt from WeMix's own pieces (numDeriv Hessian of its summed lnl, J from its lnl per school): with the Hessian at the shifted point the sandwich reproduces the frozen WeMix SEs to 5e-7 relative, and with the Hessian at the optimum it reproduces glmm's SEs to 4e-7 relative. The shift moves the variance SEs by 2.41e-3 (class) and 3.26e-3 (school) relative and the beta SEs by up to 9.0e-4. On svy3_bin_agq (simulated binomial, random intercepts at levels 2 and 3, 13 nodes) the variance SEs differ by up to 3.25e-3. Measured and rebuilt 2026-12-08 against the frozen svy3_bin_agq.json."
+    },
+    {
+      "id": "oracle-survey-svy3-poi-agq-se-wemix-shifted-hessian",
+      "cell": "svy3_poi_agq",
+      "comparison": [
+        "oracle-tier"
+      ],
+      "quantities": [
+        "se",
+        "se_vars"
+      ],
+      "max_rel": {
+        "se": 0.0012,
+        "se_vars": 0.0048
+      },
+      "direction": "glmm's SEs against WeMix 4.0.3's, which takes the Hessian off the optimum; worst se[0] (Intercept) 0.0856533 against 0.0857535 (1.17e-3), worst se_vars school:(Intercept) 0.0757684 against 0.0761297 (4.75e-3)",
+      "summary": "WeMix 4.0.3's binomial and Poisson mix() takes the Hessian behind every SE at the estimate plus 2e-4 times the index of each variance below 1 (need_fix_vars), not at the optimum, as on the two-level cells (svy_bin_int, svy_poi_int), where rebuilding WeMix's sandwich at the optimum reproduced glmm's SEs. Both variances of this cell are below 1. Rebuilt from WeMix's own pieces (numDeriv Hessian of its summed lnl, J from its lnl per school): with the Hessian at the shifted point the sandwich reproduces the frozen WeMix SEs to 8e-7 relative, and with the Hessian at the optimum it reproduces glmm's SEs to 2e-6 relative. The shift moves the variance SEs by 4.13e-3 (class) and 4.77e-3 (school) relative and the beta SEs by up to 1.17e-3. On svy3_poi_agq (simulated Poisson, random intercepts at levels 2 and 3, 13 nodes) the beta SEs differ by up to 1.17e-3 relative and the variance SEs by up to 4.75e-3. Measured and rebuilt 2026-12-08 against the frozen svy3_poi_agq.json."
+    },
+    {
+      "id": "oracle-survey-svy3-poi-lap-se-wemix-shifted-hessian",
+      "cell": "svy3_poi_lap",
+      "comparison": [
+        "oracle-tier"
+      ],
+      "quantities": [
+        "se_vars"
+      ],
+      "max_rel": {
+        "se_vars": 0.0036
+      },
+      "direction": "glmm's SEs against WeMix 4.0.3's, which takes the Hessian off the optimum; worst se_vars class:(Intercept) 0.0428124 against 0.0429647 (3.55e-3)",
+      "summary": "WeMix 4.0.3's binomial and Poisson mix() takes the Hessian behind every SE at the estimate plus 2e-4 times the index of each variance below 1 (need_fix_vars), not at the optimum, as on the two-level cells (svy_bin_int, svy_poi_int), where rebuilding WeMix's sandwich at the optimum reproduced glmm's SEs. Both variances of this cell are below 1. Rebuilt from WeMix's own pieces (numDeriv Hessian of its summed lnl, J from its lnl per school): with the Hessian at the shifted point the sandwich reproduces the frozen WeMix SEs to 8e-7 relative, and with the Hessian at the optimum it reproduces glmm's SEs to 5e-6 relative. The shift moves the variance SEs by 3.56e-3 (class) and 3.39e-3 (school) relative and the beta SEs by up to 8.6e-4. On svy3_poi_lap (simulated Poisson, random intercepts at levels 2 and 3, Laplace) the variance SEs differ by up to 3.55e-3. Measured and rebuilt 2026-12-08 against the frozen svy3_poi_lap.json."
     }
   ]
 }

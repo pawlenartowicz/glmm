@@ -53,6 +53,7 @@ Which test a row gets depends on the model, as in lmerTest, `lm` and `glm`:
 | OLS; Gamma and inverse-Gaussian GLMs with φ estimated | F on the residual df `n − p` | the same |
 | binomial, Poisson and negative-binomial GLMs, a Gamma or inverse-Gaussian GLM with φ held, every GLMM but a Poisson one | Wald χ² on the rank of the term's hypothesis | `Chisq`, `Df`, `Pr(>Chisq)` |
 | Poisson GLMM | likelihood-ratio χ² on the rank of the term's hypothesis, from a refit of the model under it | the same |
+| survey-weighted fit (`survey_weights`), any family | Wald χ² on the sandwich covariance | `Chisq`, `Df`, `Pr(>Chisq)` |
 
 These are the rows of the default, `test = "auto"`; on a fit with χ² rows,
 `test` picks the other test
@@ -120,6 +121,8 @@ term's statistic is 9.75 with lmerTest's metric, an F, and 10.00 with car's, a
 Wald χ²; on one df the two share a scale, so the gap is the metric alone). Each
 table matches the tool an R user would reach for on that model. Type I is not
 offered.
+
+On a survey-weighted fit, a Gaussian model's Type II rows use lmerTest's hypotheses, tested by Wald χ² on the sandwich covariance. A binomial or Poisson survey fit has no Type II table: car's construction reads the model covariance, which assumes a true likelihood, so `type = "II"` is refused there.
 
 **Row order** is R's term order: by degree, then by position in the formula.
 A term whose columns are all aliased keeps its place, with a NaN row and a
@@ -189,6 +192,7 @@ The Wald rows of the same fit are 72.800 (`YEAR`) and 62.839 (`cHEIGHT`).
 **What `"auto"` picks.** One test for the whole table, chosen from the family
 and whether the model has random effects, never from the size of the data:
 
+- a survey-weighted fit, of any family: the Wald rows, the only test a pseudo-likelihood has;
 - a Poisson model with random effects: the likelihood-ratio rows;
 - every other model with χ² rows: the Wald rows. That is a binomial GLMM
   (Bernoulli or with trials), a negative binomial GLMM, a GLMM of any other
@@ -205,10 +209,7 @@ Deviance Table" ("Type II …" with `type = "II"`); the second line is:
 - `test = "auto"` on a Poisson GLMM: `Likelihood-ratio chi-squared tests
   (each term's model refitted without it) on the reduced design; test =
   "auto": Poisson model with random effects`;
-- `test = "auto"` on any other fit with χ² rows: `Wald chi-squared tests;
-  test = "auto": ` and the reason, one of "binomial model with random
-  effects", "negative binomial model with random effects", "Gamma model with
-  random effects" and "model without random effects";
+- `test = "auto"` on any other fit with χ² rows: `Wald chi-squared tests; test = "auto": ` and the reason, one of "binomial model with random effects", "negative binomial model with random effects", "Gamma model with random effects", "model without random effects" and "survey-weighted fit";
 - `test = "LRT"`: `Likelihood-ratio chi-squared tests (each term's model
   refitted without it) on the reduced design; test = "LRT"`;
 - `test = "Wald"`: none; the heading is the one line "Type III Analysis of
@@ -283,7 +284,7 @@ value. `compare()` makes its two fits with `anova_test = "Wald"`:
 **What `test` refuses.** Each refusal names its fix; the texts are in
 [`warnings.md`](warnings.md#test-and-comparison-errors).
 
-- `test = "LRT"` on a fit made with `anova_test = "Wald"`: refit with
+- `test = "LRT"` on a fit made with `anova_test = "Wald"` (not a survey fit): refit with
   `anova_test = "LRT"`.
 - `test = "auto"` on a Poisson GLMM fitted with `anova_test = "Wald"`: an
   error, not a silent switch to Wald. Ask for `test = "Wald"`, or refit with
@@ -300,6 +301,34 @@ gets likelihood-ratio rows for some models and Wald rows for
 others, under the same column names. To keep one test, name it in `anova()`:
 `test = "Wald"` makes no refits and is the fastest, and `test = "LRT"` refits
 every model.
+
+## One joint test of any combination: `contrast_test()`
+
+`contrast_test(m, L, rhs = NULL)` in R and `m.contrast_test(L, rhs=None)` in Python test the hypothesis `L β = rhs` in one Wald test, from what the fit stores, with no refit. `L` has one column per coefficient, aliased ones included, and one row per combination tested. `rhs` has one value per row of `L`; without it the hypothesis is `L β = 0`. The row is the test the fit's `anova(m)` table runs: the F test on OLS, on a Gaussian mixed model (Satterthwaite's denominator df) and on the Gamma and inverse-Gaussian GLMs with an estimated dispersion, and the Wald chi-squared test on every other fit.
+
+A non-zero `rhs` is tested as lmerTest's `contestMD` tests it: the statistic is built on `L β̂ − rhs`, and the df are the same as for `rhs = 0`. When the rows of `L` are linearly dependent (one row is a combination of others), the test runs on the directions the rows span, and `rhs` must follow the same dependence: a row that is the sum of two others needs the sum of their `rhs`. Otherwise the hypothesis contradicts itself, and the call is an error. As in `MASS::ginv`, a direction of `L` whose singular value is at most √ε (about 1.5e-8) of the largest counts as dependent, and `rhs` may miss the dependence by √ε of its largest value. Both are measured on the rows of `L` scaled so that the largest entry of each is between 1 and 2.
+
+```r
+L <- rbind(c(0, 1, 0), c(0, 0, 1))
+contrast_test(m, L, rhs = c(0.5, 0))   # beta_2 = 0.5 and beta_3 = 0
+```
+
+```python
+m.contrast_test([[0, 1, 0], [0, 0, 1]], rhs=[0.5, 0])
+```
+
+**The parameters of a survey-weighted fit.** On a survey fit, `L` may instead have one column per survey parameter, in the order of the rows of `m$survey$vcov` (`m.survey["names"]` in Python): the coefficients, the random-effect variances and covariances, and on a Gaussian model the residual variance. The row is then the Wald chi-squared test of `L ψ = rhs` on that sandwich covariance, at the estimates `m$survey$estimate` (`m.survey["estimate"]`), on the rank of `L V Lᵀ`. The variances and covariances are on the variance scale, in the units of the data. A row with a non-zero entry on a parameter the fit held fixed (a variance at 0, or a correlation at −1 or 1, whose row of the sandwich is NaN) gives an untested row (`NA` in R, NaN in Python) and a note naming the parameter. A hypothesis that puts a variance at or below 0 is an error, because a variance of 0 is on the edge of its range, where the chi-squared reference does not hold. That is a variance the rows of `L` fix, alone or together, at a value at or below 0, or a row that adds up variances with weights of one sign and tests the sum against a value at or below 0. A covariance can be tested against 0, and a variance against a positive value.
+
+```r
+# The random-intercept variance equals 0.5, and the intercept-slope covariance is 0.
+k <- nrow(m$survey$vcov)
+L <- matrix(0, 2, k, dimnames = list(NULL, rownames(m$survey$vcov)))
+L[1, "school.(Intercept)"] <- 1
+L[2, "school.(Intercept).x"] <- 1
+contrast_test(m, L, rhs = c(0.5, 0))
+```
+
+From Rust, the same test is `glmm::orchestrate::contrast_test` (feature `orchestrate`), whose last two arguments are `rhs: Option<&[f64]>` and `survey: Option<&SurveyRecord>`; `Fit::contrast_t` and `Fit::contrast_f` test `L β = 0`. `SurveyInfo::estimate` and `SurveyInfo::variance` give the estimates and the variance flags of a survey fit's parameters.
 
 ## Pairwise comparisons: `pairwise()`
 
@@ -345,7 +374,7 @@ How each row is made:
   is at the transform of its mean (`log(x̄)`, as emmeans).
 - The test is the t test on Satterthwaite's df on a Gaussian mixed model, the
   t test on the residual df `n − p` on OLS and the Gamma and inverse-Gaussian
-  GLMs, and the z test on every other fit (`df` is `Inf`).
+  GLMs, and the z test on every other fit (`df` is `Inf`). On a survey-weighted fit it is the z test on the sandwich covariance, whatever the family.
 - On a log or logit link each row also has the ratio of the two means,
   `exp(estimate)`, with its SE: `odds.ratio` on a logit link, `ratio` on a
   log link.
@@ -382,7 +411,7 @@ parameter is held at points on either side of its estimate while the others are
 re-optimized, and a bound is where the signed square root of the deviance
 change, `ζ`, reaches `±z`, `z = Φ⁻¹((1 + level)/2)`. The interval inverts the
 likelihood-ratio test of the parameter, so unlike a Wald interval it can be
-asymmetric, and it stays inside a variance parameter's range.
+asymmetric, and it stays inside a variance parameter's range. A survey-weighted fit is refused before any work: its pseudo-likelihood is not a likelihood, so there is no likelihood-ratio test to invert.
 
 ```r
 confint(m, method = "profile")                    # every row
@@ -510,10 +539,7 @@ the two formulas.
 | the fixed part, two Gamma or inverse-Gaussian GLMs with φ estimated | ML | Wald F on `(r, n − p)` |
 | any other family (GLM or GLMM) | ML (Laplace or AGQ for a GLMM) | likelihood-ratio test labelled with the objective: χ²(Δnpar) when the random parts are equal, else the boundary rule |
 
-A Gaussian pair fitted by ML (not two OLS fits) carries the note "Both models
-were fitted by ML because their fixed parts differ." When `nAGQ` applies to one model and not
-the other (a second grouping in `f1`), the other falls back to Laplace with
-the usual warning, and the comparison notes the two node counts.
+A Gaussian pair fitted by ML (not two OLS fits) carries the note "Both models were fitted by ML because their fixed parts differ." When `nAGQ` applies to one model and not the other (more than 3 random effects per group in `f1`), the other falls back to Laplace with the usual warning, and the comparison notes the two node counts. A second grouping in either model makes `nAGQ > 1` an error.
 
 ### `anova(m0, m1)`: two existing fits
 
@@ -884,7 +910,7 @@ full texts are in [`warnings.md`](warnings.md#test-and-comparison-errors).
 | two REML fits with different fixed parts | `compare()`, which fits both by ML, or refit both with `REML = FALSE` (`reml=False`) |
 | the same model twice, or the same parameter count | compare two models that differ by at least one parameter |
 | an interaction without its marginal terms (`anova(m)`) | add the missing terms |
-| `test = "LRT"` on a fit made with `anova_test = "Wald"` | refit with `anova_test = "LRT"` (Python `anova_test="LRT"`) |
+| `test = "LRT"` on a fit made with `anova_test = "Wald"` (not a survey fit) | refit with `anova_test = "LRT"` (Python `anova_test="LRT"`) |
 | `test = "auto"` on a Poisson GLMM fitted with `anova_test = "Wald"` | ask for `test = "Wald"`, or refit with the default `anova_test = "auto"` |
 | `test = "Wald"` or `test = "LRT"` on a fit with F rows | leave `test` at its default |
 | `test` with two fits | leave it out: a comparison's test follows from the two models |
@@ -893,6 +919,8 @@ full texts are in [`warnings.md`](warnings.md#test-and-comparison-errors).
 | profile intervals of a GLMM, OLS or a GLM | none: profile intervals cover Gaussian mixed models; use the Wald intervals of `confint(m)` |
 | profile intervals of a fit with an aliased coefficient | drop the aliased column from the formula and refit |
 | a profile `parm` name the model does not have | pass a name from the message's list, `"theta_"` or `"beta_"` |
+| a likelihood-ratio test (`test = "LRT"`, `anova(m0, m1)`) or profile intervals on a survey-weighted fit | use Wald tests on the larger fit: `anova(m)`, or `contrast_test(m, L)` on the added coefficients; for intervals, the Wald intervals of `confint(m)` |
+| a Type II table (`type = "II"`) on a binomial or Poisson survey-weighted fit | use Type III, the default |
 | `nsim` outside 1 to 1,000,000, or `seed` outside its port's range | pass a whole number in range, or leave them at their defaults |
 
 ## The notes a table can carry
@@ -908,6 +936,7 @@ A note about one row is printed after that row's label, for example
 | The coefficient `<name>` is aliased, so the hypothesis was not tested. | a term with an aliased column (NaN row), one note per aliased coefficient, named as in the fit's coefficient names |
 | No denominator df (`<reason>`), so the hypothesis was not tested. | an F row with no df: Satterthwaite switched off or failed |
 | Partial eta-squared uses the Satterthwaite denominator df, so it is approximate. | an F table on Satterthwaite's df (last note) |
+| The parameter `<name>` was held fixed in the fit (a variance at 0, or a correlation at -1 or 1), so it has no standard error and the hypothesis was not tested. | `contrast_test()` over a survey fit's parameters, on a parameter whose sandwich row is NaN (NaN row) |
 | The `<rows>` tested coefficients span `<rank>` directions of their covariance; the test is on those `<rank>`. | a rank-deficient hypothesis |
 | The `<rows>` tested coefficients span no direction of their covariance, so there is nothing to test. | an `L` that is zero on every tested coefficient |
 | A model refitted for this term's likelihood-ratio test did not converge, or its log-likelihood is not finite, so the statistic and its p-value are NaN. | a likelihood-ratio row whose refit did not converge, or whose log-likelihood is not finite |
@@ -953,6 +982,8 @@ repeats the call with the tables' value when `anova()` needs them.
 it per row. `nesting`, `compare`, `term_tests` and their types are under the
 semver promise; `compare_stored`, `anova::Model` and the `orchestrate` items
 are not.
+
+On a survey fit (`Fit::survey` is `Some`), `term_tests` returns `TermTestError::SurveyFit` for likelihood-ratio rows and `TermTestError::SurveyType2` for a binomial or Poisson Type II table, and `TermTest::Auto` gives Wald rows with `ChoiceReason::SurveyFit`. `compare` and `compare_stored` return `CompareError::SurveyFit` when either side is a survey fit; `anova::Model`'s `survey` field carries that flag for a stored fit.
 
 The pairwise comparisons are `glmm::formula::pairwise(&model, factor, by,
 adjust)`, with `by` `None`, `Some(By::Levels(name))` or `Some(By::Values(name,

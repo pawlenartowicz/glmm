@@ -617,10 +617,6 @@ fn a_python_none_gets_the_options_own_text() {
         "satterthwaite must be True or False, got None"
     );
     assert_eq!(
-        refused(lmm(vec![("nagq", Value::Null)])),
-        "nagq must be an odd integer in 1..=25, got None"
-    );
-    assert_eq!(
         refused(lmm(vec![("anova_test", Value::Null)])),
         r#"anova_test must be "auto", "Wald" or "LRT", got None"#
     );
@@ -631,6 +627,35 @@ fn a_python_none_gets_the_options_own_text() {
     assert_eq!(
         refused(predict(Port::Python, vec![("scale", Value::Null)])),
         r#"type must be "link" or "response", got None"#
+    );
+}
+
+/// `nagq` `None` / `NULL` is the automatic node count, which a fit without
+/// survey weights runs at 1; an explicit 0 is refused, since lme4 reads it as
+/// another fit.
+#[test]
+fn nagq_null_is_automatic_and_zero_is_refused() {
+    let glmm = |port, nagq| {
+        fit(
+            port,
+            "y ~ Days + (1 | Subject)",
+            counts(),
+            "poisson",
+            vec![("nagq", nagq)],
+        )
+    };
+    for port in [Port::Python, Port::R] {
+        let out = glmm(port, Value::Null).unwrap();
+        assert_eq!(field(&out, "nagq"), &Value::I64(1));
+        assert_eq!(field(&out, "objective"), &text("laplace"));
+    }
+    assert_eq!(
+        refused(glmm(Port::Python, Value::I64(0))),
+        "nagq = 0 (lme4's fast fit) is not supported; use None for automatic or 1 for Laplace"
+    );
+    assert_eq!(
+        refused(glmm(Port::R, Value::I64(0))),
+        "nAGQ = 0 (lme4's fast fit) is not supported; use NULL for automatic or 1 for Laplace"
     );
 }
 
@@ -818,6 +843,14 @@ fn ignored_arguments_come_back_as_notes() {
             codes: codes.iter().map(|&c| c as i32).collect(),
         },
     );
+    // Four random effects per subject: one more than adaptive quadrature takes.
+    let mut over_cap = numeric(binary());
+    let days = sleepstudy().1;
+    over_cap.push(
+        "d2",
+        Value::Vec(days.iter().map(|d| (d - 4.5).powi(2) / 10.0).collect()),
+    );
+    over_cap.push("d3", Value::Vec(days.iter().map(|d| d.sin()).collect()));
     let start = |fields: Vec<(&str, Value)>| Value::Record(rec(fields));
     let ignored = ("argument_ignored", "note", "Argument ignored");
     // (formula, y, family, options, kind/tier/title, Python message, R message)
@@ -904,20 +937,20 @@ fn ignored_arguments_come_back_as_notes() {
              approximated.",
         ),
         (
-            "y ~ Days + (1 | Subject) + (1 | D)",
+            "y ~ Days + (1 + Days + d2 + d3 | Subject)",
             binary(),
             "binomial",
             vec![
                 ("nagq", Value::I64(3)),
-                ("factors", Value::Record(two_groupings)),
+                ("numeric", Value::Record(over_cap)),
             ],
             ("agq_fallback", "caution", "Adaptive quadrature not used"),
-            "nagq=3 works only for binomial, Poisson, negative-binomial or Gamma models whose \
-             random effects are in one grouping factor, with at most 3 random effects in it. \
-             This model was fitted without adaptive quadrature.",
-            "nAGQ=3 works only for binomial, Poisson, negative-binomial or Gamma models whose \
-             random effects are in one grouping factor, with at most 3 random effects in it. \
-             This model was fitted without adaptive quadrature.",
+            "nagq=3 works only for binomial, Poisson, negative-binomial or Gamma models with at \
+             most 3 random effects in their grouping factor. This model was fitted without \
+             adaptive quadrature.",
+            "nAGQ=3 works only for binomial, Poisson, negative-binomial or Gamma models with at \
+             most 3 random effects in their grouping factor. This model was fitted without \
+             adaptive quadrature.",
         ),
         (
             "y ~ Days",
@@ -947,6 +980,63 @@ fn ignored_arguments_come_back_as_notes() {
         unreachable!()
     };
     assert!(r.get("agq_warning").is_none() && r.get("reml_warning").is_none());
+}
+
+/// `nagq` above 1 on a binomial model with a crossed or a nested second
+/// grouping is refused in `fit` and `compare`, in each port's spelling.
+#[test]
+fn nagq_on_two_groupings_is_refused() {
+    let (levels, codes) = factor(
+        &sleepstudy()
+            .1
+            .iter()
+            .map(|d| d.to_string())
+            .collect::<Vec<_>>(),
+    );
+    let mut two_groupings = subject();
+    two_groupings.push(
+        "D",
+        Value::Factor {
+            levels,
+            codes: codes.iter().map(|&c| c as i32).collect(),
+        },
+    );
+    let extra = || {
+        vec![
+            ("nagq", Value::I64(3)),
+            ("factors", Value::Record(two_groupings.clone())),
+        ]
+    };
+    for (port, message) in [
+        (
+            Port::Python,
+            "nagq=3 needs a single grouping factor (no crossed or nested extra groupings); use \
+             nagq=1, the Laplace approximation.",
+        ),
+        (
+            Port::R,
+            "nAGQ=3 needs a single grouping factor (no crossed or nested extra groupings); use \
+             nAGQ = 1, the Laplace approximation.",
+        ),
+    ] {
+        for formula in [
+            "y ~ Days + (1 | Subject) + (1 | D)",
+            "y ~ Days + (1 | Subject/D)",
+        ] {
+            let e = refused(fit(port, formula, binary(), "binomial", extra()));
+            assert_eq!(e, message, "{formula}");
+        }
+        let mut options = extra();
+        options.push(("family", text("binomial")));
+        options.push(("numeric", Value::Record(numeric(binary()))));
+        let e = refused(compare(
+            port,
+            "y ~ Days + (1 | Subject)",
+            "y ~ Days + (1 | Subject) + (1 | D)",
+            options,
+        ));
+        assert_eq!(e, message);
+    }
 }
 
 #[test]

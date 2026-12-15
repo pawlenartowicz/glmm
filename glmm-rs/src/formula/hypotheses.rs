@@ -338,7 +338,7 @@ pub(crate) fn type3_null_basis(
             .sqrt()
     };
     // `mul` runs at `Par::Seq`; the product operator reads faer's global
-    // parallelism, which starts rayon's global pool on a native build.
+    // parallelism, which starts rayon's global pool when faer's `rayon` is on.
     let resid = frobenius(mul(e.as_ref(), null.as_ref()).as_ref());
     if !resid.is_finite() || resid > NULL_CHECK_REL * frobenius(e.as_ref()) {
         return Err(ReducedDesignError::NoNullBasis);

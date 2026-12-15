@@ -12,6 +12,7 @@ import warnings
 
 import numpy as np
 import pytest
+from bands import exact
 
 import glmm
 
@@ -98,8 +99,8 @@ def test_anova_of_one_fit_reads_the_stored_type3_table(lmm):
     # A one-df term that no other term contains: its F is the square of the
     # summary's t on the same df.
     i = lmm.names.index("x")
-    assert tab["F value"][0] == pytest.approx((lmm.beta[i] / lmm.se[i]) ** 2, rel=1e-8)
-    assert tab["DenDF"][0] == pytest.approx(lmm.coef_df[i], rel=1e-8)
+    assert tab["F value"][0] == exact((lmm.beta[i] / lmm.se[i]) ** 2)
+    assert tab["DenDF"][0] == exact(lmm.coef_df[i])
 
 
 def test_anova_type_ii_reads_the_stored_type2_table(lmm):
@@ -558,7 +559,7 @@ def test_anova_of_two_ml_fits_is_the_comparison_table_smaller_first():
     assert tab["AIC"].tolist() == [small.aic, large.aic]
     assert tab["logLik"].tolist() == [small.loglik, large.loglik]
     assert math.isnan(tab["Chisq"][0]) and math.isnan(tab["Pr(>Chisq)"][0])
-    assert tab["Chisq"][1] == pytest.approx(2 * (large.loglik - small.loglik), rel=1e-12)
+    assert tab["Chisq"][1] == exact(2 * (large.loglik - small.loglik))
     assert tab["Df"][1] == 2
     assert 0 < tab["Pr(>Chisq)"][1] < 1
     assert tab.heading == "Model comparison: likelihood ratio test (ML)"
@@ -583,10 +584,10 @@ def test_two_ols_fits_get_anova_lm_columns():
     assert tab.columns == ["Res.Df", "RSS", "Df", "Sum of Sq", "F", "Pr(>F)"]
     assert tab["Res.Df"].tolist() == [_N - 2, _N - 4]
     assert tab["RSS"].tolist() == [small.rss, large.rss]
-    assert tab["Sum of Sq"][1] == pytest.approx(small.rss - large.rss, rel=1e-12)
+    assert tab["Sum of Sq"][1] == exact(small.rss - large.rss)
     # A comparison that adds one term gives that term's F on the larger fit.
     f_row = glmm.anova(large)["F value"][1]
-    assert tab["F"][1] == pytest.approx(f_row, rel=1e-8)
+    assert tab["F"][1] == exact(f_row)
 
 
 def test_two_gamma_glms_get_the_wald_f_columns_of_car_linear_hypothesis():
@@ -894,6 +895,33 @@ def test_contrast_test_refuses_an_l_of_the_wrong_shape_or_not_finite(lmm):
             lmm.contrast_test(L)
 
 
+def test_contrast_test_passes_rhs_in_the_order_of_l_rows():
+    m = quiet_fit("y ~ x + f")
+    L = _unit_rows(m, ["x", "fb"])
+    rhs = np.array([0.3, -0.2])
+    # The F of beta[[x, fb]] = rhs by hand, from the fit's own estimates and vcov.
+    idx = [m.names.index(n) for n in ("x", "fb")]
+    dev = np.asarray(m.beta, dtype=float)[idx] - rhs
+    p = len(m.names)
+    v = np.asarray(m.vcov, dtype=float).reshape(p, p)[np.ix_(idx, idx)]
+    want = dev @ np.linalg.solve(v, dev) / 2
+    assert m.contrast_test(L, rhs=rhs)["F value"][0] == exact(want)
+
+
+def test_contrast_test_refuses_an_rhs_of_the_wrong_length_not_finite_or_contradicting():
+    m = quiet_fit("y ~ x + f")
+    L = _unit_rows(m, ["x", "fb"])
+    for rhs, message in (
+        ([1.0], "rhs must have one value per row of L, 2; got 1"),
+        ([1.0, np.nan], "rhs must be finite numbers, got NaN"),
+        ([[0.0], [0.0]], "rhs must be a vector, got 2 dimensions"),
+    ):
+        with pytest.raises(ValueError, match=re.escape(message)):
+            m.contrast_test(L, rhs=rhs)
+    with pytest.raises(ValueError, match="contradicts itself"):
+        m.contrast_test(np.vstack([L, L[0]]), rhs=[1.0, 0.0, 2.0])
+
+
 def test_contrast_test_zero_l_same_on_every_route(lmm, pois):
     # The F (LMM, OLS) and Wald chi-squared (GLMM) routes agree on an all-zero L.
     note = (
@@ -933,7 +961,7 @@ def test_pairwise_columns_follow_the_family(lmm, pois):
         assert all(math.isinf(d) for d in tab["df"]) == z
     # The ratio is exp(estimate), on a log link.
     tab = glmm.pairwise(pois[0], "f")
-    np.testing.assert_allclose(tab["ratio"], np.exp(tab["estimate"]), rtol=1e-15)
+    assert tab["ratio"] == exact(np.exp(tab["estimate"]))
 
 
 def test_pairwise_adjust_reaches_the_crate(lmm):
@@ -982,7 +1010,7 @@ def test_pairwise_confint_columns_and_footer(lmm, pois):
     )
     ratio = glmm.pairwise(pois[0], "f").confint()
     assert ratio.columns[-3:] == ["ratio", "ratio.lower.CL", "ratio.upper.CL"]
-    np.testing.assert_allclose(ratio["ratio.lower.CL"], np.exp(ratio["lower.CL"]), rtol=1e-15)
+    assert ratio["ratio.lower.CL"] == exact(np.exp(ratio["lower.CL"]))
     with pytest.raises(ValueError, match="level must be a number strictly between 0 and 1"):
         tab.confint(level=1.0)
     with pytest.raises(ValueError, match="holds intervals already"):

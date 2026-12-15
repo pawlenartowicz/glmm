@@ -81,19 +81,35 @@ test_that("quasi-likelihood dispersion on a mixed binomial is stored", {
 })
 
 test_that("agq_fallback is stored and printed with nAGQ=", {
-  # A binomial model with two grouping factors: mixed, but outside what AGQ covers.
-  d <- transform(MIXED, y = as.numeric(y > 0),
-                 h = factor(sprintf("h%d", (seq_along(x) - 1L) %% 4L)))
-  got <- fit_catching(fastglmm(y ~ x + (1 | g) + (1 | h), d, family = binomial(), nAGQ = 3),
+  # A binomial model with four random effects per group: one more than AGQ covers.
+  d <- transform(MIXED, y = as.numeric(y > 0), x2 = (x / 10)^2, x3 = sin(x))
+  got <- fit_catching(fastglmm(y ~ x + (1 + x + x2 + x3 | g), d, family = binomial(),
+                               nAGQ = 3),
                       "fastglmm_agq_fallback")
   row <- only(got$fit, "agq_fallback")
   expect_identical(row$message, paste(
-    "nAGQ=3 works only for binomial, Poisson, negative-binomial or Gamma models whose",
-    "random effects are in one grouping factor, with at most 3 random effects in it.",
-    "This model was fitted without adaptive quadrature."))
+    "nAGQ=3 works only for binomial, Poisson, negative-binomial or Gamma models with at",
+    "most 3 random effects in their grouping factor. This model was fitted without",
+    "adaptive quadrature."))
   expect_identical(conditionMessage(got$cond), printed(row))
   expect_equal(got$fit$nAGQ, 1L)
-  expect_identical(got$fit$warnings$kind, "agq_fallback")
+})
+
+test_that("weight_power_not_estimated is stored and printed", {
+  # Two crossed groupings, 20 rows, weights not all equal: with one grouping
+  # factor this call would estimate the weight power.
+  d <- transform(MIXED_PAIRS, h = factor(sprintf("h%d", (seq_along(x) - 1L) %% 4L)),
+                 w = 1 + (seq_along(x) - 1L) %% 3L)
+  got <- fit_catching(fastglmm(y ~ x + (1 | g) + (1 | h), d, weights = w),
+                      "fastglmm_weight_power_not_estimated")
+  row <- only(got$fit, "weight_power_not_estimated")
+  expect_identical(c(row$tier, row$title), c("note", "Weights used as given"))
+  expect_identical(row$message, paste(
+    "The weights are used as given: the weight power is estimated only on models with",
+    "one grouping factor."))
+  expect_identical(conditionMessage(got$cond), printed(row))
+  expect_s3_class(got$cond, "fastglmm_diagnostic")
+  expect_equal(got$fit$weight_power, 1)
 })
 
 test_that("singular is stored and printed", {

@@ -1,11 +1,19 @@
-//! Machine-local "what moved" report: fits all 49 `manifest.json` rungs,
-//! appends two more nAGQ=1 twin records (see `NAGQ1_TWIN_RUNGS` below), and
-//! writes one JSON array, `{rung, config, deviance, varcorr, beta, se_hessian,
-//! se_rx, n_eval, converged, singular}` per record (manifest rungs first in
-//! manifest order, then the twins), to `tools/bit_identity/<config>.json`. Dump
-//! before and after a change and diff the two files to see which rungs moved and
-//! by how much; this is under a second, the full accuracy grid (`grid/run.sh`)
-//! is minutes. It is a report, not a gate. The dumps are not committed
+//! Machine-local "what moved" report: fits all 49 `manifest.json` rungs (the
+//! `datasets` rows outside the survey tier), appends two more nAGQ=1 twin
+//! records (see `NAGQ1_TWIN_RUNGS` below), then one record per survey-tier row,
+//! and writes one JSON array to `tools/bit_identity/<config>.json`: manifest
+//! rungs first in manifest order, then the twins, then the survey rows in
+//! manifest order. A rung record is `{rung, config, deviance, varcorr, beta,
+//! se_hessian, se_rx, n_eval, converged, singular}`. Survey rows carry no rung,
+//! so a survey record is keyed by the row's name instead: `{cell, config,
+//! deviance, varcorr, beta, se, n_eval, converged, singular}`, from one fit with
+//! the row's survey-weight columns, one per level, and its `nagq` (1 when
+//! absent), lowered as `glmm-rs/tests/validation_oracle.rs` lowers them; `se` is
+//! the fit's default (sandwich) SE of β. A survey fit that the kernel refuses
+//! writes `{cell, config, refused}` with the refusal's message. Dump before and
+//! after a change and diff the two files to see which records moved and by how
+//! much; this takes seconds, the full accuracy grid (`grid/run.sh`) takes
+//! minutes. It is a report, not a gate. The dumps are not committed
 //! (`.gitignore`) and do not reproduce across CPU microarchitectures, so both
 //! sides of a diff come from the same machine.
 //!
@@ -77,7 +85,11 @@ fn main() {
     .expect("parse manifest");
 
     let mut out = String::from("[\n");
-    let datasets = manifest["datasets"].as_array().expect("manifest.datasets");
+    let (survey, datasets): (Vec<&Value>, Vec<&Value>) = manifest["datasets"]
+        .as_array()
+        .expect("manifest.datasets")
+        .iter()
+        .partition(|s| s["tier"].as_str() == Some("survey"));
     for (i, spec) in datasets.iter().enumerate() {
         if i > 0 {
             out.push_str(",\n");
@@ -85,7 +97,7 @@ fn main() {
         let rung = spec["rung"].as_u64().expect("manifest entry missing rung");
         out.push_str(&rung_record(spec, &config, rung, rung_agq(spec)));
     }
-    for spec in datasets {
+    for &spec in &datasets {
         let rung = spec["rung"].as_u64().expect("manifest entry missing rung");
         if NAGQ1_TWIN_RUNGS.contains(&rung) {
             out.push_str(",\n");
@@ -97,15 +109,75 @@ fn main() {
             ));
         }
     }
+    for &spec in &survey {
+        out.push_str(",\n");
+        out.push_str(&survey_record(spec, &config));
+    }
     out.push_str("\n]\n");
 
     std::fs::create_dir_all(format!("{DIR}/tools/bit_identity")).expect("mk bit_identity");
     let path = format!("{DIR}/tools/bit_identity/{config}.json");
     std::fs::write(&path, &out).expect("write dump");
     println!(
-        "bit_identity  config={config}  rungs={}  -> {path}",
-        datasets.len() + NAGQ1_TWIN_RUNGS.len()
+        "bit_identity  config={config}  rungs={}  survey={}  -> {path}",
+        datasets.len() + NAGQ1_TWIN_RUNGS.len(),
+        survey.len()
     );
+}
+
+/// One record for a survey-tier row, keyed by its name, field order fixed by
+/// hand: `{cell, config, deviance, varcorr, beta, se, n_eval, converged,
+/// singular}`, or `{cell, config, refused}` when the kernel refuses the fit.
+fn survey_record(spec: &Value, config: &str) -> String {
+    let name = spec["name"].as_str().expect("manifest entry missing name");
+    let (mut lo, _table, _family, _formula_str) = lower_rung(spec, DIR);
+    let (header, rows) = read_csv_path(&format!("{DIR}/data/simulated/{name}.csv"));
+    let column = |c: &Value| -> Vec<f64> {
+        let c = c.as_str().expect("survey_weights names");
+        let j = header
+            .iter()
+            .position(|h| h == c)
+            .unwrap_or_else(|| panic!("{name}: survey weight {c:?} not in CSV header"));
+        rows.iter().map(|r| r[j].parse().unwrap()).collect()
+    };
+    let levels: Vec<Vec<f64>> = spec["survey_weights"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{name}: survey_weights"))
+        .iter()
+        .map(column)
+        .collect();
+    lo.survey = Some(levels);
+    // A survey fit takes no weight power, so the options stay at their defaults
+    // apart from the row's quadrature order and the inner parallelism.
+    let mut fit_opts = FitOptions::default();
+    fit_opts.parallel_inner = config == "parallel";
+    if let Some(k) = spec["nagq"].as_u64() {
+        fit_opts.nagq = k as u8;
+    }
+    let cell_json = serde_json::to_string(name).unwrap();
+    let config_json = serde_json::to_string(config).unwrap();
+    let f = match glmm::fit(&lo.data(), lo.spec(), &fit_opts) {
+        Ok(f) => f,
+        Err(e) => {
+            let refused = serde_json::to_string(&e.to_string()).unwrap();
+            return format!(
+                "  {{\n    \"cell\": {cell_json},\n    \"config\": {config_json},\n    \"refused\": {refused}\n  }}"
+            );
+        }
+    };
+    format!(
+        "  {{\n    \"cell\": {cell_json},\n    \"config\": {config_json},\n    \"deviance\": {deviance_json},\n    \"varcorr\": {varcorr_json},\n    \"beta\": {beta_json},\n    \"se\": {se_json},\n    \"n_eval\": {n_eval},\n    \"converged\": {converged},\n    \"singular\": {singular}\n  }}",
+        deviance_json = serde_json::to_string(&num(f.deviance())).unwrap(),
+        varcorr_json = serde_json::to_string(&Value::Array(
+            varcorr_blocks(&f).iter().map(|d| nums(d)).collect()
+        ))
+        .unwrap(),
+        beta_json = serde_json::to_string(&nums(f.beta())).unwrap(),
+        se_json = serde_json::to_string(&nums(f.se())).unwrap(),
+        n_eval = f.n_eval(),
+        converged = f.converged(),
+        singular = f.singular(),
+    )
 }
 
 /// One record for `rung` (a manifest rung id, or a twin's `TWIN_RUNG_OFFSET`-shifted

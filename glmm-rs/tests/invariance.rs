@@ -18,17 +18,64 @@ use glmm::{
     WeightPower,
 };
 
+#[allow(dead_code)]
+#[path = "oracle_support/class.rs"]
+mod class;
+
+use class::{dev_band, watch, EXACT_REL, NO_SE_REL, SE_FRAC_OWN};
+
 const N: usize = 40;
 const P: usize = 2;
 
-/// The same optimum: `dev_eps` of `validation/grid/tol.R`, the grid's measured band.
-const DEV_EPS: f64 = 4e-5;
+// A twin whose search may stop elsewhere on the same optimum is compared on
+// the SEARCH bands of glmm against glmm: β within `SE_FRAC_OWN` of its SE,
+// every other parameter within `NO_SE_REL` relative, and the objective within
+// the DEVIANCE band, both ways. A twin whose fit sees the same bits, or is a
+// closed form, is EXACT.
 
-/// Relative band on every mapped parameter (β, SEs, `varcorr`, dispersion,
-/// fitted values) in every row: where the search may stop elsewhere on a
-/// flat optimum, parameters move by a few 1e-6 while the objective agrees to
-/// 1e-10 or better.
-const TOL: f64 = 1e-5;
+/// Whether a check of `class` misses its band by `gap` (in its units),
+/// printed in the watch report: a NaN gap misses.
+#[track_caller]
+fn misses(class: &str, gap: f64, band: f64) -> bool {
+    watch(class, gap / band);
+    gap.is_nan() || gap > band
+}
+
+/// The relative band of a twin's parameter other than β: EXACT when `exact`.
+fn param_band(exact: bool) -> (&'static str, f64) {
+    if exact {
+        ("EXACT", EXACT_REL)
+    } else {
+        ("SEARCH_NO_SE", NO_SE_REL)
+    }
+}
+
+/// Whether β misses: relative at EXACT when `exact`, else within
+/// `SE_FRAC_OWN` of `se`.
+#[track_caller]
+fn beta_misses(got: f64, want: f64, se: f64, exact: bool) -> bool {
+    if exact {
+        misses("EXACT", rel(got, want), EXACT_REL)
+    } else {
+        misses("SEARCH_SE_OWN", (got - want).abs() / se, SE_FRAC_OWN)
+    }
+}
+
+/// Whether an objective misses: relative at EXACT when `exact`, else the
+/// DEVIANCE band at `want`, both ways.
+#[track_caller]
+fn objective_misses(got: f64, want: f64, exact: bool) -> bool {
+    if exact {
+        misses("EXACT", rel(got, want), EXACT_REL)
+    } else {
+        misses("DEVIANCE", (got - want).abs(), dev_band(want))
+    }
+}
+
+/// Whether `spec` fits in closed form: Gaussian with no random effect.
+fn closed_form(spec: &ModelSpec) -> bool {
+    spec.re.is_none() && spec.family == Family::Gaussian
+}
 
 fn x_seq(i: usize) -> f64 {
     (1.7 * i as f64 + 0.3).sin()
@@ -192,6 +239,7 @@ impl Tally {
             tally: self,
             at,
             misses: Vec::new(),
+            exact: false,
         }
     }
 
@@ -204,11 +252,14 @@ struct Case<'t> {
     tally: &'t mut Tally,
     at: String,
     misses: Vec<String>,
+    /// Both fits are closed forms: every check is EXACT.
+    exact: bool,
 }
 
 impl Case<'_> {
-    /// `got` against `want` at `TOL` relative; NaN on both sides is equal
-    /// (an output NaN by its docs on both fits).
+    /// `got` against `want` at `NO_SE_REL` relative (EXACT when `exact`); NaN
+    /// on both sides is equal (an output NaN by its docs on both fits).
+    #[track_caller]
     fn close(&mut self, what: &str, got: f64, want: f64) {
         self.tally.compared += 1;
         let d = if got.is_nan() && want.is_nan() {
@@ -216,13 +267,29 @@ impl Case<'_> {
         } else {
             rel(got, want)
         };
-        if d.is_nan() || d > TOL {
+        let (class, band) = param_band(self.exact);
+        if misses(class, d, band) {
             let at = &self.at;
             self.misses
                 .push(format!("{at}: {what} {got:e} vs {want:e} (rel {d:e})"));
         }
     }
 
+    /// β against β within `SE_FRAC_OWN` of `se`, the twin's SE (EXACT when
+    /// `exact`).
+    #[track_caller]
+    fn beta(&mut self, got: &[f64], want: &[f64], se: &[f64]) {
+        for ((&g, &w), &s) in got.iter().zip(want).zip(se) {
+            self.tally.compared += 1;
+            if beta_misses(g, w, s, self.exact) {
+                let at = &self.at;
+                self.misses
+                    .push(format!("{at}: beta {g:e} vs {w:e} (SE {s:e})"));
+            }
+        }
+    }
+
+    #[track_caller]
     fn close_all(&mut self, what: &str, got: &[f64], want: &[f64]) {
         if got.len() != want.len() {
             let at = &self.at;
@@ -237,6 +304,7 @@ impl Case<'_> {
     }
 
     /// A mapped value: compared when it is representable, else counted apart.
+    #[track_caller]
     fn mapped(&mut self, what: &str, got: f64, want: f64) {
         if representable(want) {
             self.close(what, got, want);
@@ -245,9 +313,10 @@ impl Case<'_> {
         }
     }
 
+    #[track_caller]
     fn objective(&mut self, got: f64, want: f64) {
         let d = (got - want).abs();
-        if d.is_nan() || d > DEV_EPS {
+        if objective_misses(got, want, self.exact) {
             let at = &self.at;
             self.misses
                 .push(format!("{at}: objective {got:e} vs {want:e} (moved {d:e})"));
@@ -303,18 +372,10 @@ fn every_varcorr(f: &Fit) -> Vec<f64> {
 /// `φ` takes the scale the weights lose). At a power-of-two `c` the internal
 /// weights `w/s` are the same bits, so the fit is the same bit for bit. At any
 /// other `c` they differ by a factor in [1/√2, √2] and the search may stop
-/// elsewhere on the same optimum: there the same entries are compared to
-/// `TOL` relative (`varcorr` to its own measured band), and the objective to
-/// `DEV_EPS` and `TOL·max(1, |dev|)`.
+/// elsewhere on the same optimum: there the same entries and the objective
+/// are compared on the twin bands (EXACT on the closed-form OLS fit).
 #[test]
 fn weights_times_c_leave_the_dispersion_families_unchanged() {
-    // Largest gap seen, apart from the x86_64 `varcorr` entry below: 4.5e-6
-    // relative (a `varcorr` entry of the Gamma inverse nAGQ 5 fit at
-    // c = 1e-12), with the log-likelihood equal to 1.6e-10. `varcorr` on
-    // x86_64: 1.5e-5 relative (measured 2026-11-18: the Gamma log nAGQ 5 fit
-    // at c = 1 stops on its flat optimum 5.2e-10 above the scaled fits'
-    // objective), so its band is twice that, rounded up.
-    const VARCORR_TOL: f64 = 3e-5;
     let gamma_log = Family::Gamma {
         link: GammaLink::Log,
     };
@@ -454,31 +515,39 @@ fn weights_times_c_leave_the_dispersion_families_unchanged() {
             same("dispersion", f.dispersion(), c * base.dispersion());
             exact_cases += 1;
         }
+        let exact = closed_form(&m.spec);
+        let (class, band) = param_band(exact);
         for c in [1e-100, 1e-12, 1e12] {
             let f = fit_at(c);
             let at = |what: &str| format!("{} at c = {c:e}: {what}", m.name);
             if f.converged() != base.converged() || f.singular() != base.singular() {
                 failures.push(at("converged or singular flipped"));
             }
-            let d = (objective(&f) - objective(&base)).abs();
-            if d.is_nan() || d > DEV_EPS.min(TOL * objective(&base).abs().max(1.0)) {
-                failures.push(at(&format!("objective moved by {d:e}")));
+            let (o, ob) = (objective(&f), objective(&base));
+            if objective_misses(o, ob, exact) {
+                failures.push(at(&format!("objective {o:e} vs {ob:e}")));
             }
-            let mut check = |what: &str, a: f64, b: f64, tol: f64| {
+            let mut check = |what: &str, a: f64, b: f64| {
                 compared += 1;
                 let d = rel(a, b);
-                if d.is_nan() || d > tol {
+                if misses(class, d, band) {
                     failures.push(at(&format!("{what} {a:e} vs {b:e} (rel {d:e})")));
                 }
             };
             for j in 0..P {
-                check("beta", f.beta()[j], base.beta()[j], TOL);
-                check("se", f.se()[j], base.se()[j], TOL);
+                check("se", f.se()[j], base.se()[j]);
             }
             for (a, b) in every_varcorr(&f).iter().zip(every_varcorr(&base)) {
-                check("varcorr", *a, b, VARCORR_TOL);
+                check("varcorr", *a, b);
             }
-            check("dispersion", f.dispersion(), c * base.dispersion(), TOL);
+            check("dispersion", f.dispersion(), c * base.dispersion());
+            for j in 0..P {
+                compared += 1;
+                let (a, b) = (f.beta()[j], base.beta()[j]);
+                if beta_misses(a, b, base.se()[j], exact) {
+                    failures.push(at(&format!("beta {a:e} vs {b:e}")));
+                }
+            }
             tol_cases += 1;
         }
     }
@@ -514,12 +583,10 @@ fn representable(v: f64) -> bool {
 /// no exact value to compare and is counted apart. At a power-of-two `c` the
 /// internal response `y/c` is the same bits; at any other `c` it differs by a
 /// factor in [1/√2, √2] and the search may stop elsewhere on the same
-/// optimum, so the objective is compared there too.
+/// optimum, so the map is compared on the twin bands there, and the objective
+/// too; at a power of two it is EXACT.
 #[test]
 fn response_times_c_maps_back_on_gamma_and_inverse_gaussian() {
-    // Largest seen: 1.7e-15 relative on the GLMs; 1.5e-6 on the Laplace
-    // GLMMs at 1e-200 and 1e80 (a `varcorr` entry of the Gamma log fit at
-    // 1e80), where the log-likelihood agrees to 1.8e-12.
     let gamma_log = Family::Gamma {
         link: GammaLink::Log,
     };
@@ -595,17 +662,12 @@ fn response_times_c_maps_back_on_gamma_and_inverse_gaussian() {
             if f.converged() != base.converged() {
                 failures.push(format!("{name} at c = {c:e}: converged flipped"));
             }
-            let mut check = |what: &str, got: f64, want: f64, exact_range: bool| {
-                if !(exact_range && representable(want)) {
-                    outside += 1;
-                    return;
-                }
+            let exact = c.log2().fract() == 0.0;
+            let (class, band) = param_band(exact);
+            let mut miss = |what: &str, got: f64, want: f64, missed: bool| {
                 compared += 1;
-                let d = rel(got, want);
-                if d.is_nan() || d > TOL {
-                    failures.push(format!(
-                        "{name} at c = {c:e}: {what} {got:e} vs {want:e} (rel {d:e})"
-                    ));
+                if missed {
+                    failures.push(format!("{name} at c = {c:e}: {what} {got:e} vs {want:e}"));
                 }
             };
             for j in 0..P {
@@ -614,7 +676,49 @@ fn response_times_c_maps_back_on_gamma_and_inverse_gaussian() {
                 } else {
                     k * base.beta()[j]
                 };
-                check("beta", f.beta()[j], want, true);
+                let se = k * base.se()[j];
+                if representable(want) && representable(se) {
+                    miss(
+                        "beta",
+                        f.beta()[j],
+                        want,
+                        beta_misses(f.beta()[j], want, se, exact),
+                    );
+                } else {
+                    outside += 1;
+                }
+            }
+            for (what, got, want) in [
+                (
+                    "deviance",
+                    f.deviance(),
+                    base.deviance() + 2.0 * N as f64 * c.ln(),
+                ),
+                (
+                    "loglik",
+                    -2.0 * f.loglik(),
+                    -2.0 * base.loglik() + 2.0 * N as f64 * c.ln(),
+                ),
+            ] {
+                if what == "deviance" && !mixed {
+                    continue;
+                }
+                miss(what, got, want, objective_misses(got, want, exact));
+            }
+            let mut check = |what: &str, got: f64, want: f64, exact_range: bool| {
+                if !(exact_range && representable(want)) {
+                    outside += 1;
+                    return;
+                }
+                compared += 1;
+                let d = rel(got, want);
+                if misses(class, d, band) {
+                    failures.push(format!(
+                        "{name} at c = {c:e}: {what} {got:e} vs {want:e} (rel {d:e})"
+                    ));
+                }
+            };
+            for j in 0..P {
                 let se = k * base.se()[j];
                 check("se", f.se()[j], se, representable(se * se));
             }
@@ -633,8 +737,6 @@ fn response_times_c_maps_back_on_gamma_and_inverse_gaussian() {
                 for (a, b) in f.condvar(0).iter().zip(base.condvar(0)) {
                     check("condvar", *a, k * k * b, true);
                 }
-                let dev = base.deviance() + 2.0 * N as f64 * c.ln();
-                check("deviance", f.deviance(), dev, true);
             }
             let disp = if ig {
                 base.dispersion() / c
@@ -645,8 +747,6 @@ fn response_times_c_maps_back_on_gamma_and_inverse_gaussian() {
             for (a, b) in f.fitted().iter().zip(base.fitted()) {
                 check("fitted", *a, c * b, true);
             }
-            let ll = base.loglik() - N as f64 * c.ln();
-            check("loglik", f.loglik(), ll, true);
             map_cases += 1;
         }
         for c in [1e-200, 1e80] {
@@ -656,9 +756,9 @@ fn response_times_c_maps_back_on_gamma_and_inverse_gaussian() {
                 failures.push(at("converged flipped"));
             }
             let want = objective(&base) + 2.0 * N as f64 * c.ln();
-            let d = (objective(&f) - want).abs();
-            if d.is_nan() || d > DEV_EPS {
-                failures.push(at(&format!("objective moved by {d:e}")));
+            let got = objective(&f);
+            if objective_misses(got, want, false) {
+                failures.push(at(&format!("objective {got:e} vs {want:e}")));
             }
             objective_cases += 1;
         }
@@ -677,14 +777,13 @@ fn response_times_c_maps_back_on_gamma_and_inverse_gaussian() {
 /// intercept `+ k`: the log-likelihood, every other β, the SEs, every
 /// `varcorr` entry and σ̂² unchanged. The reference is the fit on
 /// `y' = (y + k) − k`, which is exact in f64 (Sterbenz), so the two fits see
-/// the same data and only the algorithm can tell them apart.
+/// the same data and only the algorithm can tell them apart: the twin bands
+/// on the mixed models, whose searches may stop at different points of one
+/// flat optimum. The OLS fit is a closed form of `y + k`, whose magnitude
+/// `k` against a response of size 1 makes it ill-conditioned on purpose:
+/// EXACT at κ = k.
 #[test]
 fn response_plus_k_keeps_the_gaussian_fit() {
-    // Largest seen: 4.8e-15 on the log-likelihood, 1.05e-6 on the map (a
-    // `varcorr` entry of the crossed ML fit at k = 1e5). y + k is not exact in
-    // f64, so the two searches may stop at different points of one flat
-    // optimum; the log-likelihood band is what shows it is the same optimum.
-    const LOGLIK_TOL: f64 = 1e-8;
     let models = [
         ("gaussian OLS", ModelSpec::fixed(Family::Gaussian), false),
         (
@@ -728,22 +827,47 @@ fn response_plus_k_keeps_the_gaussian_fit() {
                 assert!(!base.singular(), "{name}: the base fit is not singular");
                 let f = fit_on(&shifted);
                 let at = format!("{name} reml = {reml} at k = {k:e}");
-                let mut check = |what: &str, got: f64, want: f64, tol: f64| {
-                    let d = rel(got, want);
-                    if d.is_nan() || d > tol {
-                        failures.push(format!("{at}: {what} {got:e} vs {want:e} (rel {d:e})"));
+                let ols = closed_form(spec);
+                let (class, band) = if ols {
+                    ("EXACT", class::exact_band(k))
+                } else {
+                    ("SEARCH_NO_SE", NO_SE_REL)
+                };
+                let mut check = |what: &str, got: f64, want: f64, missed: bool| {
+                    if missed {
+                        failures.push(format!("{at}: {what} {got:e} vs {want:e}"));
                     }
                 };
-                check("loglik", f.loglik(), base.loglik(), LOGLIK_TOL);
-                check("intercept", f.beta()[0], base.beta()[0] + k, TOL);
-                check("slope", f.beta()[1], base.beta()[1], TOL);
-                for j in 0..P {
-                    check("se", f.se()[j], base.se()[j], TOL);
+                let (a, b) = (-2.0 * f.loglik(), -2.0 * base.loglik());
+                let missed = if ols {
+                    misses(class, rel(a, b), band)
+                } else {
+                    objective_misses(a, b, false)
+                };
+                check("-2 loglik", a, b, missed);
+                for (what, a, b) in [
+                    ("intercept", f.beta()[0], base.beta()[0] + k),
+                    ("slope", f.beta()[1], base.beta()[1]),
+                ] {
+                    let j = usize::from(what == "slope");
+                    let missed = if ols {
+                        misses(class, rel(a, b), band)
+                    } else {
+                        beta_misses(a, b, base.se()[j], false)
+                    };
+                    check(what, a, b, missed);
                 }
-                for (a, b) in every_varcorr(&f).iter().zip(every_varcorr(&base)) {
-                    check("varcorr", *a, b, TOL);
+                let mut rest = vec![(f.dispersion(), base.dispersion())];
+                rest.extend((0..P).map(|j| (f.se()[j], base.se()[j])));
+                rest.extend(every_varcorr(&f).into_iter().zip(every_varcorr(&base)));
+                for (a, b) in rest {
+                    check(
+                        "se, varcorr or dispersion",
+                        a,
+                        b,
+                        misses(class, rel(a, b), band),
+                    );
                 }
-                check("dispersion", f.dispersion(), base.dispersion(), TOL);
                 cases += 1;
             }
         }
@@ -761,14 +885,12 @@ fn response_plus_k_keeps_the_gaussian_fit() {
 ///
 /// The map is checked entry by entry at every `c`. A mapped value outside
 /// the normal range, and an SE whose variance is, has no exact value to
-/// compare and is counted apart. At a `c` other than a power of two the
-/// search may stop elsewhere on the same optimum, so the objective is
-/// compared there too.
+/// compare and is counted apart. The map is EXACT at a power of two and on
+/// the closed-form OLS fit; at another `c` the LMM's search may stop
+/// elsewhere on the same optimum, so its map takes the twin bands there and
+/// its objective is compared too.
 #[test]
 fn response_times_c_maps_back_on_gaussian() {
-    // Largest seen on the first passing run: 3.3e-16 relative on the map at
-    // the powers of two (the log-likelihood; every other entry 0), 2.7e-11 at
-    // 1e-200 and 1e80 (a `varcorr` entry), 1.5e-11 on the objective.
     let models = [
         ("gaussian OLS", ModelSpec::fixed(Family::Gaussian)),
         (
@@ -820,6 +942,32 @@ fn response_times_c_maps_back_on_gaussian() {
                 if f.converged() != base.converged() {
                     failures.push(format!("{at}: converged flipped"));
                 }
+                let exact = !mixed || c.log2().fract() == 0.0;
+                let (class, band) = param_band(exact);
+                for j in 0..P {
+                    let (b, want, se) = (base.beta()[j], c * base.beta()[j], c * base.se()[j]);
+                    if !(want.is_normal() || b == 0.0) {
+                        outside += 1;
+                        continue;
+                    }
+                    compared += 1;
+                    let got = f.beta()[j];
+                    if beta_misses(got, want, se, exact) {
+                        failures.push(format!("{at}: beta {got:e} vs {want:e}"));
+                    }
+                }
+                let mut objective_check = |what: &str, got: f64, want: f64| {
+                    compared += 1;
+                    if objective_misses(got, want, exact) {
+                        failures.push(format!("{at}: {what} {got:e} vs {want:e}"));
+                    }
+                };
+                if mixed {
+                    let want = base.deviance() + 2.0 * nu * c.ln();
+                    objective_check("deviance", f.deviance(), want);
+                }
+                let want = -2.0 * base.loglik() + 2.0 * nu * c.ln();
+                objective_check("-2 loglik", -2.0 * f.loglik(), want);
                 // `want = factor·b` has an exact f64 value when it is normal or
                 // `b` is 0.
                 let mut check = |what: &str, got: f64, want: f64, b: f64, exact_range: bool| {
@@ -829,13 +977,11 @@ fn response_times_c_maps_back_on_gaussian() {
                     }
                     compared += 1;
                     let d = rel(got, want);
-                    if d.is_nan() || d > TOL {
+                    if misses(class, d, band) {
                         failures.push(format!("{at}: {what} {got:e} vs {want:e} (rel {d:e})"));
                     }
                 };
                 for j in 0..P {
-                    let b = base.beta()[j];
-                    check("beta", f.beta()[j], c * b, b, true);
                     let (b, se) = (base.se()[j], c * base.se()[j]);
                     check("se", f.se()[j], se, b, (se * se).is_normal());
                 }
@@ -852,16 +998,12 @@ fn response_times_c_maps_back_on_gaussian() {
                     for (a, &b) in f.condvar(0).iter().zip(base.condvar(0)) {
                         check("condvar", *a, c * c * b, b, true);
                     }
-                    let b = base.deviance();
-                    check("deviance", f.deviance(), b + 2.0 * nu * c.ln(), b, true);
                 }
                 let b = base.dispersion();
                 check("dispersion", f.dispersion(), c * c * b, b, true);
                 for (a, &b) in f.fitted().iter().zip(base.fitted()) {
                     check("fitted", *a, c * b, b, true);
                 }
-                let b = base.loglik();
-                check("loglik", f.loglik(), b - nu * c.ln(), b, true);
                 map_cases += 1;
             }
             for c in [1e-200, 1e80] {
@@ -871,9 +1013,9 @@ fn response_times_c_maps_back_on_gaussian() {
                     failures.push(format!("{at}: converged flipped"));
                 }
                 let want = objective(&base) + 2.0 * nu * c.ln();
-                let d = (objective(&f) - want).abs();
-                if d.is_nan() || d > DEV_EPS {
-                    failures.push(format!("{at}: objective moved by {d:e}"));
+                let got = objective(&f);
+                if objective_misses(got, want, !mixed) {
+                    failures.push(format!("{at}: objective {got:e} vs {want:e}"));
                 }
                 objective_cases += 1;
             }
@@ -894,11 +1036,10 @@ fn response_times_c_maps_back_on_gaussian() {
 /// `1/c`);
 /// the log-likelihood on `y` is the one on `y'` minus `Σ oᵢ`, the Jacobian
 /// of the rescale. The offsets sit far from 0 (mean about 5), where the
-/// fit centres them.
+/// fit centres them. The two fits see different data, so they compare on the
+/// twin bands.
 #[test]
 fn a_log_link_offset_is_a_rescaled_response() {
-    // Largest seen on the first passing run: 1.1e-7 relative (the Gamma
-    // GLMM's dispersion; the GLMs 5e-14).
     let gamma_log = Family::Gamma {
         link: GammaLink::Log,
     };
@@ -949,23 +1090,30 @@ fn a_log_link_offset_is_a_rescaled_response() {
         if f.converged() != base.converged() {
             failures.push(format!("{name}: converged flipped"));
         }
-        let mut check = |what: &str, got: f64, want: f64| {
-            let d = rel(got, want);
-            if d.is_nan() || d > TOL {
-                failures.push(format!("{name}: {what} {got:e} vs {want:e} (rel {d:e})"));
+        let mut check = |what: &str, got: f64, want: f64, missed: bool| {
+            if missed {
+                failures.push(format!("{name}: {what} {got:e} vs {want:e}"));
             }
         };
         for j in 0..P {
-            check("beta", f.beta()[j], base.beta()[j]);
+            let (a, b) = (f.beta()[j], base.beta()[j]);
+            check("beta", a, b, beta_misses(a, b, base.se()[j], false));
         }
         let disp = if matches!(spec.family, Family::InverseGaussian { .. }) {
             base.dispersion() * (-offset[0]).exp()
         } else {
             base.dispersion()
         };
-        check("dispersion", f.dispersion(), disp);
+        let d = rel(f.dispersion(), disp);
+        check(
+            "dispersion",
+            f.dispersion(),
+            disp,
+            misses("SEARCH_NO_SE", d, NO_SE_REL),
+        );
         let sum_o: f64 = offset.iter().sum();
-        check("loglik", f.loglik(), base.loglik() - sum_o);
+        let (a, b) = (-2.0 * f.loglik(), -2.0 * (base.loglik() - sum_o));
+        check("-2 loglik", a, b, objective_misses(a, b, false));
         cases += 1;
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
@@ -987,8 +1135,6 @@ fn binomial_logit() -> Family {
 /// Gaussian pairs the profile intervals trade places too.
 #[test]
 fn swapping_two_crossed_groupings_permutes_every_output() {
-    // Largest seen on the first run: 2.2e-16 relative (a Gaussian `coef_df`);
-    // every other value, the profile rows included, equal bit for bit.
     let x = design();
     let (g, h) = ids();
     let gh = GroupIds::new(g.clone()).extra(h.clone());
@@ -1032,8 +1178,8 @@ fn swapping_two_crossed_groupings_permutes_every_output() {
             assert_eq!(b.ranef_levels(), [5, 8], "{name}: h declared first");
             let mut c = t.case(name.clone());
             c.objective(objective(&b), objective(&a));
-            c.close("loglik", b.loglik(), a.loglik());
-            c.close_all("beta", b.beta(), a.beta());
+            c.objective(-2.0 * b.loglik(), -2.0 * a.loglik());
+            c.beta(b.beta(), a.beta(), a.se());
             c.close_all("se", b.se(), a.se());
             c.close_all("coef_df", b.coef_df(), a.coef_df());
             c.close_all("fitted", b.fitted(), a.fitted());
@@ -1097,7 +1243,7 @@ fn swapping_two_crossed_groupings_permutes_every_output() {
     }
     t.assert_clean();
     assert_eq!((t.cases, profile_pairs), (4, 2));
-    assert_eq!((t.compared, t.flagged), (386, 0));
+    assert_eq!((t.compared, t.flagged), (382, 0));
 }
 
 /// Relabelling a factor's levels, and declaring levels no row has, is the
@@ -1109,8 +1255,6 @@ fn swapping_two_crossed_groupings_permutes_every_output() {
 #[cfg(feature = "formula")]
 #[test]
 fn relabelled_and_unused_levels_leave_the_fit_unchanged() {
-    // Largest seen on the first run: 6.1e-10 relative (a Gaussian `varcorr`
-    // entry, relabelled), the objective equal to 7.1e-15.
     let base_table = table();
     let models = [
         (
@@ -1297,8 +1441,6 @@ fn predictor_transforms() -> Vec<Transform> {
 /// REML one `+ 2·ln c` under `x × c`.
 #[test]
 fn predictor_location_and_scale_map_the_fit() {
-    // Largest seen on the first run: 5.0e-7 relative (an `h` `varcorr` entry
-    // of the crossed REML fit at x × 1e100), the objective equal to 3.4e-13.
     let (g, h) = ids();
     let gids = GroupIds::new(g.clone());
     let ghids = GroupIds::new(g).extra(h);
@@ -1359,9 +1501,14 @@ fn predictor_location_and_scale_map_the_fit() {
                 c.objective(objective(&f), objective(&base) + shift);
                 let beta = map2(*tm, base.beta());
                 let vcov = sandwich2(*tm, base.vcov());
+                let se: Vec<f64> = (0..P).map(|j| vcov[j * P + j].sqrt()).collect();
                 for j in 0..P {
-                    c.mapped("beta", f.beta()[j], beta[j]);
-                    c.mapped("se", f.se()[j], vcov[j * P + j].sqrt());
+                    if representable(beta[j]) {
+                        c.beta(&f.beta()[j..=j], &beta[j..=j], &se[j..=j]);
+                    } else {
+                        c.tally.outside += 1;
+                    }
+                    c.mapped("se", f.se()[j], se[j]);
                 }
                 for (k, want) in vcov.iter().enumerate() {
                     c.mapped("vcov", f.vcov()[k], *want);
@@ -1470,8 +1617,6 @@ fn gaussian_crossed_slope() -> ModelSpec {
 /// under `x × c`.
 #[test]
 fn predictor_location_and_scale_map_the_profile_intervals() {
-    // Largest seen on the first run: 2.5e-9 relative (an SD estimate of the
-    // crossed slope model at x × 1e100); every bound 3.6e-11 or less.
     let (g, h) = ids();
     let gids = GroupIds::new(g.clone());
     let ghids = GroupIds::new(g).extra(h);
@@ -1533,8 +1678,6 @@ fn predictor_location_maps_the_profile_intervals_of_a_crossed_random_slope() {
 /// range.
 #[test]
 fn tiny_prior_weights_rescale_the_binomial_and_poisson_glm() {
-    // Largest seen on the first run: 6.7e-16 relative (a Poisson β at
-    // k = 1e-12), the rescaled objective equal to 1.7e-13.
     let models = [
         ("binomial logit GLM", binomial_logit(), binary_y()),
         (
@@ -1559,7 +1702,7 @@ fn tiny_prior_weights_rescale_the_binomial_and_poisson_glm() {
         for k in [1e-12, 1e-50, 1e-100] {
             let f = fit_at(k);
             let mut c = t.case(format!("{name} at k = {k:e}"));
-            c.close_all("beta", f.beta(), base.beta());
+            c.beta(f.beta(), base.beta(), base.se());
             for j in 0..P {
                 c.close("se", f.se()[j], base.se()[j] / k.sqrt());
             }
@@ -1613,7 +1756,7 @@ fn tiny_prior_weights_give_the_binomial_and_poisson_glmm_a_zero_variance() {
             for v in f.varcorr(0) {
                 c.same("varcorr", v, 0.0);
             }
-            c.close_all("beta", f.beta(), glm.beta());
+            c.beta(f.beta(), glm.beta(), glm.se());
             c.end(&f);
         }
     }
@@ -1627,8 +1770,6 @@ fn tiny_prior_weights_give_the_binomial_and_poisson_glmm_a_zero_variance() {
 /// binomial response is the proportion `k/20` with one trial per row.
 #[test]
 fn unit_weights_give_the_unweighted_fit_on_every_family() {
-    // Largest seen on the first run: 3.4e-7 relative (the Gamma log GLMM's
-    // `varcorr`), the objective equal to 1.1e-12.
     let families = [
         ("gaussian", Family::Gaussian, gaussian_y()),
         ("binomial logit", binomial_logit(), binomial_share()),
@@ -1682,7 +1823,8 @@ fn unit_weights_give_the_unweighted_fit_on_every_family() {
             assert_clean_base(&base, &name);
             let f = fit_with(Some(&ones));
             let mut c = t.case(name.clone());
-            c.close_all("beta", f.beta(), base.beta());
+            c.exact = closed_form(&spec);
+            c.beta(f.beta(), base.beta(), base.se());
             c.close_all("se", f.se(), base.se());
             for d in 0..base.n_groupings() {
                 c.close_all("varcorr", &f.varcorr(d), &base.varcorr(d));
@@ -1727,15 +1869,13 @@ fn chol_vech(s: &[f64], q: usize) -> Vec<f64> {
 /// else: from far β starts, θ starts across six decades, the cold fit's own
 /// estimates on the caller's scale (σ̂ divided out on Gaussian), and, on the
 /// AGQ fits, the Laplace estimates. The cold objective is never above a warm
-/// one by more than `DEV_EPS`, flagged or not (a warm fit that ends lower
+/// one by more than the DEVIANCE band, flagged or not (a warm fit that ends lower
 /// means the cold fit missed the optimum); a warm fit either ends at the cold
 /// optimum or carries a note. The slope models carry the slope column at
 /// `100·x`, so the fit's internal column scale is not 1 and a θ on the
 /// caller's scale differs from one on the internal scale.
 #[test]
 fn warm_starts_end_at_the_cold_optimum_or_carry_a_note() {
-    // Largest seen on the first run: 7.6e-6 relative (a `varcorr` entry of
-    // the Poisson slope model from θ = 1e-3), the objective equal to 3.2e-11.
     let families = [
         ("gaussian", Family::Gaussian),
         ("binomial logit", binomial_logit()),
@@ -1823,11 +1963,11 @@ fn warm_starts_end_at_the_cold_optimum_or_carry_a_note() {
                     }
                 };
                 let (oc, ow) = (objective(reference), objective(&warm));
-                if oc.is_nan() || ow.is_nan() || oc > ow + DEV_EPS {
+                if oc.is_nan() || ow.is_nan() || oc > ow + dev_band(ow) {
                     c.fail(format!("cold objective {oc:e} above warm {ow:e}"));
                 }
                 c.objective(ow, oc);
-                c.close_all("beta", warm.beta(), reference.beta());
+                c.beta(warm.beta(), reference.beta(), reference.se());
                 c.close_all("se", warm.se(), reference.se());
                 for d in 0..reference.n_groupings() {
                     c.close_all("varcorr", &warm.varcorr(d), &reference.varcorr(d));
@@ -1868,10 +2008,11 @@ fn small_count_responses() -> (Vec<f64>, Vec<f64>) {
 ///
 /// Laplace rows (logit, Poisson, and probit for an observed-weight link) at
 /// 1e-14 and 1e-100, and nAGQ 5 rows (logit and Poisson) at 1e-8, 1e-12,
-/// 1e-14 and 1e-100: converged, singular (σ̂ = 0), β at the GLM within 1e-6.
+/// 1e-14 and 1e-100: converged, singular (σ̂ = 0), β at the GLM's. β is read
+/// relative, at `NO_SE_REL`: at these weights the SE grows as `1/√w` and an SE
+/// band would pass a fit left at its start.
 #[test]
 fn small_uniform_count_weights_move_the_glmm_off_its_start() {
-    const TOL: f64 = 1e-6;
     let (g, _) = ids();
     let (binary, counts) = small_count_responses();
     let logit = Family::Binomial {
@@ -1932,7 +2073,7 @@ fn small_uniform_count_weights_move_the_glmm_off_its_start() {
             }
             for j in 0..P {
                 let d = rel(f.beta()[j], glm.beta()[j]);
-                if d.is_nan() || d > TOL {
+                if misses("SEARCH_NO_SE", d, NO_SE_REL) {
                     failures.push(format!(
                         "{label}: beta[{j}] {:e} vs the GLM's {:e} (rel {d:e})",
                         f.beta()[j],

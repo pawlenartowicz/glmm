@@ -94,6 +94,20 @@ and still end up to about 10 units above its optimum, a relative error of a
 few times 1e-12. A difference of deviances between two such fits, as in a
 likelihood-ratio test, carries the same error.
 
+## A survey binomial or Poisson fit with large random-effect SDs
+
+A survey-weighted binomial or Poisson fit approximates the integral over each group's random effects by adaptive quadrature: `nagq` nodes per random effect (`nAGQ` in R), placed around the group's mode. The Laplace approximation, `nagq = 1`, is the one-node case. By default (`nagq=None` / `nAGQ = NULL`) a survey fit uses 25 nodes, the largest count glmm has, when the model has at most 3 random effects over all levels, and the Laplace approximation with an `agq_fallback` warning when it has more. When a random-effect SD is large, several units on the link scale, fewer nodes can be off by tens or hundreds of deviance units. The search sees only the approximation, so it can report `converged` at a point that is not the best one, sometimes with a variance at exactly 0. No warning is raised for this.
+
+On one simulated three-level binomial data set with a class SD of about 9 on the logit scale, the 13-node fit (WeMix's default) converged at a point whose exact deviance was 278 units above the best point found. At that point the 13-node deviance was 243 units below the exact one.
+
+On simulated data (198 three-level binomial and Poisson survey fits), even 25 nodes were off by several units at the estimate when an SD was above about 4. On survey fits such SDs usually come from the weights: weights that vary strongly within a cluster and depend on a rare outcome inflate the variance estimates of the pseudo-likelihood itself, whatever the number of nodes. Scaling the weights (`survey_scaling`) reduces this; it does not remove it.
+
+To check a fit, refit it at 13 nodes and compare. On a survey fit, divide the deviance change by the mean row weight. A change above a few tenths, or an estimate that moves by more than its standard error, means the estimate is not reliable. WeMix uses the same approximation and has the same problem.
+
+## When to use 25 quadrature nodes on an ordinary GLMM
+
+An ordinary binomial or Poisson GLMM (without survey weights) uses the Laplace approximation by default. With one grouping factor it takes `nagq > 1`. Use `nagq = 25` when a random-effect SD is large (above about 2 on the link scale), the outcome is rare (prevalence below about 0.1), or the clusters are small. On the simulated data above, no fit with all SDs at or below 1 had a 13-node error worth noting, and every fit with an SD above 4 had one. To check a fit, refit it at 13 nodes and compare, as above.
+
 ## A fit with two large crossed groupings is slow
 
 Some data link the levels of two crossed groupings at random, for example people who move between firms, fitted as `y ~ x + (1 | person) + (1 | firm)`. When both groupings have many levels, such a fit slows down sharply as the number of firms grows. Once the people are eliminated, two firms are linked whenever one person worked at both. With movers spread at random over all firms, the sparse Cholesky factor of this firm-by-firm block fills about 18% of a dense triangle, whatever the number of firms. So its memory grows with the square of the number of firms, and its time close to the cube.
@@ -116,21 +130,11 @@ it — wait for the knob to land, or restructure the model to avoid it
 
 ## Warning: falling back to Laplace
 
-`nagq`/`nAGQ` only takes effect on one shape: a binomial, Poisson,
-negative-binomial or Gamma GLMM with a single grouping factor and up to 3
-random effects per group, with an odd node count up to 25. Any other mixed
-shape — multiple grouping factors, more REs per group — warns and
-silently falls back to Laplace (`nAGQ = 1`) instead of honoring the
-requested node count. On a Gaussian model or a model without random effects
-there is nothing to approximate, so `nagq` above 1 raises an
-`argument_ignored` note instead.
+`nagq`/`nAGQ` only takes effect on one shape: a binomial, Poisson, negative-binomial or Gamma GLMM with a single grouping factor and up to 3 random effects per group, with an odd node count up to 25. With more random effects per group, Python and R warn and fall back to Laplace (`nAGQ = 1`) instead of using the requested node count; Rust refuses the model. With two or more grouping factors, nested or crossed, `nagq` above 1 is an error that says to use `nagq=1` / `nAGQ = 1`. On a Gaussian model or a model without random effects there is nothing to approximate, so `nagq` above 1 raises an `argument_ignored` note instead.
 
-lme4 errors on these shapes rather than falling back, so a script that
-worked in lme4 with an ineligible `nAGQ` won't fail the same way here — it
-will fit, but on Laplace, and the answer will differ slightly from what an
-actual adaptive-quadrature run would give. Watch for the warning; if you see
-it, either narrow the model to the eligible shape or treat the result as a
-Laplace fit.
+A binomial or Poisson survey fit with the default `nagq` (`None` / `NULL`) gets the same warning when the model has more than 3 random effects over all levels: it is fitted with the Laplace approximation instead of 25 nodes. Pass `nagq=1` / `nAGQ = 1` to choose Laplace without the warning.
+
+lme4 errors when there are too many random effects per group, rather than falling back, so a script that worked in lme4 with such an `nAGQ` won't fail the same way here — it will fit, but on Laplace, and the answer will differ slightly from what an actual adaptive-quadrature run would give. Watch for the warning; if you see it, either narrow the model to the eligible shape or treat the result as a Laplace fit.
 
 ## My formula is rejected
 

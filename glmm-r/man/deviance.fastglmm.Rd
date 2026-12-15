@@ -34,3 +34,7 @@ which includes the random effects). The weights are read at the fit's
 \code{weight_power}. On a GLM, a GLMM and OLS this is not \code{glance()$deviance}, which
 is \code{-2 * logLik}, and never \verb{$deviance}, the optimizer criterion.
 }
+\details{
+On a survey fit (\code{survey_weights}) the value is \code{NA}, as for \link[=AIC.fastglmm]{AIC()}:
+the fit maximizes a pseudo-likelihood, which has no deviance.
+}

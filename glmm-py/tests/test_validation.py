@@ -4,6 +4,7 @@ import warnings
 
 import numpy as _np
 import pytest
+from bands import assert_dev_close, no_se
 
 import glmm
 
@@ -104,6 +105,13 @@ def test_nagq_invalid_raises(nagq):
         glmm.fit(DATA, "y ~ x + (1 | g)", "binomial", nagq=nagq)
 
 
+def test_nagq_zero_refused_with_lme4_meaning():
+    message = "nagq = 0 (lme4's fast fit) is not supported; use None for automatic or 1 for Laplace"
+    with pytest.raises(ValueError) as caught:
+        glmm.fit(DATA, "y ~ x + (1 | g)", "binomial", nagq=0)
+    assert str(caught.value) == message
+
+
 def test_nagq_max_odd_fits():
     result = glmm.fit(FIT_DATA, "y_bin ~ x + (1 | g)", "binomial", nagq=25)
     assert result.converged
@@ -156,7 +164,7 @@ def test_init_theta_seeds_the_negbin_shape_search():
     assert a.converged and b.converged
     assert a.n_eval == b.n_eval
     assert abs(a.deviance - b.deviance) == 0.0
-    assert abs(a.deviance - cold.deviance) < 1e-6
+    assert_dev_close(a.deviance, cold.deviance)
     glm = glmm.fit(FIT_DATA, "y_pois ~ x", "negativebinomial", init_theta=1.5)
     assert glm.converged
 
@@ -188,8 +196,8 @@ def test_warm_start_dispersion_reaches_the_cold_gamma_optimum():
         warm_start={"dispersion": cold.dispersion},
     )
     assert warm.converged
-    assert abs(warm.deviance - cold.deviance) < 1e-6
-    assert abs(warm.dispersion / cold.dispersion - 1.0) < 1e-4
+    assert_dev_close(warm.deviance, cold.deviance)
+    assert warm.dispersion == no_se(cold.dispersion)
     assert warm.n_eval != cold.n_eval, "the warm dispersion never reached the kernel"
 
 

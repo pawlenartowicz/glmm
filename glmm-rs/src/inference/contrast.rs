@@ -14,6 +14,10 @@
 //! HC2 pieces instead, whatever `satterthwaite` says: the
 //! robust SE `√(lᵀVl)` and the Pustejovsky–Tipton df of `l`. A test of more
 //! rows stays model-based, with [`ContrastNote::ModelBasedJointTest`].
+//!
+//! On a survey fit ([`crate::Data::survey_weights`]) both read the sandwich
+//! [`Fit::vcov`] and have no df: the t test is the z test and the F test the
+//! Wald χ² on the rank of `L·V·Lᵀ`, with an infinite denominator df.
 
 use std::fmt;
 
@@ -21,7 +25,8 @@ use faer::Mat;
 
 use super::contest::{contest_1d, contest_md, ContestInputs};
 use super::cr2::{Cr2Pieces, DF_SMALL};
-use super::tails::{f_upper_p, t_two_sided_p};
+use super::tails::{chisq_upper_p, f_upper_p, t_two_sided_p};
+use super::wald::{wald_chisq, LinearNote};
 use crate::lmm::satterthwaite::SatterthwaiteState;
 use crate::{Fit, SeType};
 
@@ -42,7 +47,8 @@ pub struct ContrastT {
     /// with φ estimated the residual df `ν = n − p`; NaN on such a fit that
     /// did not converge, whose `coef_df` is NaN too (as are this test's
     /// estimate, se, t and p). On a robust fit the Pustejovsky–Tipton df of `l`, which
-    /// for `e_j` is [`Fit::coef_df`]`[j]`.
+    /// for `e_j` is [`Fit::coef_df`]`[j]`. Infinite on a survey fit (a z
+    /// test).
     pub df: f64,
     /// Two-sided p of `t` on `df`.
     pub p_value: f64,
@@ -62,7 +68,8 @@ pub struct ContrastF {
     /// The Satterthwaite denominator df (`ν = n − p` on OLS and on a Gamma or
     /// inverse Gaussian GLM with φ estimated). NaN, with every other field, on
     /// such a fit that did not converge, as [`ContrastT::df`] is. NaN for an
-    /// all-zero `L`, which has no direction to take a df on.
+    /// all-zero `L`, which has no direction to take a df on. Infinite on a
+    /// survey fit, whose `f` is the Wald χ² over `num_df`.
     pub den_df: f64,
     /// Upper-tail p of `f` on `(num_df, den_df)`.
     pub p_value: f64,
@@ -171,7 +178,9 @@ impl Fit {
     /// [`ContrastNote::RobustDfSmall`]; a contrast touching a column outside
     /// [`crate::FitOptions::se_for`] is NaN there, with no note. An all-zero
     /// `l` has estimate and se 0, NaN elsewhere, and
-    /// [`ContrastNote::RankDeficientL`] with rank 0 on every route.
+    /// [`ContrastNote::RankDeficientL`] with rank 0 on every route. On a
+    /// survey fit the z test on the sandwich `vcov`: `df` infinite and the
+    /// p-value that of `t²` on χ²(1).
     ///
     /// # Errors
     ///
@@ -187,6 +196,9 @@ impl Fit {
             l.iter().all(|v| v.is_finite()),
             "contrast_t: l must be finite"
         );
+        if self.survey.is_some() {
+            return Ok(survey_t_of(&self.beta, &self.vcov, self.aliased(), l));
+        }
         if let Some(r) = self.robust_inputs() {
             return Ok(robust_t_of(&self.beta, &r, l));
         }
@@ -201,7 +213,10 @@ impl Fit {
     /// [`Fit::contrast_t`]'s t² on its df, and more rows the model-based F
     /// with [`ContrastNote::ModelBasedJointTest`]. An all-zero `L` gets
     /// `num_df` 0, NaN elsewhere, and [`ContrastNote::RankDeficientL`] with
-    /// rank 0 on every route.
+    /// rank 0 on every route. On a survey fit, for any number of rows, the
+    /// Wald χ² `(Lβ̂)ᵀ(L V Lᵀ)⁺(Lβ̂)` on the sandwich `vcov`, on `r`, the rank
+    /// of `L V Lᵀ`: `f = χ²/r`, `num_df` `r` and `den_df` infinite, with the
+    /// p-value of χ² on χ²(r) (WeMix's `waldTest(type = "beta")`).
     ///
     /// # Errors
     ///
@@ -219,6 +234,15 @@ impl Fit {
             l.iter().all(|v| v.is_finite()),
             "contrast_f: l must be finite"
         );
+        if self.survey.is_some() {
+            return Ok(survey_f_of(
+                &self.beta,
+                self.vcov_rows(),
+                self.aliased(),
+                l,
+                rows,
+            ));
+        }
         if let Some(r) = self.robust_inputs() {
             let model = self
                 .df_state()
@@ -228,9 +252,10 @@ impl Fit {
         Ok(contrast_f_of(&self.beta, self.df_state()?, l, rows))
     }
 
-    /// What a robust fit's tests read; `None` on a model fit.
+    /// What a robust fit's tests read; `None` on a model fit and on a survey
+    /// fit, whose tests read the sandwich `vcov` with no df.
     pub(crate) fn robust_inputs(&self) -> Option<RobustInputs<'_>> {
-        (self.se_type == SeType::Robust)
+        (self.se_type == SeType::Robust && self.survey.is_none())
             .then(|| RobustInputs::new(self.robust.as_ref(), &self.vcov, self.aliased()))
     }
 
@@ -352,6 +377,89 @@ pub(crate) fn contrast_f_of(
         num_df: md.num_df as f64,
         den_df,
         p_value,
+        notes,
+    }
+}
+
+/// The z test of [`Fit::contrast_t`] on a survey fit, on `beta` and its
+/// covariance `vcov` (`p × p` row-major). The caller has checked `l`: `p`
+/// finite entries. `l` is scaled by [`unit_rows`] for `lᵀVl`, the se scaled
+/// back. Only the columns `l` touches are read, so a contrast is NaN only
+/// when it touches a column outside [`crate::FitOptions::se_for`].
+fn survey_t_of(beta: &[f64], vcov: &[f64], aliased: &[bool], l: &[f64]) -> ContrastT {
+    let p = beta.len();
+    let notes = notes_on(|j| aliased[j], l, p);
+    if !notes.is_empty() {
+        return ContrastT {
+            estimate: f64::NAN,
+            se: f64::NAN,
+            t: f64::NAN,
+            df: f64::NAN,
+            p_value: f64::NAN,
+            notes,
+        };
+    }
+    if l.iter().all(|&v| v == 0.0) {
+        return zero_t();
+    }
+    let on: Vec<usize> = (0..p).filter(|&j| l[j] != 0.0).collect();
+    let (ls, s) = unit_rows(l, p);
+    let var: f64 = on
+        .iter()
+        .map(|&a| {
+            on.iter()
+                .map(|&b| ls[a] * vcov[a * p + b] * ls[b])
+                .sum::<f64>()
+        })
+        .sum();
+    let estimate: f64 = on.iter().map(|&j| l[j] * beta[j]).sum();
+    let se = var.sqrt() / s[0];
+    let t = estimate / se;
+    ContrastT {
+        estimate,
+        se,
+        t,
+        // NaN when the test is not computed, as `survey_f_of`'s den_df.
+        df: if se.is_nan() { f64::NAN } else { f64::INFINITY },
+        p_value: chisq_upper_p(t * t, 1.0),
+        notes,
+    }
+}
+
+/// The Wald test of [`Fit::contrast_f`] on a survey fit, as
+/// [`wald_chisq`] gives it on `vcov`, carried as `f = χ²/r` on `(r, ∞)` df.
+/// The caller has checked `l`: `rows > 0` rows of `p` finite entries.
+fn survey_f_of(
+    beta: &[f64],
+    vcov: Vec<Vec<f64>>,
+    aliased: &[bool],
+    l: &[f64],
+    rows: usize,
+) -> ContrastF {
+    if l.iter().all(|&v| v == 0.0) {
+        return zero_l(rows);
+    }
+    let w = wald_chisq(beta, &vcov, aliased, l, rows);
+    let notes = w
+        .notes
+        .iter()
+        .filter_map(|note| match *note {
+            LinearNote::AliasedColumn { column } => Some(ContrastNote::AliasedColumn { column }),
+            LinearNote::RankDeficientL { rank, rows } => {
+                Some(ContrastNote::RankDeficientL { rank, rows })
+            }
+            _ => None,
+        })
+        .collect();
+    ContrastF {
+        f: w.statistic / w.num_df,
+        num_df: w.num_df,
+        den_df: if w.num_df > 0.0 {
+            f64::INFINITY
+        } else {
+            f64::NAN
+        },
+        p_value: w.p_value,
         notes,
     }
 }

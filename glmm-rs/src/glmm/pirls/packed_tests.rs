@@ -1,4 +1,5 @@
 use super::*;
+use crate::fit::common_tests::assert_no_se_on_scale;
 use crate::fit::SizedSpec;
 use crate::lmm::LmmGroupings;
 
@@ -61,10 +62,11 @@ fn packed_m_vals_theta_deriv_matches_fill_m_vals_difference() {
             packed_m_vals_theta_deriv(&g, a, &z, i, &mut d);
             for t in 0..width {
                 let want = (plus[i * width + t] - minus[i * width + t]) / (2.0 * eps);
-                assert!(
-                    (d[t] - want).abs() < 1e-8,
-                    "a={a} i={i} t={t}: selection {} vs central diff {want}",
-                    d[t]
+                assert_no_se_on_scale(
+                    &[d[t]],
+                    &[want],
+                    &[want.abs().max(1.0)],
+                    &format!("a={a} i={i} t={t}: selection vs central diff"),
                 );
             }
         }

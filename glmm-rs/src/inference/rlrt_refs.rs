@@ -200,25 +200,6 @@ pub(crate) fn design(name: &str) -> Design {
 /// against R is registry-backed, and a Monte Carlo band comes from fixed seeds
 /// and its standard error.
 pub(crate) mod bands {
-    /// `rlrt_mu_rel` in `validation/grid/tol.R` (`TOL_INFERENCE`, hard): the
-    /// normalized nonzero design eigenvalues against RLRsim's, per value, in
-    /// units of the largest (`inference::rlrt_oracle_tests`). Set a priori;
-    /// measured (2026-10-12, pawel) worst 8.99e-15 on `rlrt_large_k`.
-    /// Change together.
-    pub(crate) const RLRT_MU_REL: f64 = 1e-10;
-    /// `rlrt_paired_rel` in `validation/grid/tol.R` (`TOL_INFERENCE`, hard):
-    /// with [`RLRT_PAIRED_ABS`], the first-decrease maximum of the kernel's
-    /// profile on RLRsim's frozen per-draw inputs against RLRsim's `res`
-    /// (`inference::rlrt_oracle_tests::paired_profile_matches_rlrsim`). Set
-    /// from the R replay's 4.3e-14 and the 15 significant digits the JSON
-    /// keeps; measured (2026-10-12, pawel) over the 2000 paired draws: worst
-    /// absolute difference 5.91e-14, worst use of the band 5.0%
-    /// (`rlrt_cake`, draw 206), every index equal. Change together.
-    pub(crate) const RLRT_PAIRED_REL: f64 = 1e-12;
-    /// `rlrt_paired_abs` in `validation/grid/tol.R` (`TOL_INFERENCE`, hard):
-    /// the absolute part of the band of [`RLRT_PAIRED_REL`], for draws whose
-    /// `res` is at or near zero. Change together.
-    pub(crate) const RLRT_PAIRED_ABS: f64 = 1e-13;
     /// `rlrt_ks_coef` in `validation/grid/tol.R` (`TOL_INFERENCE`, Monte
     /// Carlo): the two-sample KS distance between the null at `B` draws and
     /// RLRsim's frozen null at `B_ref`, within this times
@@ -233,16 +214,15 @@ pub(crate) mod bands {
     /// this many pooled two-proportion standard errors (same test). Measured
     /// (2026-10-12, pawel) over the six RLRsim references: worst 1.77
     /// (`rlrt_cake`). Change together.
-    pub(crate) const RLRT_ZERO_MASS_SE: f64 = 4.0;
+    pub(crate) const RLRT_ZERO_MASS_SE: f64 = crate::fit::common_tests::MC_SE_K;
     /// `rlrt_stat_abs` in `validation/grid/tol.R` (`TOL_INFERENCE`,
     /// registry-backed, quantity `rlrt`): the observed statistic from the two
     /// fits against RLRsim's, absolute
     /// (`inference::rlrt_oracle_tests::rlrt_observed_matches_rlrsim`). The
-    /// statistic is `2(ℓ_R,1 − ℓ_R,0)`, so twice `loglik_abs_lmm` (2e-6 on the
-    /// LMM REML log-likelihood against lme4). Measured (2026-10-12, pawel) over
-    /// the six RLRsim references: worst 8.19e-12 (`rlrt_sleepstudy`);
-    /// `rlrt_dyestuff2`'s exact 0 against RLRsim's 5.68e-14. Change together.
-    pub(crate) const RLRT_STAT_ABS: f64 = 4e-6;
+    /// statistic `2(ℓ_R,1 − ℓ_R,0)` is a likelihood-ratio statistic, the
+    /// difference of two REML deviances, so its band is the sum of their
+    /// DEVIANCE bands, `2·DEV_ABS`, as in `assert_lr_close`. Change together.
+    pub(crate) const RLRT_STAT_ABS: f64 = 2.0 * crate::fit::common_tests::DEV_ABS;
     /// `rlrt_dkw_alpha` in `validation/grid/tol.R` (`TOL_INFERENCE`, Monte
     /// Carlo): gate 1's fit-free part, the simulated null of four balanced
     /// intercept-only designs at `B = 10⁵` against the one-way ANOVA F test,
@@ -261,28 +241,19 @@ pub(crate) mod bands {
     /// (`inference::rlrt_oracle_tests::rlrt_observed_matches_rlrsim`); against
     /// Dyestuff's exact F-test p, `√(p(1 − p)/B)`
     /// (`inference::rlrt_tests::rlrt_dyestuff_p_matches_anova_f`). Measured
-    /// (2026-10-12, pawel): against RLRsim, worst 44% of the band
+    /// (2026-10-12, pawel): against RLRsim, worst 39% of the band
     /// (`rlrt_few_unbal`), exactly `1/(B + 1)` where RLRsim's p is 0, and
-    /// `rlrt_dyestuff2` registered; against the F test, 9%. Change together.
-    pub(crate) const RLRT_P_SE: f64 = 4.0;
+    /// `rlrt_dyestuff2` registered; against the F test, 8%. Change together.
+    pub(crate) const RLRT_P_SE: f64 = crate::fit::common_tests::MC_SE_K;
     /// `rlrt_level_se` in `validation/grid/tol.R` (`TOL_INFERENCE`, Monte
     /// Carlo): gate 7, the level study's rejection rate at each α within this
     /// many binomial standard errors `√(α(1 − α)/R_kept)` of α, `R_kept` the
     /// datasets kept (`R` less those whose `(1 | g)` fit did not converge or
-    /// whose statistic is NaN, at most 1%); ±0.0146 at α = 0.05 with all
+    /// whose statistic is NaN, at most 1%); ±0.0219 at α = 0.05 with all
     /// `R = 2000` kept
-    /// (`inference::rlrt_montecarlo_tests::level_rejection_rates`). Set a
-    /// priori. Change together.
-    pub(crate) const RLRT_LEVEL_SE: f64 = 3.0;
-    /// `reml0_loglik_abs` in `validation/grid/tol.R` (`TOL_INFERENCE`, hard):
-    /// the REML log-likelihood of the OLS fit made with `reml = Some(true)`,
-    /// the value at `θ = 0`, against R's `logLik(lm, REML = TRUE)`, absolute,
-    /// on every rlrt reference, the weighted one included
-    /// (`inference::rlrt_oracle_tests::ols_reml_loglik_matches_lm_reml`). Both
-    /// are one closed form, so the band is set a priori. Measured (2026-10-12,
-    /// pawel) over the seven references: worst 9.09e-13 (`rlrt_large_k`).
-    /// Change together.
-    pub(crate) const REML0_LOGLIK_ABS: f64 = 1e-9;
+    /// (`inference::rlrt_montecarlo_tests::level_rejection_rates`). Change
+    /// together.
+    pub(crate) const RLRT_LEVEL_SE: f64 = crate::fit::common_tests::MC_SE_K;
 }
 
 #[cfg(all(feature = "oracle-tests", feature = "formula"))]

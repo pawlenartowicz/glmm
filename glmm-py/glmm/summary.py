@@ -140,6 +140,10 @@ class Rendered:
 
     _LEAD_TABLES = ()
 
+    def _caption(self, title):
+        """The printed title of the `_tables()` table keyed `title`."""
+        return title
+
     # -- html --------------------------------------------------------------
 
     def html(self):
@@ -163,7 +167,7 @@ class Rendered:
         out += [f'<div class="glmm-note" role="note">{e(n)}</div>' for n in self._notes()]
         out += [f"<p>{e(l)}</p>" for l in rest]
         for title, header, rows in self._tables():
-            out.append(f"<table><caption>{e(title)}</caption>")
+            out.append(f"<table><caption>{e(self._caption(title))}</caption>")
             out.append("<tr>" + "".join(f"<th>{e(h)}</th>" for h in header) + "</tr>")
             for r in rows:
                 out.append("<tr>" + "".join(f"<td>{e(c)}</td>" for c in r) + "</tr>")
@@ -197,7 +201,7 @@ class Rendered:
                 continue
             header, rows = by_title[title]
             spec = "l" + "r" * (len(header) - 1)
-            out.append(f"% {title}")
+            out.append(f"% {self._caption(title)}")
             out.append(f"\\begin{{tabular}}{{{spec}}}")
             out.append("\\toprule")
             out.append(" & ".join(_tex_escape(h) for h in header) + " \\\\")
@@ -228,7 +232,7 @@ class Rendered:
             header, rows = by_title[title]
             n = len(header)
             align = "(left," + ",".join(["right"] * (n - 1)) + ")"
-            out.append(f"// {title}")
+            out.append(f"// {self._caption(title)}")
             out.append(f"#table(columns: {n}, align: {align},")
             # Cells are Typst strings, not `[...]` content blocks: a name like
             # `x_1` or `a*b` is markup inside a content block and plain text
@@ -292,6 +296,7 @@ def build_summary(fit, effect_sizes=None, need_refit=False):
                 "r_squared": getattr(fit, "r_squared", math.nan),
                 "adj_r_squared": getattr(fit, "adj_r_squared", math.nan),
                 "warnings": list(getattr(fit, "warnings", [])),
+                "survey": fit._survey_arg(),
             },
             "effect_sizes": effect_sizes,
             "need_refit": need_refit,
@@ -311,6 +316,8 @@ def build_summary(fit, effect_sizes=None, need_refit=False):
     for re in r["random_effects"]:
         for k in ("variance", "stddev", "corr"):
             re[k] = np.asarray(re[k], dtype=float)
+        if re["variance_se"] is not None:
+            re["variance_se"] = np.asarray(re["variance_se"], dtype=float)
     r["groups"] = list(zip(r["groups"]["names"], r["groups"]["levels"]))
     r["aliased"] = np.asarray(r["aliased"], dtype=bool)
     if df_method == "disabled":
@@ -348,7 +355,7 @@ class Summary(Rendered):
     r_squared: float
     adj_r_squared: float
     # A mixed model's R-squared pair and adjusted ICC; NaN or None where
-    # there are none.
+    # there are none (the R-squared pair on every survey fit).
     r2_marginal: float | None
     r2_conditional: float | None
     icc_adjusted: float | None
@@ -371,6 +378,20 @@ class Summary(Rendered):
     # The note under the title of a Gaussian mixed model fitted by ML, else
     # None.
     ml_note: str | None = None
+    # On a survey-weighted fit: the line under the title, the line naming
+    # each level's weight column (None on a fit pickled before it), the name
+    # of the coefficients' standard error (in the table's title) and the
+    # residual variance's standard error (each random-effects block carries
+    # its own in "variance_se"); None on every other fit.
+    survey_header: str | None = None
+    weights_line: str | None = None
+    se_label: str | None = None
+    residual_variance_se: float | None = None
+
+    def _caption(self, title):
+        if title == "Fixed effects" and self.se_label is not None:
+            return f"Fixed effects (SE: {self.se_label})"
+        return title
 
     def __repr__(self):
         return self.text()
@@ -396,7 +417,7 @@ class Summary(Rendered):
             ]
 
         header, (row,) = by_title["Criterion"]
-        if self.reml:
+        if len(header) == 1:
             out += [f"{header[0]}: {row[0]}", ""]
         else:
             out += stacked(header, row) + [""]
@@ -421,7 +442,8 @@ class Summary(Rendered):
         out += self._effect_size_lines()
         out.append("")
 
-        out.append("Fixed effects:")
+        # Mirrors print.summary.fastglmm (glmm-r/R/fastglmm-methods.R) - change together.
+        out.append(f"{self._caption('Fixed effects')}:")
         header, rows = by_title["Fixed effects"]
         name_w = max(12, max((len(n) for n in self.coef_names), default=4))
         widths = [12, 12] + ([10] if self.coef_df is not None else []) + [10, 10]
@@ -479,10 +501,17 @@ class Summary(Rendered):
         number of observations; the pointer to r2() and icc() where they need
         a refit of the null model; nothing when a value is NaN or absent (a
         fit without random effects, a family they do not cover, a fit pickled
-        before its training data was kept). Same lines as the R port's
-        print.summary.fastglmm - change together."""
+        before its training data was kept). A survey fit gets the adjusted ICC
+        alone where `icc()` gives it, then a line that R-squared is not shown.
+        Same lines as the R port's print.summary.fastglmm - change together."""
         if self.r2_need_refit:
             return ["R2 and ICC need a refit of the null model: call fit.r2() and fit.icc()"]
+        if self.survey_header is not None:
+            lines = ["R2 is not shown on survey-weighted fits"]
+            icc = self.icc_adjusted
+            if icc is not None and math.isfinite(icc):
+                lines.insert(0, f"Adjusted ICC: {icc:.3f}")
+            return lines
         values = (self.r2_marginal, self.r2_conditional, self.icc_adjusted)
         if any(v is None or not math.isfinite(v) for v in values):
             return []
@@ -522,7 +551,7 @@ class Summary(Rendered):
         """Blocks as (title, header, rows) with every cell already a string via
         `fmt` — the single place the non-text renderers take their numbers from."""
         tables = []
-        if self.reml:
+        if len(self.criterion) == 1:
             ((label, value),) = self.criterion.items()
             tables.append(("Criterion", [label], [[fmt(value, 5)]]))
         else:
@@ -551,6 +580,8 @@ class Summary(Rendered):
             )
         if self.random_effects:
             rows = []
+            # A survey fit's variances have a standard error column.
+            has_se = self.survey_header is not None
             for re in self.random_effects:
                 term = re["term_index"]
                 for i in range(len(re["stddev"])):
@@ -562,28 +593,31 @@ class Summary(Rendered):
                         for j in range(i)
                         if i >= len(term) or term[j] == term[i]
                     )
+                    se = [fmt(re["variance_se"][i])] if has_se else []
                     rows.append(
                         [
                             re["group"] if i == 0 else "",
                             re["terms"][i] if i < len(re["terms"]) else "",
                             fmt(re["variance"][i]),
+                            *se,
                             fmt(re["stddev"][i]),
                             corr,
                         ]
                     )
             if self.residual_variance is not None:
+                se = [fmt(self.residual_variance_se)] if has_se else []
                 rows.append(
                     [
                         "Residual",
                         "",
                         fmt(self.residual_variance),
+                        *se,
                         fmt(math.sqrt(self.residual_variance)),
                         "",
                     ]
                 )
-            tables.append(
-                ("Random effects", ["Groups", "Name", "Variance", "Std.Dev.", "Corr"], rows)
-            )
+            header = ["Groups", "Name", "Variance", *(["Std.Error"] if has_se else [])]
+            tables.append(("Random effects", [*header, "Std.Dev.", "Corr"], rows))
         df_cells = (
             (lambda i: [fmt_df(self.coef_df[i])]) if self.coef_df is not None else (lambda i: [])
         )
@@ -622,8 +656,10 @@ class Summary(Rendered):
 
     def _notes(self):
         """The notes printed directly under the title: the ML note on an ML fit
-        of a Gaussian mixed model, else none. It cannot be switched off."""
-        return [] if self.ml_note is None else [self.ml_note]
+        of a Gaussian mixed model, the survey line and the Weights line on a
+        survey-weighted fit, else none. They cannot be switched off."""
+        notes = (self.ml_note, self.survey_header, self.weights_line)
+        return [n for n in notes if n is not None]
 
     def _header_lines(self):
         lines = [self.method, f"Formula: {self.formula}", f"Family: {self.family} ({self.link})"]

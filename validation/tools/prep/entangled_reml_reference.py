@@ -5,8 +5,8 @@
 t and v are entangled to 3e-6 (gen_illcond_data.R in this directory), so lme4,
 glmmTMB and glmm each converge to a slightly different theta (the random
 intercept's sd over the residual sd). lme4's and glmmTMB's own reported REML
-criteria carry round-off of 1e-4 to 7e-4 against the true optimum -- more
-than validation/grid/tol.R's dev_eps (4e-05), even though the three theta
+criteria carry round-off of 1e-4 to 7e-4 against the true optimum -- at or
+above validation/grid/tol.R's dev_eps, even though the three theta
 agree with each other to 1e-10 on the true objective. No oracle deviance can
 gate this cell, so validation/grid/dev_ref.json freezes the smallest of the
 three 60-digit values here instead of an oracle's f64 report.

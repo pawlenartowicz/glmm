@@ -3,6 +3,7 @@
 use super::design::table_of;
 use super::fit::{fit_lowered, flatten, lower_with, note_infos};
 use super::*;
+use crate::fit::common_tests::{assert_exact, assert_exact_on_scale, assert_within_se_own};
 use crate::formula::anova::{
     compare_stored, linear_note_line, term_tests_cached, CompareError, CompareOptions,
     ComparisonTest, Model, RefitCache, Side, SsType, TermTable, TermTest, TermTestOptions,
@@ -134,6 +135,7 @@ fn unknown_column_is_a_clean_error() {
         None,
         None,
         None,
+        None,
         TermTest::Wald,
     )
     .unwrap_err();
@@ -155,6 +157,7 @@ fn offset_given_both_ways_is_a_clean_error() {
         },
         None,
         Some(vec![0.0; n]),
+        None,
         None,
         TermTest::Wald,
     )
@@ -184,6 +187,7 @@ fn weights_given_both_ways_is_a_clean_error() {
             ..FitOptions::default()
         },
         Some(vec![1.0; n]),
+        None,
         None,
         None,
         TermTest::Wald,
@@ -221,9 +225,33 @@ fn ineligible_nagq_is_stripped_with_a_warning_not_an_error() {
         None,
         None,
         None,
+        None,
         TermTest::Wald,
     )
     .expect("ineligible nagq must be stripped, not an error");
+    assert!(result.agq_warning);
+
+    // Gaussian with two groupings: the family comes first, so it strips too.
+    let (numeric, mut factor) = toy_ols();
+    factor.insert("g".to_string(), factor_col(&g));
+    let h: Vec<&str> = ["p", "q"].iter().copied().cycle().take(10).collect();
+    factor.insert("h".to_string(), factor_col(&h));
+    let result = run_fit(
+        "y ~ x + (1 | g) + (1 | h)",
+        numeric,
+        factor,
+        Family::Gaussian,
+        FitOptions {
+            nagq: 3,
+            ..FitOptions::default()
+        },
+        None,
+        None,
+        None,
+        None,
+        TermTest::Wald,
+    )
+    .expect("a Gaussian nagq must be stripped, not an error");
     assert!(result.agq_warning);
 
     // Binomial with q_p = 1 + 3 slopes = 4 > 3: over the random-effect cap.
@@ -263,10 +291,67 @@ fn ineligible_nagq_is_stripped_with_a_warning_not_an_error() {
         None,
         None,
         None,
+        None,
         TermTest::Wald,
     )
     .expect("over-cap nagq must be stripped, not an error");
     assert!(result.agq_warning);
+}
+
+/// `nagq > 1` on an AGQ family with a crossed or a nested extra grouping is
+/// refused with the fit entry's own text, through `run_fit` and through
+/// `run_compare`, and marked so a port can word it.
+#[test]
+fn nagq_on_extra_groupings_is_refused() {
+    let (numeric, mut factor) = cbpp_columns();
+    let blk: Vec<String> = factor["herd"]
+        .1
+        .iter()
+        .map(|c| format!("b{}", c % 3))
+        .collect();
+    let blk: Vec<&str> = blk.iter().map(String::as_str).collect();
+    factor.insert("blk".to_string(), factor_col(&blk));
+    let opts = FitOptions {
+        nagq: 5,
+        ..FitOptions::default()
+    };
+    let refused = |e: PortError| {
+        assert!(e.argument && e.agq_extra_groupings, "{e:?}");
+        assert_eq!(e.message, crate::fit::AGQ_EXTRA_GROUPINGS);
+    };
+    for f in [
+        "cbind(incidence, healthy) ~ period + (1 | herd) + (1 | blk)",
+        "cbind(incidence, healthy) ~ period + (1 | herd/blk)",
+    ] {
+        let e = run_fit(
+            f,
+            numeric.clone(),
+            factor.clone(),
+            binomial(),
+            opts.clone(),
+            None,
+            None,
+            None,
+            None,
+            TermTest::Wald,
+        )
+        .unwrap_err();
+        refused(e);
+    }
+    let e = run_compare(
+        "cbind(incidence, healthy) ~ period + (1 | herd)",
+        "cbind(incidence, healthy) ~ period + (1 | herd) + (1 | blk)",
+        numeric,
+        factor,
+        binomial(),
+        opts,
+        None,
+        None,
+        None,
+        None,
+    )
+    .unwrap_err();
+    refused(e);
 }
 
 /// A message without a row is the same whatever the port shows.
@@ -294,6 +379,7 @@ fn a_lowering_refusal_keeps_its_row() {
             condvar: true,
             ..FitOptions::default()
         },
+        None,
         None,
         None,
         None,
@@ -339,6 +425,7 @@ fn mismatched_column_lengths_is_a_clean_error() {
         None,
         None,
         None,
+        None,
         TermTest::Wald,
     )
     .unwrap_err();
@@ -372,6 +459,7 @@ fn mixed_warm_start_reaches_same_optimum_with_different_evals() {
         None,
         None,
         None,
+        None,
         TermTest::Wald,
     )
     .expect("cold mixed fit should converge");
@@ -392,6 +480,7 @@ fn mixed_warm_start_reaches_same_optimum_with_different_evals() {
         },
         None,
         None,
+        None,
         Some(StartValues {
             beta: cold.beta.clone(),
             theta: vec![5.0],
@@ -401,9 +490,12 @@ fn mixed_warm_start_reaches_same_optimum_with_different_evals() {
     )
     .expect("warm-started mixed fit should converge");
     assert!(warm.converged);
-    for (c, w) in cold.beta.iter().zip(warm.beta.iter()) {
-        assert!((c - w).abs() < 1e-6, "beta moved: {c} vs {w}");
-    }
+    assert_within_se_own(
+        &warm.beta,
+        &cold.beta,
+        &cold.se,
+        "warm β against the cold fit",
+    );
     assert_ne!(
         warm.n_eval, cold.n_eval,
         "a far-off warm start must change the evaluation count"
@@ -478,6 +570,7 @@ fn fit_with(
         None,
         None,
         None,
+        None,
         TermTest::Wald,
     )
     .expect("fit should succeed")
@@ -490,14 +583,10 @@ fn has_curvature_note(r: &FitResult) -> bool {
 /// `coef_p` is the t test on each row's df (`contrast_t`'s df agrees with
 /// `coef_df` to rounding).
 fn assert_t_p(r: &FitResult) {
-    for i in 0..r.beta.len() {
-        let want = t_two_sided_p(r.beta[i] / r.se[i], r.coef_df[i]);
-        assert!(
-            (r.coef_p[i] - want).abs() < 1e-12,
-            "coef_p[{i}] = {}, want {want}",
-            r.coef_p[i]
-        );
-    }
+    let want: Vec<f64> = (0..r.beta.len())
+        .map(|i| t_two_sided_p(r.beta[i] / r.se[i], r.coef_df[i]))
+        .collect();
+    assert_exact(&r.coef_p, &want, 1.0, "coef_p");
 }
 
 #[test]
@@ -618,21 +707,26 @@ fn ols_r_squared_follows_summary_lm() {
     let sxx: f64 = x.iter().map(|v| (v - mx).powi(2)).sum();
     let syy: f64 = y.iter().map(|v| (v - my).powi(2)).sum();
     let sxy: f64 = x.iter().zip(&y).map(|(a, b)| (a - mx) * (b - my)).sum();
-    let close = |a: f64, b: f64| (a - b).abs() <= 1e-12 * b.abs().max(1.0);
+    let close =
+        |a: f64, b: f64, what: &str| assert_exact_on_scale(&[a], &[b], &[b.abs().max(1.0)], what);
 
     let r = fit_with("y ~ x", toy_ols(), "gaussian", "identity", None, true);
     assert_eq!(r.names, vec!["(Intercept)".to_string(), "x".to_string()]);
     assert!(r.converged);
-    assert!(close(r.beta[1], sxy / sxx), "slope {}", r.beta[1]);
+    close(r.beta[1], sxy / sxx, &format!("slope {}", r.beta[1]));
     let r2 = sxy * sxy / (sxx * syy);
-    assert!(close(r.r_squared, r2), "{} vs {r2}", r.r_squared);
+    close(r.r_squared, r2, &format!("{} vs {r2}", r.r_squared));
     let adj = 1.0 - (1.0 - r2) * (n - 1.0) / (n - 2.0);
-    assert!(close(r.adj_r_squared, adj), "{} vs {adj}", r.adj_r_squared);
-    assert!(close(r.rss, syy - sxy * sxy / sxx), "{}", r.rss);
+    close(
+        r.adj_r_squared,
+        adj,
+        &format!("{} vs {adj}", r.adj_r_squared),
+    );
+    close(r.rss, syy - sxy * sxy / sxx, &format!("{}", r.rss));
 
     let one = fit_with("y ~ 1", toy_ols(), "gaussian", "identity", None, true);
     assert_eq!((one.r_squared, one.adj_r_squared), (0.0, 0.0));
-    assert!(close(one.rss, syy), "{}", one.rss);
+    close(one.rss, syy, &format!("{}", one.rss));
 
     let origin = fit_with("y ~ 0 + x", toy_ols(), "gaussian", "identity", None, true);
     let (sxx0, syy0) = (
@@ -641,12 +735,16 @@ fn ols_r_squared_follows_summary_lm() {
     );
     let sxy0: f64 = x.iter().zip(&y).map(|(a, b)| a * b).sum();
     let r2 = sxy0 * sxy0 / (sxx0 * syy0);
-    assert!(close(origin.r_squared, r2), "{} vs {r2}", origin.r_squared);
+    close(
+        origin.r_squared,
+        r2,
+        &format!("{} vs {r2}", origin.r_squared),
+    );
     let adj = 1.0 - (1.0 - r2) * n / (n - 1.0);
-    assert!(
-        close(origin.adj_r_squared, adj),
-        "{} vs {adj}",
-        origin.adj_r_squared
+    close(
+        origin.adj_r_squared,
+        adj,
+        &format!("{} vs {adj}", origin.adj_r_squared),
     );
 
     let mut tiny = HashMap::new();
@@ -776,6 +874,7 @@ fn cbpp_glmm_wald_se_rx_differs_from_hessian() {
         None,
         None,
         None,
+        None,
         TermTest::Wald,
     )
     .expect("hessian-SE fit should converge");
@@ -797,17 +896,20 @@ fn cbpp_glmm_wald_se_rx_differs_from_hessian() {
         None,
         None,
         None,
+        None,
         TermTest::Wald,
     )
     .expect("rx-SE fit should converge");
     assert!(rx.converged);
 
-    for (h, r) in hessian.beta.iter().zip(rx.beta.iter()) {
-        assert!(
-            (h - r).abs() < 1e-6,
-            "wald_se must select an SE denominator, not move the fitted optimum: {h} vs {r}"
-        );
-    }
+    // `wald_se` is read only after the search ends, so both β come from one
+    // search: EXACT.
+    assert_exact(
+        &rx.beta,
+        &hessian.beta,
+        1.0,
+        "wald_se must select an SE denominator, not move the fitted optimum",
+    );
     let se_differs = hessian
         .se
         .iter()
@@ -919,6 +1021,7 @@ pub(super) fn run(
         },
         None,
         offset,
+        None,
         None,
         TermTest::Wald,
     )
@@ -1180,6 +1283,7 @@ fn run_asking(
             condvar: true,
             ..FitOptions::default()
         },
+        None,
         None,
         None,
         None,
@@ -1584,19 +1688,13 @@ fn run_compare_refuses_unnested_or_equal_parts_and_an_unconverged_fit() {
 
 /// A `cbind()` response sets the weights without tripping the
 /// double specification, and `nagq` is stripped per model as `run_fit`
-/// strips it: `Agq{5}` against `Laplace`, with the node-count note.
+/// strips it: `Agq{5}` against `Laplace` on a model over the random-effect
+/// cap, with the node-count note.
 #[test]
 fn run_compare_strips_nagq_per_model_and_reads_a_cbind_response() {
-    let (numeric, mut factor) = cbpp_columns();
-    let blk: Vec<String> = factor["herd"]
-        .1
-        .iter()
-        .map(|c| format!("b{}", c % 3))
-        .collect();
-    let blk: Vec<&str> = blk.iter().map(String::as_str).collect();
-    factor.insert("blk".to_string(), factor_col(&blk));
+    let (numeric, factor) = cbpp_columns();
     let f0 = "cbind(incidence, healthy) ~ period + (1 | herd)";
-    let f1 = "cbind(incidence, healthy) ~ period + (1 | herd) + (1 | blk)";
+    let f1 = "cbind(incidence, healthy) ~ period + (1 + period | herd)";
     let got = run_compare(
         f0,
         f1,
@@ -1956,6 +2054,7 @@ fn a_delta_fit_refuses_lrt_tables_and_profile_intervals() {
         Some(w.clone()),
         None,
         None,
+        None,
         TermTest::Lrt,
     )
     .unwrap();
@@ -1973,6 +2072,7 @@ fn a_delta_fit_refuses_lrt_tables_and_profile_intervals() {
             factor.clone(),
             Family::Gaussian,
             Some(w.clone()),
+            None,
             None,
             true,
             power,
@@ -2003,6 +2103,7 @@ fn a_panic_in_the_term_tables_is_stored_as_an_internal_error() {
         FitOptions::default(),
         None,
         None,
+        None,
     )
     .expect("lowers");
     let mut fit = fit_lowered(&prepared.lowered, &prepared.opts, None).expect("fits");
@@ -2025,4 +2126,442 @@ fn a_panic_in_the_term_tables_is_stored_as_an_internal_error() {
             "{err}"
         );
     }
+}
+
+// ── survey weights ──────────────────────────────────────────────────────
+
+/// A deterministic binomial frame of 12 groups of 8 rows, with its survey
+/// weights `[level1, level2]`: `level2` constant within a group.
+fn survey_binomial() -> (Columns, Vec<Vec<f64>>) {
+    let n = 96;
+    let u = [
+        -0.9, 0.4, 0.1, -0.3, 0.8, -0.5, 0.6, -0.1, 0.3, -0.7, 0.2, 0.5,
+    ];
+    let (mut y, mut x, mut g, mut w1, mut w2) = (vec![], vec![], vec![], vec![], vec![]);
+    for i in 0..n {
+        let j = i / 8;
+        let xi = (1.7 * i as f64 + 0.3).sin();
+        let eta = 0.5 * xi + u[j];
+        let t = 0.618034 * i as f64 + 0.1;
+        y.push(f64::from(u8::from(
+            t - t.floor() < 1.0 / (1.0 + (-eta).exp()),
+        )));
+        x.push(xi);
+        g.push(format!("s{j:02}"));
+        w2.push(1.0 + 0.25 * (j % 4) as f64);
+        w1.push(w2[i] * (1.0 + 0.5 * (i % 3) as f64));
+    }
+    let labels: Vec<&str> = g.iter().map(String::as_str).collect();
+    let numeric = HashMap::from([("y".to_string(), y), ("x".to_string(), x)]);
+    let factor = HashMap::from([("g".to_string(), factor_col(&labels))]);
+    ((numeric, factor), vec![w1, w2])
+}
+
+fn binomial() -> Family {
+    Family::Binomial {
+        link: BinomialLink::Logit,
+    }
+}
+
+fn survey_fit(
+    (numeric, factor): &Columns,
+    survey: Vec<Vec<f64>>,
+    weights: Option<Vec<f64>>,
+    anova_test: TermTest,
+) -> Result<FitResult, PortError> {
+    run_fit(
+        "y ~ x + (1 | g)",
+        numeric.clone(),
+        factor.clone(),
+        binomial(),
+        FitOptions::default(),
+        weights,
+        None,
+        Some((survey, crate::SurveyScaling::None)),
+        None,
+        anova_test,
+    )
+}
+
+#[test]
+fn run_fit_survey_attaches_weights() {
+    let (data, w) = survey_binomial();
+    let r = survey_fit(&data, w.clone(), None, TermTest::Auto).expect("fits");
+    let s = r.survey.as_ref().expect("a survey record");
+    assert_eq!(s.n_groups, [12]);
+    assert_eq!(s.levels, ["g"]);
+    assert_eq!(s.names.first().map(String::as_str), Some("(Intercept)"));
+    assert_eq!(s.names.last().map(String::as_str), Some("g.(Intercept)"));
+    assert_eq!(s.vcov.len(), s.names.len());
+    assert!(s.vcov.iter().all(|row| row.len() == s.names.len()));
+    assert_eq!(r.se_type, SeType::Robust);
+    // A z test on the sandwich: no df, so the p-values are the ports' normal tail.
+    assert_eq!(r.df_method, DfMethod::NoDf);
+    // The kernel's survey fit of the same lowering, so the vectors reached it.
+    let mut lowered = lower("y ~ x + (1 | g)", &table(&data), binomial()).expect("lowers");
+    lowered.survey = Some(w);
+    let direct = fit_lowered(&lowered, &FitOptions::default(), None).expect("fits");
+    assert_eq!(r.beta, direct.beta);
+    assert_eq!(r.se, direct.se);
+    let ordinary = run_fit(
+        "y ~ x + (1 | g)",
+        data.0,
+        data.1,
+        binomial(),
+        FitOptions::default(),
+        None,
+        None,
+        None,
+        None,
+        TermTest::Auto,
+    )
+    .expect("fits");
+    assert!(ordinary.survey.is_none());
+    assert_ne!(ordinary.beta, r.beta);
+}
+
+#[test]
+fn run_fit_survey_names_gaussian_slope() {
+    let path = format!(
+        "{}/../validation/data/empirical/sleepstudy.csv",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    let raw = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{path}: {e}"));
+    let (numeric, factor) = csv_columns(&raw, &["Subject"]);
+    let ones = vec![1.0; numeric["Reaction"].len()];
+    let r = run_fit(
+        "Reaction ~ Days + (Days | Subject)",
+        numeric,
+        factor,
+        Family::Gaussian,
+        FitOptions::default(),
+        None,
+        None,
+        Some((vec![ones.clone(), ones], crate::SurveyScaling::None)),
+        None,
+        TermTest::Auto,
+    )
+    .expect("fits");
+    let names = r.survey.expect("a survey record").names;
+    assert_eq!(
+        names,
+        [
+            "(Intercept)",
+            "Days",
+            "Subject.(Intercept)",
+            "Subject.(Intercept).Days",
+            "Subject.Days",
+            "Residual"
+        ]
+    );
+}
+
+#[test]
+fn run_fit_survey_with_weights_refused() {
+    let (data, w) = survey_binomial();
+    let err = survey_fit(&data, w, Some(vec![1.0; 96]), TermTest::Auto).unwrap_err();
+    assert!(
+        err.contains("survey_weights cannot be combined with weights"),
+        "{err}"
+    );
+}
+
+#[test]
+fn run_fit_survey_lrt_table_refused() {
+    let (data, w) = survey_binomial();
+    let r = survey_fit(&data, w, None, TermTest::Lrt).expect("the fit stands");
+    for t in [&r.term_table_type3_lrt, &r.term_table_type2_lrt] {
+        let Some(Err(TermTableError::Refused(msg))) = t else {
+            panic!("{t:?}")
+        };
+        assert_eq!(msg, crate::survey::PSEUDO_LIKELIHOOD);
+    }
+    assert!(r.term_table_type3.is_ok());
+}
+
+#[test]
+fn run_fit_survey_one_level_grouping_needs_two_groups() {
+    let ((numeric, mut factor), w) = survey_binomial();
+    factor.insert("g".to_string(), factor_col(&["s00"; 96]));
+    let err = survey_fit(&(numeric, factor), w, None, TermTest::Auto).unwrap_err();
+    assert_eq!(err.message, "survey weights need at least two groups");
+}
+
+#[test]
+fn run_fit_survey_level2_refusal_names_the_group() {
+    let (data, mut w) = survey_binomial();
+    // Row 27 is the fourth row of group s03 (rows 24..32).
+    w[1][27] *= 2.0;
+    let err = survey_fit(&data, w, None, TermTest::Auto).unwrap_err();
+    assert_eq!(err.row, Some(27));
+    assert!(
+        err.message_shown(28, 1)
+            .contains("(group s03 of g: 1.75e0 on its first row, 3.5e0 on row 28)"),
+        "{err}"
+    );
+}
+
+/// A deterministic binomial frame of 6 schools of 3 classes of 6 rows, with
+/// factors `school` and `class` (class labels `c0` to `c2` repeat across
+/// schools) and its unconditional survey weights `[level1, level2, level3]`:
+/// `level2` constant within a class, `level3` within a school.
+fn survey_three_level() -> (Columns, Vec<Vec<f64>>) {
+    let n = 108;
+    let u = [-0.6, 0.3, 0.1, -0.2, 0.5, -0.4];
+    let (mut y, mut x) = (vec![], vec![]);
+    let (mut school, mut class) = (vec![], vec![]);
+    let (mut w1, mut w2, mut w3) = (vec![], vec![], vec![]);
+    for i in 0..n {
+        let (s, c) = (i / 18, (i / 6) % 3);
+        let xi = (1.3 * i as f64 + 0.2).sin();
+        let eta = 0.4 * xi + u[s] + 0.3 * (c as f64 - 1.0);
+        let t = 0.618034 * i as f64 + 0.1;
+        y.push(f64::from(u8::from(
+            t - t.floor() < 1.0 / (1.0 + (-eta).exp()),
+        )));
+        x.push(xi);
+        school.push(format!("s{s:02}"));
+        class.push(format!("c{c}"));
+        w3.push(1.0 + 0.5 * (s % 3) as f64);
+        w2.push(w3[i] * (1.0 + 0.25 * ((s + c) % 2) as f64));
+        w1.push(w2[i] * (1.0 + 0.5 * (i % 3) as f64));
+    }
+    let col = |v: &[String]| factor_col(&v.iter().map(String::as_str).collect::<Vec<_>>());
+    let numeric = HashMap::from([("y".to_string(), y), ("x".to_string(), x)]);
+    let factor = HashMap::from([
+        ("school".to_string(), col(&school)),
+        ("class".to_string(), col(&class)),
+    ]);
+    ((numeric, factor), vec![w1, w2, w3])
+}
+
+fn survey_fit_with(
+    formula: &str,
+    (numeric, factor): &Columns,
+    family: Family,
+    nagq: u8,
+    survey: Vec<Vec<f64>>,
+) -> Result<FitResult, PortError> {
+    run_fit(
+        formula,
+        numeric.clone(),
+        factor.clone(),
+        family,
+        FitOptions {
+            nagq,
+            ..FitOptions::default()
+        },
+        None,
+        None,
+        Some((survey, crate::SurveyScaling::None)),
+        None,
+        TermTest::Wald,
+    )
+}
+
+#[test]
+fn run_fit_survey_three_level_binomial_takes_nagq() {
+    let (data, w) = survey_three_level();
+    let r = survey_fit_with("y ~ x + (1 | school/class)", &data, binomial(), 13, w).expect("fits");
+    assert!(!r.agq_warning);
+    assert_eq!(r.objective, Objective::Agq { nodes: 13 });
+    let s = r.survey.expect("a survey record");
+    assert_eq!(s.levels, ["school:class", "school"]);
+}
+
+#[test]
+fn run_fit_survey_binomial_agq_cap_refused() {
+    let ((mut numeric, factor), w) = survey_binomial();
+    let x = numeric["x"].clone();
+    numeric.insert("x2".to_string(), x.iter().map(|v| v * v).collect());
+    numeric.insert("x3".to_string(), x.iter().map(|v| v.cos()).collect());
+    let err = survey_fit_with(
+        "y ~ x + (x + x2 + x3 | g)",
+        &(numeric, factor),
+        binomial(),
+        3,
+        w,
+    )
+    .unwrap_err();
+    assert_eq!(
+        err.message,
+        "nagq>1 on a survey-weighted binomial or Poisson model takes at most 3 random effects \
+         over all levels; this model has 4"
+    );
+}
+
+#[test]
+fn run_fit_survey_three_level_gaussian_nagq_warns() {
+    let (data, w) = survey_three_level();
+    let r = survey_fit_with("y ~ x + (1 | school/class)", &data, Family::Gaussian, 13, w)
+        .expect("fits");
+    assert!(r.agq_warning);
+}
+
+#[test]
+fn run_fit_survey_crossed_groupings_named() {
+    let ((numeric, mut factor), w) = survey_three_level();
+    // Each class unit (rows 6u..6u+6) gives its first three rows label k{u}
+    // and its last three k{u+3}, so k3 has rows in schools s00 and s01.
+    let labels: Vec<String> = (0..108)
+        .map(|i| {
+            let u = i / 6;
+            format!("k{}", if i % 6 < 3 { u } else { (u + 3) % 18 })
+        })
+        .collect();
+    let labels: Vec<&str> = labels.iter().map(String::as_str).collect();
+    factor.insert("class".to_string(), factor_col(&labels));
+    let err = survey_fit_with(
+        "y ~ x + (1 | school) + (1 | class)",
+        &(numeric, factor),
+        binomial(),
+        1,
+        w,
+    )
+    .unwrap_err();
+    assert_eq!(
+        err.message,
+        "survey_weights need nested grouping factors: class is not nested in school (class 'k3' \
+         is in school 's00' and 's01'). If class labels repeat across school, write \
+         (1 | school/class)"
+    );
+}
+
+#[test]
+fn run_fit_survey_same_partition_named() {
+    let ((numeric, mut factor), w) = survey_three_level();
+    let unit = |prefix: &str| -> Vec<String> {
+        (0..108).map(|i| format!("{prefix}{:02}", i / 6)).collect()
+    };
+    for (name, labels) in [("room", unit("r")), ("desk", unit("d"))] {
+        let labels: Vec<&str> = labels.iter().map(String::as_str).collect();
+        factor.insert(name.to_string(), factor_col(&labels));
+    }
+    let err = survey_fit_with(
+        "y ~ x + (1 | room) + (1 | desk)",
+        &(numeric, factor),
+        binomial(),
+        1,
+        w,
+    )
+    .unwrap_err();
+    assert_eq!(
+        err.message,
+        "survey_weights need grouping factors that group the rows differently; room and desk \
+         group them the same way"
+    );
+}
+
+#[test]
+fn run_fit_survey_level3_refusal_names_the_group() {
+    let (data, mut w) = survey_three_level();
+    // Row 40 is in school s02 (rows 36..54), whose level-3 weight is 2.
+    w[2][40] *= 2.0;
+    let err = survey_fit_with("y ~ x + (1 | school/class)", &data, binomial(), 1, w).unwrap_err();
+    assert_eq!(err.row, Some(40));
+    assert!(
+        err.message_shown(41, 1)
+            .contains("survey_weights level3 must be the same on every row of a group (group s02 of school: 2e0 on its first row, 4e0 on row 41)"),
+        "{err}"
+    );
+}
+
+/// A deterministic Gaussian frame of 4 districts of 3 schools of 3 classes of
+/// 4 rows, with factors `district`, `school` and `class` (labels unique in the
+/// whole frame) and its unconditional survey weights
+/// `[level1, level2, level3, level4]`, each the product of its conditional
+/// weight and the weight above it. Mirrored in glmm-py/tests/test_survey.py
+/// and glmm-r/tests/testthat/test-survey.R.
+fn survey_four_level() -> (Columns, Vec<Vec<f64>>) {
+    let n = 144;
+    let ud = [-0.8, 0.3, 0.6, -0.1];
+    let (mut y, mut x) = (vec![], vec![]);
+    let (mut district, mut school, mut class) = (vec![], vec![], vec![]);
+    let (mut w1, mut w2, mut w3, mut w4) = (vec![], vec![], vec![], vec![]);
+    for i in 0..n {
+        let (d, k, m) = (i / 36, i / 12, i / 4);
+        let xi = (1.1 * i as f64 + 0.4).sin();
+        y.push(
+            0.5 * xi
+                + ud[d]
+                + 0.4 * (2.3 * k as f64 + 1.0).sin()
+                + 0.3 * (1.7 * m as f64).cos()
+                + 0.5 * (3.7 * i as f64 + 0.2).sin(),
+        );
+        x.push(xi);
+        district.push(format!("d{d}"));
+        school.push(format!("s{k:02}"));
+        class.push(format!("c{m:02}"));
+        w4.push(1.0 + 0.5 * (d % 2) as f64);
+        w3.push((1.0 + 0.25 * (k % 3) as f64) * w4[i]);
+        w2.push((1.0 + 0.5 * (m % 2) as f64) * w3[i]);
+        w1.push((1.0 + 0.25 * (i % 4) as f64) * w2[i]);
+    }
+    let col = |v: &[String]| factor_col(&v.iter().map(String::as_str).collect::<Vec<_>>());
+    let numeric = HashMap::from([("y".to_string(), y), ("x".to_string(), x)]);
+    let factor = HashMap::from([
+        ("district".to_string(), col(&district)),
+        ("school".to_string(), col(&school)),
+        ("class".to_string(), col(&class)),
+    ]);
+    ((numeric, factor), vec![w1, w2, w3, w4])
+}
+
+const FOUR: &str = "y ~ x + (1 | class) + (1 | school) + (1 | district)";
+
+#[test]
+fn run_fit_survey_four_level_gaussian_fits() {
+    let (data, w) = survey_four_level();
+    let r = survey_fit_with(FOUR, &data, Family::Gaussian, 1, w).expect("fits");
+    let s = r.survey.expect("a survey record");
+    assert_eq!(s.n_groups, [36, 12, 4]);
+    assert_eq!(s.levels, ["class", "school", "district"]);
+    assert_eq!(
+        s.names[2..],
+        [
+            "class.(Intercept)",
+            "school.(Intercept)",
+            "district.(Intercept)",
+            "Residual"
+        ]
+    );
+}
+
+#[test]
+fn run_fit_survey_four_level_crossed_pair_named() {
+    let ((numeric, mut factor), w) = survey_four_level();
+    // Each class unit (rows 4u..4u+4) gives its first two rows label k{u}
+    // and its last two k{u+3}, so k03 has rows in schools s00 and s01, both
+    // in district d0.
+    let labels: Vec<String> = (0..144)
+        .map(|i| {
+            let u = i / 4;
+            format!("k{:02}", if i % 4 < 2 { u } else { (u + 3) % 36 })
+        })
+        .collect();
+    let labels: Vec<&str> = labels.iter().map(String::as_str).collect();
+    factor.insert("class".to_string(), factor_col(&labels));
+    let err = survey_fit_with(FOUR, &(numeric, factor), Family::Gaussian, 1, w).unwrap_err();
+    assert_eq!(
+        err.message,
+        "survey_weights need nested grouping factors: class is not nested in school (class 'k03' \
+         is in school 's00' and 's01'). If class labels repeat across school, write \
+         (1 | school/class)"
+    );
+}
+
+#[test]
+fn survey_design_refusal_names_four_levels() {
+    let (data, mut w) = survey_four_level();
+    // Row 80 is in district d2 (rows 72..108), whose level-4 weight is 1.
+    w[3][80] *= 2.0;
+    let err = survey_fit_with(FOUR, &data, Family::Gaussian, 1, w).unwrap_err();
+    assert_eq!(err.row, Some(80));
+    assert!(
+        err.message_shown(81, 1).contains(
+            "survey_weights level4 must be the same on every row of a group (group d2 of \
+             district: 1e0 on its first row, 2e0 on row 81)"
+        ),
+        "{err}"
+    );
 }

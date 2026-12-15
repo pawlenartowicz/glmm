@@ -80,6 +80,9 @@ pub struct Model {
     pub vcov: Vec<Vec<f64>>,
     /// The aliased-column mask ([`Fit::aliased`]).
     pub aliased: Vec<bool>,
+    /// Whether the fit is a survey fit ([`Fit::survey`]), whose
+    /// pseudo-likelihood [`compare_stored`] refuses to compare.
+    pub survey: bool,
 }
 
 impl Model {
@@ -132,6 +135,7 @@ impl Model {
             coef: fit.beta.clone(),
             vcov: fit.vcov_rows(),
             aliased: fit.aliased().to_vec(),
+            survey: fit.survey.is_some(),
         }
     }
 
@@ -172,6 +176,11 @@ pub fn compare_stored(
     b: &Model,
     opts: &CompareOptions,
 ) -> Result<Comparison, CompareError> {
+    // A pseudo-likelihood ratio is not χ²; checked first, so nothing of the
+    // comparison runs.
+    if a.survey || b.survey {
+        return Err(CompareError::SurveyFit);
+    }
     // 1. Both converged.
     if !(a.converged && b.converged) {
         return Err(CompareError::NotConverged {

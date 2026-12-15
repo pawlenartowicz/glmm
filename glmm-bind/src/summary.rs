@@ -26,6 +26,10 @@ const ML_NOTE: &str = "Note: p-values can be somewhat anticonservative.";
 /// The footer of a Gaussian mixed model's t tests.
 const SATTERTHWAITE_FOOTNOTE: &str = "t tests use Satterthwaite degrees of freedom.";
 
+/// The standard error of a survey-weighted fit, as the coefficient table's
+/// title names it.
+const SURVEY_SE_LABEL: &str = "sandwich (CR1)";
+
 /// `x` to four significant digits, trailing zeros dropped.
 pub(crate) fn sig4(x: f64) -> String {
     if x == 0.0 || !x.is_finite() {
@@ -334,7 +338,19 @@ fn opt_f64(x: Option<f64>) -> Value {
 /// `summary`: the record of every block lme4's `print.summary.merMod`
 /// prints, in its order, and the weight power's lines. `method` is the title
 /// with the port's name, `ml_note` the note printed under it on an ML fit of
-/// a Gaussian mixed model with estimated variances (else `Null`). Fields a fit stored
+/// a Gaussian mixed model with estimated variances (else `Null`). On a
+/// survey fit (a `survey` record with `vcov` and `names`, as `fit` gives it),
+/// `survey_header` is the line printed under the title, `weights_line` the
+/// line under it naming each level's weight column (`Null` when the `survey`
+/// record has no `weights`, the column names, as on a fit stored before
+/// them; `", conditional"` follows when its `conditional` is true, then
+/// `", rows scaled to <lowest grouping> size"` or `", rows scaled to
+/// effective size"` when its `scaling` is `"size"` or `"effective"`),
+/// `se_label` names the coefficients' standard error, each random-effects
+/// block has the standard errors of its variances (`variance_se`) and
+/// `residual_variance_se` the residual variance's, and the criterion row is
+/// the pseudo-log-likelihood alone; all five are `Null` on any other fit, and
+/// `ml_note` is `Null`. Fields a fit stored
 /// by an earlier version may lack (`df_method`, `coef_df`, `coef_p`,
 /// `dispersion_held`, `rss`, `r_squared`, `adj_r_squared`, `warnings`,
 /// `weight_power`, `weight_power_estimated`, the groupings) are optional:
@@ -436,7 +452,72 @@ pub(crate) fn summary(inp: &mut Inputs) -> Result<Value, BindError> {
         Value::I64(nobs as i64 - (p - n_aliased) as i64)
     };
 
-    let criterion = if reml {
+    // The sandwich SE of each named parameter of a survey fit, the line
+    // under the title, which counts the rows as a level, and the line naming
+    // each level's weight column, when the port sent the names.
+    let mut survey_header = None;
+    let mut weights_line = None;
+    let survey_se: Option<Vec<(String, f64)>> = match fit.opt_record("survey")? {
+        None => None,
+        Some(mut s) => {
+            let levels = s.strs("levels")?;
+            survey_header = Some(format!(
+                "Survey-weighted fit (pseudo-likelihood), {} levels",
+                levels.len() + 1
+            ));
+            if let Some(w) = s.opt_strs("weights")? {
+                if w.len() != levels.len() + 1 {
+                    return Err(BindError::invalid_argument(format!(
+                        "fit.survey.weights has {} names, expected {}",
+                        w.len(),
+                        levels.len() + 1
+                    )));
+                }
+                let mut line = format!("Weights: {} (rows)", w[0]);
+                for (name, level) in w[1..].iter().zip(&levels) {
+                    line += &format!(", {name} ({level})");
+                }
+                if s.opt_bool("conditional")?.unwrap_or(false) {
+                    line += ", conditional";
+                }
+                match s.opt_string("scaling")?.as_deref() {
+                    Some("size") => line += &format!(", rows scaled to {} size", levels[0]),
+                    Some("effective") => line += ", rows scaled to effective size",
+                    _ => {}
+                }
+                weights_line = Some(line);
+            }
+            let names = s.strs("names")?;
+            let vcov = s.rows("vcov", names.len())?;
+            if vcov.len() != names.len() {
+                return Err(BindError::invalid_argument(format!(
+                    "fit.survey.vcov has {} rows, expected {}",
+                    vcov.len(),
+                    names.len()
+                )));
+            }
+            Some(
+                names
+                    .into_iter()
+                    .enumerate()
+                    .map(|(k, n)| (n, vcov[k][k].sqrt()))
+                    .collect(),
+            )
+        }
+    };
+    // Variance parameters only: the `p` coefficients come first in `names`
+    // (a survey fit refuses aliased columns), and a coefficient may carry a
+    // variance's name, as a data column `Residual` or `g.x` does.
+    let se_of = |name: &str| {
+        survey_se
+            .as_ref()
+            .and_then(|se| se.iter().skip(p).find(|(n, _)| n == name))
+            .map_or(f64::NAN, |&(_, se)| se)
+    };
+
+    let criterion = if survey_se.is_some() {
+        Record::new().with("logLik", Value::F64(loglik))
+    } else if reml {
         Record::new().with("REML criterion at convergence", Value::F64(-2.0 * loglik))
     } else {
         let (aic, bic, deviance, df_resid) = criteria(loglik, df, nobs);
@@ -489,8 +570,17 @@ pub(crate) fn summary(inp: &mut Inputs) -> Result<Value, BindError> {
         let (sd, corr) = stddev_corr(vech, &format!("fit.varcorr[{g}]"))?;
         let (group, terms) = re_groups.get(g).cloned().unwrap_or_default();
         let q = sd.len();
+        let variance_se = survey_se.as_ref().map_or(Value::Null, |_| {
+            Value::Vec(
+                terms
+                    .iter()
+                    .map(|t| se_of(&format!("{group}.{t}")))
+                    .collect(),
+            )
+        });
         random_effects.push(Value::Record(
             Record::new()
+                .with("variance_se", variance_se)
                 .with("group", Value::Str(group))
                 .with("terms", Value::StrVec(terms))
                 .with(
@@ -560,7 +650,8 @@ pub(crate) fn summary(inp: &mut Inputs) -> Result<Value, BindError> {
         Value::Null => Value::List(Vec::new()),
         w => w,
     };
-    let ml_note = family == "gaussian" && !reml && !random_effects.is_empty();
+    let survey = survey_se.is_some();
+    let ml_note = family == "gaussian" && !reml && !random_effects.is_empty() && !survey;
     Ok(Value::Record(
         Record::new()
             .with(
@@ -572,6 +663,9 @@ pub(crate) fn summary(inp: &mut Inputs) -> Result<Value, BindError> {
                 )),
             )
             .with("ml_note", opt_text(ml_note.then_some(ML_NOTE)))
+            .with("survey_header", opt_text(survey_header.as_deref()))
+            .with("weights_line", opt_text(weights_line.as_deref()))
+            .with("se_label", opt_text(survey.then_some(SURVEY_SE_LABEL)))
             .with("formula", Value::Str(fit.string("formula")?))
             .with("family", text(&family))
             .with("link", Value::Str(fit.string("link")?))
@@ -582,6 +676,10 @@ pub(crate) fn summary(inp: &mut Inputs) -> Result<Value, BindError> {
             .with(
                 "residual_variance",
                 opt_f64((mixed && family == "gaussian").then_some(dispersion)),
+            )
+            .with(
+                "residual_variance_se",
+                opt_f64((survey && mixed && family == "gaussian").then(|| se_of("Residual"))),
             )
             .with("nobs", int(nobs))
             .with("groups", Value::Record(groups))

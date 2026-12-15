@@ -47,6 +47,7 @@ a zero-allocation, warm-startable workspace.
 | Examples | [`examples-r.md`](examples-r.md) | The same recipes as `examples-python.md`, in R |
 | Migration | [`coming-from-lme4.md`](coming-from-lme4.md) | Call mapping from lme4, what's deliberately missing, and behavioral differences to watch (covers both the R and Python surface) |
 | Migration | [`coming-from-statsmodels.md`](coming-from-statsmodels.md) | Migrating from `statsmodels` `MixedLM`/`GLM` to `glmm.fit` (Python only) |
+| Migration | [`coming-from-wemix.md`](coming-from-wemix.md) | Survey weights at every level of a nested model: the WeMix `mix()` call in fastglmm and glmm, the arguments and results, centering and rescaling |
 | Reference | [`supported_families.md`](supported_families.md) | Family × link support matrix, canonical-link notes, dispersion conventions |
 | Reference | [`formula.md`](formula.md) | What the formula parser accepts and rejects, with workarounds |
 | Reference | [`conventions.md`](conventions.md) | Estimation, standard-error, dispersion, and variance-component conventions, and the flags on a fit result |

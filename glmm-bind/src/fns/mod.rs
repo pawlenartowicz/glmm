@@ -8,10 +8,11 @@ pub(crate) mod inference;
 pub(crate) mod predict;
 
 use glmm::orchestrate::{self, PortError};
-use glmm::Family;
+use glmm::{Family, SurveyScaling};
 
 use crate::error::BindError;
 use crate::inputs::{FactorColumns, Inputs, NumericColumns};
+use crate::options;
 
 /// How an error names a row: `row_index`, the caller's number of each row
 /// passed, else the row passed counted from `row_base` (0 from Python, 1
@@ -57,7 +58,9 @@ impl Rows {
                     ..BindError::new(code, e.message_shown(shown, self.base))
                 }
             }
-            None => BindError::new(code, e.message),
+            // No row to splice; a design column, if the message names one,
+            // still takes the port's numbering.
+            None => BindError::new(code, e.message_shown(0, self.base)),
         }
     }
 }
@@ -100,6 +103,29 @@ pub(crate) fn check_response(formula: &str) -> Result<(), BindError> {
     Ok(())
 }
 
+/// Per-row survey weights, one vector per level, lowest first.
+pub(crate) type SurveyWeights = Vec<Vec<f64>>;
+
+/// The survey weights `survey_levels`, a list of per-row vectors.
+pub(crate) fn opt_survey(inp: &mut Inputs) -> Result<Option<SurveyWeights>, BindError> {
+    inp.opt_vecs("survey_levels")
+}
+
+/// The values of `survey_scaling`, as the ports and the fit record spell them.
+pub(crate) const SURVEY_SCALINGS: [(&str, SurveyScaling); 3] = [
+    ("none", SurveyScaling::None),
+    ("size", SurveyScaling::Size),
+    ("effective", SurveyScaling::Effective),
+];
+
+/// `survey_scaling`, one of [`SURVEY_SCALINGS`]; absent is `"none"`.
+pub(crate) fn opt_survey_scaling(inp: &mut Inputs) -> Result<SurveyScaling, BindError> {
+    if !inp.has("survey_scaling") {
+        return Ok(SurveyScaling::None);
+    }
+    options::choice(inp, "survey_scaling", "survey_scaling", &SURVEY_SCALINGS)
+}
+
 /// A stored fit's training data, as `fit` took it.
 pub(crate) struct ModelData {
     pub formula: String,
@@ -109,6 +135,7 @@ pub(crate) struct ModelData {
     pub link: String,
     pub weights: Option<Vec<f64>>,
     pub offset: Option<Vec<f64>>,
+    pub survey: Option<SurveyWeights>,
 }
 
 impl ModelData {
@@ -121,6 +148,7 @@ impl ModelData {
             link: inp.string("link")?,
             weights: inp.opt_vec("weights")?,
             offset: inp.opt_vec("offset")?,
+            survey: opt_survey(inp)?,
         })
     }
 

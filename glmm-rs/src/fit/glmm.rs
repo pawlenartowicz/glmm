@@ -154,8 +154,10 @@ fn build_glmm(
     let (slope_cols, extra_slope_cols) = re_slope_cols(&sized.spec);
     // Workspace for this (spec, n) shape — sizes per-cluster solver buffers off
     // the sized cluster count; the kernels cold-start θ from their blind θ₀.
-    let ws =
-        GlmmWorkspace::for_cluster_spec_ext(p, sized, n, &slope_cols, &extra_slope_cols, opts.nagq);
+    // An automatic `nagq` is Laplace here, as `fit::core::build_workspace`
+    // resolves it.
+    let nagq = opts.nagq.max(1);
+    let ws = GlmmWorkspace::for_cluster_spec_ext(p, sized, n, &slope_cols, &extra_slope_cols, nagq);
     build_on_workspace(ws, n, p, cluster_ids, extra_ids, weights, offset, opts)
 }
 
@@ -340,8 +342,9 @@ pub(crate) fn fit_glmm_packed(
     let groupings =
         crate::lmm::LmmGroupings::from_cluster_spec_ext(sized, &slope_cols, &extra_slope_cols);
     let (map, x_owned) = super::common::as_given_design(x, n, p, &groupings, weights);
-    let ws =
-        GlmmWorkspace::from_groupings(groupings, model.family, p, n, opts.nagq, GlmmLayout::Packed);
+    // An automatic `nagq` is Laplace, as `fit::core::build_workspace` resolves it.
+    let nagq = opts.nagq.max(1);
+    let ws = GlmmWorkspace::from_groupings(groupings, model.family, p, n, nagq, GlmmLayout::Packed);
     let x_mat = x_owned.as_ref().subrows(0, n);
     // `start` is in the caller's units; the workspace fits the scaled design.
     let start = start.map(|s| {
@@ -1600,6 +1603,7 @@ pub(crate) fn glmm_view_to_fit(
         satterthwaite: None,
         design_summary: None,
         null_basis: Vec::new(),
+        survey: None,
     };
     // A capped (`MaxFunReached`) endpoint is reported as a point, not an
     // accepted optimum, even though `varcorr` is finite there — so the

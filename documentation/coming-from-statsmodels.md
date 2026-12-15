@@ -90,8 +90,8 @@ rather than lumping everything into one "blocked" bucket.
 | `.fittedvalues` | `.fitted` | Same story: `AttributeError` on the statsmodels name (verified); `.fitted` holds the in-sample μ̂ per row. |
 | `.predict(new_data)` | `.predict(newdata)` | Exists. The default is the link scale (`type="response"` for μ), and `newdata=None` predicts the training rows. A level the fit did not see gets a random effect of 0 and a `NewGroupingLevelsWarning`. |
 | `.bse` | `.se` | Exists, just renamed — the `(p,)` array of Wald standard errors. |
-| `.pvalues` | `.coef_p` (t tests only) | Where `summary()` tests with t (a Gaussian mixed model on its Satterthwaite df, OLS and the gamma and inverse-gaussian GLMs on `n - p`), `fit.coef_p` holds the kernel's two-sided p-values and `fit.coef_df` the df. Where it tests with z, `coef_p` is `NaN` and `summary()` computes Wald z/p on the fly (`z = beta/se`, `p = erfc(\|z\|/sqrt(2))`); recompute that from `.beta`/`.se` if you need the numbers back. |
-| `.aic` | `.aic` (and `.bic`) | Properties, computed on every fit: `-2 * fit.loglik + 2 * fit.df` (`.bic`: `+ fit.df * log(fit.nobs)`). Unlike `MixedLM`, a REML fit gets a number, not `nan`: it is built on the REML criterion, so (per the section above) it compares only fits with the same fixed effects. To compare fixed-effect specifications, fit both models with `reml=False`. |
+| `.pvalues` | `.coef_p` (t tests only) | Where `summary()` tests with t (a Gaussian mixed model on its Satterthwaite df, OLS and the gamma and inverse-gaussian GLMs on `n - p`; a Gaussian survey-weighted fit tests with z), `fit.coef_p` holds the kernel's two-sided p-values and `fit.coef_df` the df. Where it tests with z, `coef_p` is `NaN` and `summary()` computes Wald z/p on the fly (`z = beta/se`, `p = erfc(\|z\|/sqrt(2))`); recompute that from `.beta`/`.se` if you need the numbers back. |
+| `.aic` | `.aic` (and `.bic`) | Properties, computed on every fit except a survey-weighted fit, where `aic` and `bic` are `nan`: `-2 * fit.loglik + 2 * fit.df` (`.bic`: `+ fit.df * log(fit.nobs)`). Unlike `MixedLM`, a REML fit gets a number, not `nan`: it is built on the REML criterion, so (per the section above) it compares only fits with the same fixed effects. To compare fixed-effect specifications, fit both models with `reml=False`. |
 | `.llf` | `.loglik` | Exists, renamed, with the same caveat as above: for a REML fit, `.loglik` is the **REML criterion**, not an ordinary log-likelihood: check `fit.reml` before comparing it to anything. |
 | `.conf_int()` | `.confint()` | `fit.confint(level=0.95)` returns a `(p, 2)` array of Wald bounds in `fit.names` order, on the t quantile where `summary()` tests with t and the normal quantile where it tests with z. Like statsmodels' `alpha`, it takes the level; unlike `.conf_int()` it returns an array, not a DataFrame. |
 
@@ -104,10 +104,7 @@ rather than lumping everything into one "blocked" bucket.
   for crossed factors, `(1 | g1/g2)` for nesting — see recipes 2 and 3 in
   [`examples-python.md`](examples-python.md). `statsmodels` has no formula
   shorthand for either shape on `MixedLM`.
-- **Adaptive Gauss–Hermite quadrature.** `nagq=<odd integer, 1..25>` on
-  binomial, Poisson, negative-binomial and Gamma GLMMs with a single grouping
-  factor and up to 3 random effects per group (`nagq=1`, the default, is
-  Laplace) — `statsmodels` has no quadrature option for mixed models.
+- **Adaptive Gauss–Hermite quadrature.** `nagq=<odd integer, 1..25>` on binomial, Poisson, negative-binomial and Gamma GLMMs with a single grouping factor and up to 3 random effects per group (`nagq=None`, the default, is Laplace, except on survey-weighted binomial and Poisson fits, which take 25 nodes) — `statsmodels` has no quadrature option for mixed models.
 
 ## Reading `.summary()` against statsmodels'
 
@@ -125,7 +122,7 @@ the installed package:
   footer), as `OLSResults` does (statsmodels' `GLMResults` prints z unless
   fitted with `use_t=True`); binomial,
   Poisson, negative binomial and every GLMM get Wald z. `satterthwaite=False`
-  on `glmm.fit` turns the mixed model's t back into z.
+  on `glmm.fit` turns the mixed model's t back into z. A survey-weighted fit gets z on every family, the Gaussian one included.
 - **The criterion line depends on the estimator.** A REML fit prints
   `REML criterion at convergence: <value>` and no AIC/BIC (see the REML
   section above). Every other fit, an LMM fitted with `reml=False` included,
@@ -134,7 +131,7 @@ the installed package:
   the number of estimated parameters (NA where the parameters are not
   counted: a fit that stopped before estimating anything, such as too few
   rows or a degenerate design, and a GLMM that did not converge); no test
-  uses it.
+  uses it. A survey-weighted fit prints `logLik` alone, its pseudo-log-likelihood.
 - **The footer is lme4's, not statsmodels'.** After the fixed-effect
   correlations, `summary()` prints a dispersion line on Gamma,
   inverse-Gaussian and negative-binomial fits (`Dispersion (phi, ML): <value>`,

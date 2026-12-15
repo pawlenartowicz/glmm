@@ -103,7 +103,8 @@ pub struct Prediction {
     /// declaration order (none in population mode), then
     /// [`Note::RowsNotEstimable`] when a row is outside the row space of a
     /// rank-deficient fit, then [`Note::PredictSeModelBased`] when
-    /// [`PredictOptions::se`] is set on a robust fit.
+    /// [`PredictOptions::se`] is set on a robust fit that is not a survey
+    /// fit (a survey fit's `vcov` is its sandwich).
     pub notes: Vec<Note>,
 }
 
@@ -206,7 +207,8 @@ pub(crate) struct FitParts<'a> {
     /// [`Fit::weight_power`], which the simulator raises the weights to.
     pub(crate) weight_power: f64,
     /// A robust fit's, whose `vcov` is its model covariance: a standard error
-    /// asked for gets [`Note::PredictSeModelBased`].
+    /// asked for gets [`Note::PredictSeModelBased`]. False on a survey fit,
+    /// whose `vcov` is the sandwich.
     pub(crate) robust: bool,
     /// [`Fit::null_basis`]: `k × p` row-major, empty on a full-rank fit.
     pub(crate) null_basis: std::borrow::Cow<'a, [f64]>,
@@ -217,7 +219,7 @@ impl<'a> FitParts<'a> {
     pub(crate) fn of(fit: &'a Fit, spec: &ModelSpec) -> FitParts<'a> {
         FitParts {
             vcov: std::borrow::Cow::Owned(fit.model_vcov_rows()),
-            robust: fit.se_type == crate::SeType::Robust,
+            robust: fit.robust_inputs().is_some(),
             ..FitParts::without_vcov(fit, spec)
         }
     }
@@ -403,9 +405,10 @@ pub(crate) fn predict_parts(
     };
     if conditional && need_se && parts.condvar.is_empty() {
         return Err(FitError::Unsupported(
-            "this fit has no conditional variances (it was fitted with condvar off, or \
-             its layout does not form them), so a conditional standard error is not \
-             available; refit with condvar on, or predict in population mode"
+            "this fit has no conditional variances (it was fitted with condvar off, its \
+             layout does not form them, or it is a survey fit), so a conditional standard \
+             error is not available; predict in population mode, or, on a fit that is not \
+             survey-weighted, refit with condvar on"
                 .into(),
         ));
     }

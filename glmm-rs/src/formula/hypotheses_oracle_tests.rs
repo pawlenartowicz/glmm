@@ -4,11 +4,12 @@
 //! crate's hypothesis matrices through the contest layer, in both parts of
 //! gate 1. At lme4's θ̂: the pass at the reference's θ̂ (its twin's) on each
 //! route the fit can take (the value route, and the exact pass where it
-//! covers the fit's kernel), with lme4's β̂, NumDF equal and DenDF and F within gate 1's
+//! covers the fit's kernel), with lme4's β̂, NumDF equal, DenDF within gate 1's
 //! band there for the route, the spread read from the term's frozen
-//! `DenDF_second`. End to end the pass takes whichever route the fit does: `fit_cold`
+//! `DenDF_second`, and F within [`EXACT_REL`] (F at a given θ̂ and β̂ takes no
+//! derivative, so both engines compute the same closed form). End to end the pass takes whichever route the fit does: `fit_cold`
 //! and [`Fit::contrast_f`](crate::Fit::contrast_f), NumDF equal and DenDF and
-//! F within [`DF_E2E_REL`].
+//! F within [`NO_SE_REL`].
 //!
 //! Registry-backed, one driver per part: a row over its band passes only under
 //! an `oracle-tier` entry of `validation/grid/divergences.json` on the
@@ -17,6 +18,7 @@
 //! part's quantities on a reference compared here fails when it did not fire
 //! or when it also lists a quantity outside that part.
 
+use crate::fit::common_tests::{assert_no_se, EXACT_REL, NO_SE_REL};
 use crate::test_support::fit_warm_wo;
 use faer::Mat;
 use serde_json::Value;
@@ -27,15 +29,11 @@ use super::lower;
 use crate::inference::contest::{contest_md, ContestInputs};
 use crate::inference::test_refs::{self, Kind};
 use crate::lmm::satterthwaite::tests::gate1::{
-    at_lme4_theta, band, lmertest_entries, lowered, newton_point, numbers, route_pass_at, routes,
-    spread, strings, Driver,
+    at_lme4_theta, band, lmertest_entries, lowered, newton_point, numbers, ref_error,
+    route_pass_at, routes, spread, strings, Driver,
 };
 use crate::lmm::satterthwaite::{DerivRoute, SatterthwaiteState};
 use crate::{Family, FitOptions};
-
-/// `df_e2e_rel` in `validation/grid/tol.R` (`TOL_INFERENCE`): gate 1's
-/// end-to-end band on a df, at the crate's own θ̂. Change together.
-const DF_E2E_REL: f64 = 1e-3;
 
 /// The per-term references whose fit the exact pass covers (a crossed tail
 /// within its width).
@@ -88,7 +86,7 @@ fn jac_eff(st: &SatterthwaiteState) -> Vec<Mat<f64>> {
 /// The non-marginal formula `y ~ x + x:g + (1 + x | subj)` end to end, against
 /// lmerTest's frozen Type III and Type II rows (`anova_nonmarginal_sim_factorial`):
 /// `fit_cold`, the crate's matrices and [`Fit::contrast_f`](crate::Fit::contrast_f),
-/// NumDF equal and F and DenDF within [`DF_E2E_REL`], registry-backed under the
+/// NumDF equal and F and DenDF within [`NO_SE_REL`], registry-backed under the
 /// end-to-end labels `df` and `f` as `per_term_f_matches_anova`'s rows are.
 /// Containment read over every variable of a term (not only those R codes 1)
 /// puts `x` inside `x:g` and moves F(x) far outside the band.
@@ -143,7 +141,7 @@ fn nonmarginal_f_matches_anova() {
             ] {
                 let w = row[key].as_f64().expect("a number");
                 let what = format!("{table} {} {what}", h.term);
-                end_to_end.check(&e.name, quantity, &what, (g, w), DF_E2E_REL);
+                end_to_end.check(&e.name, quantity, &what, (g, w), NO_SE_REL);
             }
         }
     }
@@ -155,7 +153,7 @@ fn nonmarginal_f_matches_anova() {
 /// (`anova_type2_units_sim_factorial`, `x` times the entry's `scale_by`), end
 /// to end: glmm's rows match lmerTest's on the unscaled data
 /// (`lmertest_anova_sim_factorial_gx`), NumDF equal and F and DenDF within
-/// [`DF_E2E_REL`], and do not match lmerTest's on the scaled data. lmerTest
+/// [`NO_SE_REL`], and do not match lmerTest's on the scaled data. lmerTest
 /// zeroes at an absolute 1e-6 on the unscaled Gram, where `x`'s pivot falls
 /// under it; glmm zeroes on the equilibrated Gram.
 #[test]
@@ -219,12 +217,11 @@ fn type2_on_small_units_matches_lmertest_on_the_unscaled_data() {
                 want["DenDF"][t].as_f64().expect("DenDF"),
             ),
         ] {
-            let r = rel(g, w);
-            assert!(r <= DF_E2E_REL, "{} {what}: {g} vs {w}, rel {r:e}", h.term);
+            assert_no_se(&[g], &[w], &format!("{} {what}", h.term));
         }
         let f_scaled = row["F value"].as_f64().expect("F value");
         let df_scaled = row["DenDF"].as_f64().expect("DenDF");
-        departs |= rel(got.f, f_scaled) > DF_E2E_REL || rel(got.den_df, df_scaled) > DF_E2E_REL;
+        departs |= rel(got.f, f_scaled) > NO_SE_REL || rel(got.den_df, df_scaled) > NO_SE_REL;
     }
     assert!(
         departs,
@@ -253,6 +250,8 @@ fn per_term_f_matches_anova() {
             Some(Value::String(twin)) => test_refs::load(Kind::Lmertest, twin),
             _ => json.clone(),
         };
+        // lmerTest's measured own error is keyed by the reference of the fit.
+        let fit_name = json["twin"].as_str().unwrap_or(name);
         let (lo, fit_opts) = lowered(&e);
         let beta = numbers(&fit_json["beta"], name);
 
@@ -303,7 +302,7 @@ fn per_term_f_matches_anova() {
                             assert_eq!(md0.num_df as f64, num_df[k], "{name} {what}: NumDF");
                             let sp = spread(den_df[k], &numbers(&second[k], name));
                             let nonstat = (md0.den_df - md1.den_df).abs() / den_df[k];
-                            let b = band(route, sp, nonstat);
+                            let b = band(route, sp, nonstat, ref_error(fit_name, &h.term));
                             eprintln!(
                             "PERTERM {name} {what}: DenDF rel {:.2e} F rel {:.2e} spread {sp:.2e} nonstat {nonstat:.2e} band {b:.2e}",
                             (md0.den_df - den_df[k]).abs() / den_df[k],
@@ -321,7 +320,7 @@ fn per_term_f_matches_anova() {
                                 "f_at_lme4",
                                 &format!("{what} F"),
                                 (md0.f_value, f[k]),
-                                b,
+                                EXACT_REL,
                             );
                         }
                     }
@@ -379,9 +378,9 @@ fn per_term_f_matches_anova() {
                     "df",
                     &format!("{what} DenDF"),
                     (got.den_df, den_df[k]),
-                    DF_E2E_REL,
+                    NO_SE_REL,
                 );
-                end_to_end.check(name, "f", &format!("{what} F"), (got.f, f[k]), DF_E2E_REL);
+                end_to_end.check(name, "f", &format!("{what} F"), (got.f, f[k]), NO_SE_REL);
             }
         }
         at_lme4.compared(name);

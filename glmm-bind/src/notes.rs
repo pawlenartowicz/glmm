@@ -6,7 +6,8 @@
 //! `documentation/warnings.md` documents the same table and text — change
 //! together.
 
-use glmm::orchestrate::{NoteInfo, StopReason, THETA_HI};
+use glmm::limits::MAX_NAGQ;
+use glmm::orchestrate::{NoteInfo, StopReason, MAX_AGQ_Q, THETA_HI};
 
 use crate::error::BindError;
 use crate::inputs::Inputs;
@@ -130,6 +131,11 @@ const KINDS: &[(&str, &str, &str)] = &[
         "Robust standard error not identified",
     ),
     ("robust_df_small", "caution", "Robust df below 4"),
+    (
+        "sandwich_information_not_pd",
+        "caution",
+        "Sandwich standard errors not computed",
+    ),
     ("argument_ignored", "note", "Argument ignored"),
     (
         "single_level_grouping_dropped",
@@ -140,6 +146,11 @@ const KINDS: &[(&str, &str, &str)] = &[
         "weight_power_outside_unit",
         "note",
         "Weight power outside [0, 1]",
+    ),
+    (
+        "weight_power_not_estimated",
+        "note",
+        "Weights used as given",
     ),
 ];
 
@@ -465,6 +476,9 @@ fn note_message(n: &NoteInfo, columns: &[u32], cx: &FitText) -> Option<String> {
             cx.num(n.delta, 4),
             cx.num(n.factor, 4)
         ),
+        "weight_power_not_estimated" => "The weights are used as given: the weight power is \
+             estimated only on models with one grouping factor."
+            .to_owned(),
         "robust_with_random_slope" => "Robust standard errors were asked for on a model with a \
              random slope. Their arithmetic is checked there, but in simulations with 10 groups \
              their Type I error ran at .056 to .066; the model-based standard errors (se_type = \
@@ -490,6 +504,22 @@ fn note_message(n: &NoteInfo, columns: &[u32], cx: &FitText) -> Option<String> {
                  groups, se_type = \"model\" is the better route."
             )
         }
+        "sandwich_information_not_pd" => "The curvature of the pseudo-log-likelihood at the \
+             estimates is not that of a maximum (its information matrix is not positive \
+             definite), or the pseudo-log-likelihood could not be computed at a point near the \
+             estimates, so the sandwich standard errors are not computed (NaN). In the first \
+             case the estimates may not be at a maximum."
+            .to_owned(),
+        // The kernel's `agq_fallback` (a survey fit with an automatic node
+        // count); `evals` carries the model's random effects. The ports'
+        // own `agq_fallback`, an explicit node count, is worded in
+        // `options::argument_notes`.
+        "agq_fallback" => format!(
+            "This survey model has {} random effects over all levels, more than the \
+             {MAX_AGQ_Q} adaptive quadrature takes, so it was fitted with the Laplace \
+             approximation instead of the default {MAX_NAGQ} quadrature nodes.",
+            n.evals
+        ),
         other => format!(
             "The solver reported something ('{other}') that this installed version does not \
              recognize. Please report it at https://github.com/pawlenartowicz/glmm/issues."
@@ -973,6 +1003,17 @@ mod tests {
 
     fn message(n: &NoteInfo, cx: &FitText) -> Option<String> {
         note_messages(std::slice::from_ref(n), &[], cx).remove(0)
+    }
+
+    #[test]
+    fn weights_as_given_note_names_the_one_grouping_rule() {
+        assert_eq!(
+            message(&note("weight_power_not_estimated"), &NO_NAMES).as_deref(),
+            Some(
+                "The weights are used as given: the weight power is estimated only on models \
+                 with one grouping factor."
+            )
+        );
     }
 
     #[test]

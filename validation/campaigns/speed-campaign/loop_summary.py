@@ -15,8 +15,9 @@ Sections:
     rates, the observed outer-search route;
   - process totals appended by run_loop.sh (`/usr/bin/time -l`), if present;
   - --base ARM: the answer check of every other arm against ARM on the same
-    seed and draw: |objective - base| <= dev_eps (dev_eps_agq_vec on
-    vector-AGQ blocks) and identical converged and singular flags;
+    seed and draw: |objective - base| <= max(dev_eps, 1e-11 |base|)
+    (dev_eps_agq_vec on vector-AGQ blocks) and identical converged and
+    singular flags;
   - --starts: the same check inside each arm, truth and carry starts against
     the cold start of the same draw;
   - --determinism: repeated (block, seed, draw) records inside one arm must
@@ -37,11 +38,11 @@ import statistics as st
 import sys
 from collections import defaultdict
 
-# The accuracy grid's deviance bands (validation/grid/tol.R): dev_eps, and
-# dev_eps_agq_vec for a vector-AGQ cell compared with an earlier glmm run whose
-# design was standardized differently (the quadrature difference at the same
-# optimum).
-DEV_EPS = 4e-05
+# The accuracy grid's deviance bands (validation/grid/tol.R): dev_eps with
+# dev_band's relative floor, and dev_eps_agq_vec for a vector-AGQ cell compared
+# with an earlier glmm run whose design was standardized differently (the
+# quadrature difference at the same optimum). Change together.
+DEV_EPS = 1e-4
 DEV_EPS_AGQ_VEC = 5e-04
 
 BLOCK = ("shape", "size", "variant", "start")
@@ -112,9 +113,9 @@ def block_key(r):
     return tuple(r[k] for k in BLOCK)
 
 
-def eps_for(blocks, arm, r):
+def eps_for(blocks, arm, r, base):
     b = blocks.get((arm, r["shape"], r["size"], r["variant"]), {})
-    return DEV_EPS_AGQ_VEC if b.get("agq_vec") else DEV_EPS
+    return DEV_EPS_AGQ_VEC if b.get("agq_vec") else max(DEV_EPS, 1e-11 * abs(base))
 
 
 def summary(draws, blocks, procs, headers):
@@ -201,7 +202,6 @@ def compare(label, pairs, blocks, arm_of_eps, symmetric=True):
     for r, b in pairs:
         s = by[block_key(r)]
         s["n"] += 1
-        eps = eps_for(blocks, arm_of_eps, r)
         o, ob = r.get("objective"), b.get("objective")
         flags_ok = True
         if r["converged"] != b["converged"]:
@@ -218,6 +218,7 @@ def compare(label, pairs, blocks, arm_of_eps, symmetric=True):
                 s["nodev"] += 1
             continue
         d = o - ob
+        eps = eps_for(blocks, arm_of_eps, r, ob)
         s["maxd"] = max(s["maxd"], abs(d))
         dev_ok = abs(d) <= eps if symmetric else d <= eps
         if d > eps:

@@ -1,4 +1,5 @@
 use super::ColumnScaling;
+use crate::fit::common_tests::{assert_exact, assert_exact_on_scale};
 use faer::Mat;
 
 /// Row-major n×p from rows.
@@ -22,8 +23,8 @@ struct ComputeCase {
     intercept: Option<usize>,
     /// `(mⱼ, sⱼ)` per column.
     stats: Vec<(f64, f64)>,
-    /// Absolute tolerance on `mⱼ` and `sⱼ`: 0 where the value is exact.
-    tol: f64,
+    /// Whether `mⱼ` and `sⱼ` are exact; otherwise they meet the EXACT band.
+    exact: bool,
     identity: bool,
 }
 
@@ -51,7 +52,7 @@ fn compute_finds_the_statistics_the_module_doc_states() {
             standardize: true,
             intercept: Some(0),
             stats: vec![(0.0, 1.0), (23.0 / 6.0, spread(&[1.0, 2.0, 6.0], w, m))],
-            tol: 1e-14,
+            exact: false,
             identity: false,
         }
     };
@@ -74,7 +75,7 @@ fn compute_finds_the_statistics_the_module_doc_states() {
             (0.0, 1.0),
             (0.0, 3.0),
         ],
-        tol: 0.0,
+        exact: true,
         identity: false,
     };
     let cases = [
@@ -90,7 +91,7 @@ fn compute_finds_the_statistics_the_module_doc_states() {
                 (0.0, 1.0),
                 (5.0, spread(&[2.0, 4.0, 9.0], &ones[..3], 5.0)),
             ],
-            tol: 1e-15,
+            exact: false,
             identity: false,
         },
         ComputeCase {
@@ -105,7 +106,7 @@ fn compute_finds_the_statistics_the_module_doc_states() {
                 (0.0, 1.0),
                 (0.0, 1.0),
             ],
-            tol: 1e-15,
+            exact: false,
             identity: false,
         },
         ComputeCase {
@@ -119,7 +120,7 @@ fn compute_finds_the_statistics_the_module_doc_states() {
                 (0.0, spread(&[2.0, 4.0, 6.0], &ones[..3], 0.0)),
                 (0.0, spread(&[0.5, 1.5, 3.0], &ones[..3], 0.0)),
             ],
-            tol: 1e-15,
+            exact: false,
             identity: false,
         },
         ComputeCase {
@@ -130,7 +131,7 @@ fn compute_finds_the_statistics_the_module_doc_states() {
             standardize: true,
             intercept: Some(0),
             stats: vec![(0.0, 1.0), (0.0, 1.0)],
-            tol: 0.0,
+            exact: true,
             identity: true,
         },
         // 0.1 ten times sums to 0.9999999999999999: the spread is round-off,
@@ -143,7 +144,7 @@ fn compute_finds_the_statistics_the_module_doc_states() {
             standardize: true,
             intercept: Some(0),
             stats: vec![(0.0, 1.0), (0.0, 1.0)],
-            tol: 0.0,
+            exact: true,
             identity: true,
         },
         // The loop tier does not screen x.
@@ -155,7 +156,7 @@ fn compute_finds_the_statistics_the_module_doc_states() {
             standardize: true,
             intercept: Some(0),
             stats: vec![(0.0, 1.0), (0.0, 1.0)],
-            tol: 0.0,
+            exact: true,
             identity: true,
         },
         // The 0/1 rule at its edges: -0.0 is 0, so column 1 stays 0/1 and is
@@ -208,7 +209,7 @@ fn compute_finds_the_statistics_the_module_doc_states() {
                 (0.0, 1.0),
                 (0.0, 1.0),
             ],
-            tol: 1e-15,
+            exact: false,
             identity: false,
         },
         ComputeCase {
@@ -219,7 +220,7 @@ fn compute_finds_the_statistics_the_module_doc_states() {
             standardize: true,
             intercept: None,
             stats: vec![(0.0, 1.0), (0.0, 1.0)],
-            tol: 0.0,
+            exact: true,
             identity: true,
         },
         weighted(&[1.0, 2.0, 3.0]),
@@ -236,11 +237,16 @@ fn compute_finds_the_statistics_the_module_doc_states() {
         assert_eq!(cs.is_identity(), c.identity, "{}", c.name);
         for (j, &(m, s)) in c.stats.iter().enumerate() {
             let got = (cs.center(j), cs.scale(j));
-            assert!(
-                (got.0 - m).abs() <= c.tol && (got.1 - s).abs() <= c.tol,
-                "{}: column {j} (m, s) = {got:?}, want ({m}, {s})",
-                c.name
-            );
+            if c.exact {
+                assert_eq!(got, (m, s), "{}: column {j} (m, s)", c.name);
+            } else {
+                assert_exact(
+                    &[got.0, got.1],
+                    &[m, s],
+                    1.0,
+                    &format!("{}: column {j} (m, s)", c.name),
+                );
+            }
         }
     }
 }
@@ -267,22 +273,27 @@ fn beta_and_covariance_maps_are_b() {
     let bt = [0.7, -1.3, 0.4];
     let mut b = bt;
     map.beta_to_caller(&mut b);
-    for t in 0..p {
-        let want: f64 = (0..p).map(|i| bd[(t, i)] * bt[i]).sum();
-        assert!((b[t] - want).abs() < 1e-14, "row {t}");
-        assert!((map.beta_coef(t, &bt) - want).abs() < 1e-14);
-    }
+    let want: Vec<f64> = (0..p)
+        .map(|t| (0..p).map(|i| bd[(t, i)] * bt[i]).sum())
+        .collect();
+    let coef: Vec<f64> = (0..p).map(|t| map.beta_coef(t, &bt)).collect();
+    // Entries are O(1) and can cancel to near 0, so read on scale 1.
+    let unit = vec![1.0; p];
+    assert_exact_on_scale(&b, &want, &unit, "β = Bβ̃");
+    assert_exact_on_scale(&coef, &want, &unit, "beta_coef");
     map.beta_to_internal(&mut b);
-    for t in 0..p {
-        assert!((b[t] - bt[t]).abs() < 1e-14);
-    }
+    assert_exact_on_scale(&b, &bt, &unit, "round trip to internal");
     let m0 = Mat::from_fn(p, p, |a, b| if a == b { 2.0 + a as f64 } else { 0.3 });
     let mut m = m0.clone();
     map.congruence(m.as_mut());
     let want = &bd * &m0 * bd.transpose();
-    for a in 0..p {
-        for b in 0..p {
-            assert!((m[(a, b)] - want[(a, b)]).abs() < 1e-13, "({a},{b})");
-        }
-    }
+    let entries = |x: &Mat<f64>| -> Vec<f64> {
+        (0..p)
+            .flat_map(|a| (0..p).map(move |b| (a, b)))
+            .map(|(a, b)| x[(a, b)])
+            .collect()
+    };
+    let we = entries(&want);
+    let scale: Vec<f64> = we.iter().map(|v| v.abs().max(1.0)).collect();
+    assert_exact_on_scale(&entries(&m), &we, &scale, "Cov(β) = B·Cov(β̃)·Bᵀ");
 }

@@ -2,7 +2,11 @@
 //! that records its engine as `engine` / `engine_version` (the `m3_goldens`
 //! entries at the top level, the weights-tier `datasets` rows under `weights/`)
 //! carries both stamps, and the version matches the engine's pin in
-//! `validation/grid/versions.json`.
+//! `validation/grid/versions.json`. The survey-tier `datasets` rows under
+//! `survey/` are checked the same way, and each must name `WeMix` as its engine.
+//! The R evaluator's references under `survey/` ([`EVALUATOR_REFERENCES`]) fit
+//! no model and have no manifest row; their `r_version` and `lme4` stamps are
+//! checked against the `R` and `lme4` pins.
 //!
 //! The pin key is the engine's text before `::` (`lme4::glmer` reads `lme4`,
 //! `stats::glm` reads `R` with the stamp's `R-` prefix dropped); versions
@@ -14,8 +18,9 @@
 //! cannot carry an lme4 stamp.
 //!
 //! A failure means one of five things, and the message says which:
-//! - a JSON file directly under `goldens/` or `goldens/weights/` has no
-//!   manifest entry: register it, or its stamps are never checked;
+//! - a JSON file directly under `goldens/`, `goldens/weights/` or
+//!   `goldens/survey/` has no manifest entry: register it, or its stamps are
+//!   never checked;
 //! - the engine has no pin: pin it in `versions.json`;
 //! - the golden was written under another version: regenerate it under the pin,
 //!   or, when it stays frozen under the old one, declare that in its manifest
@@ -23,8 +28,8 @@
 //!   comment that governs the entry;
 //! - a `frozen_under` no longer matches: drop it when the stamp is on the pin,
 //!   correct it when it names another version;
-//! - a weights-tier result names another fitter than its row's: fix the
-//!   generator's stamp and regenerate the row.
+//! - a weights-tier or survey-tier result names another fitter than its row's:
+//!   fix the generator's stamp and regenerate the row.
 //!
 //! Never edit a golden to make its stamp pass. The inference references
 //! (`goldens/inference/`) carry their versions in `provenance` and are checked
@@ -115,6 +120,30 @@ fn stamp_findings(
     }
 }
 
+/// The references directly under `goldens/survey/` that an R evaluator writes
+/// at fixed parameters, not an engine's fit: `svy3_eval` from
+/// `tools/goldens_survey3_eval.R`, which uses `lme4::GHrule`.
+const EVALUATOR_REFERENCES: [&str; 1] = ["svy3_eval"];
+
+/// The findings on an evaluator reference's `r_version` and `lme4` stamps
+/// against the `R` and `lme4` pins. Each finding starts with `name`.
+fn evaluator_findings(name: &str, golden: &Value, pins: &Pins) -> Vec<String> {
+    [("r_version", "R"), ("lme4", "lme4")]
+        .into_iter()
+        .filter_map(|(field, key)| {
+            let pin = &pins[key];
+            match golden.get(field).and_then(Value::as_str) {
+                None => Some(format!("{name}: no string `{field}` stamp")),
+                Some(v) if norm_version(v) == norm_version(pin) => None,
+                Some(v) => Some(format!(
+                    "{name}: {field} {v} does not match the {key} pin {pin} in \
+                     validation/grid/versions.json; regenerate it under the pin"
+                )),
+            }
+        })
+        .collect()
+}
+
 /// Reads and parses `path`, or says why not as a finding on `name`.
 fn read_golden(name: &str, path: &Path) -> Result<Value, String> {
     let raw =
@@ -142,10 +171,13 @@ fn every_frozen_golden_matches_its_pin() {
                 .is_some_and(|r| !r.is_empty())
         })
         .collect();
-    let weights: Vec<&Value> = block("datasets")
-        .iter()
-        .filter(|s| s["tier"].as_str() == Some("weights"))
-        .collect();
+    let tier = |t: &str| -> Vec<&Value> {
+        block("datasets")
+            .iter()
+            .filter(|s| s["tier"].as_str() == Some(t))
+            .collect()
+    };
+    let (weights, survey) = (tier("weights"), tier("survey"));
     let names = |entries: &[Value], tier: Option<&str>| -> Vec<String> {
         entries
             .iter()
@@ -157,14 +189,17 @@ fn every_frozen_golden_matches_its_pin() {
     let registered = [
         names(block("m3_goldens"), None),
         names(block("datasets"), Some("weights")),
+        names(block("datasets"), Some("survey")),
     ];
     let mut findings = Vec::new();
-    let mut checked = [0usize; 2];
-    let mut on_disk = [0usize; 2];
+    let mut checked = [0usize; 3];
+    let mut on_disk = [0usize; 3];
     let mut declared = 0;
+    let mut evaluators = 0;
     for (i, (entries, dir)) in [
         (&m3, suite.join("goldens")),
         (&weights, suite.join("goldens/weights")),
+        (&survey, suite.join("goldens/survey")),
     ]
     .into_iter()
     .enumerate()
@@ -175,7 +210,13 @@ fn every_frozen_golden_matches_its_pin() {
         for path in listing.filter(|p| p.is_file() && p.extension().is_some_and(|x| x == "json")) {
             on_disk[i] += 1;
             let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("");
-            if !registered[i].iter().any(|n| n == stem) {
+            if i == 2 && EVALUATOR_REFERENCES.contains(&stem) {
+                evaluators += 1;
+                match read_golden(stem, &path) {
+                    Ok(golden) => findings.extend(evaluator_findings(stem, &golden, &pins)),
+                    Err(e) => findings.push(e),
+                }
+            } else if !registered[i].iter().any(|n| n == stem) {
                 findings.push(format!(
                     "{}: no manifest entry, so its stamps are never checked; register it",
                     path.display()
@@ -190,8 +231,8 @@ fn every_frozen_golden_matches_its_pin() {
                 Ok(golden) => {
                     checked[i] += 1;
                     findings.extend(stamp_findings(name, &golden, frozen_under, &pins));
-                    if i == 1 {
-                        let want = weights_engine(s);
+                    if i > 0 {
+                        let want = if i == 1 { weights_engine(s) } else { "WeMix" };
                         let got = golden["engine"].as_str().unwrap_or("");
                         if got != want {
                             findings.push(format!(
@@ -204,20 +245,30 @@ fn every_frozen_golden_matches_its_pin() {
             }
         }
     }
-    let [m3_checked, w_checked] = checked;
+    let [m3_checked, w_checked, s_checked] = checked;
     println!(
-        "checked {m3_checked} goldens, {w_checked} weights-tier results; {declared} declared frozen_under"
+        "checked {m3_checked} goldens, {w_checked} weights-tier results, {s_checked} survey-tier \
+         results, {evaluators} evaluator references; {declared} declared frozen_under"
     );
-    let [m3_disk, w_disk] = on_disk;
+    assert_eq!(
+        evaluators,
+        EVALUATOR_REFERENCES.len(),
+        "evaluator references missing from goldens/survey/"
+    );
+    let [m3_disk, w_disk, s_disk] = on_disk;
     assert!(
         m3_checked == m3.len()
             && w_checked == weights.len()
+            && s_checked == survey.len()
             && !m3.is_empty()
-            && !weights.is_empty(),
-        "checked {m3_checked} of {} goldens ({m3_disk} JSON files on disk) and {w_checked} of {} \
-         weights-tier results ({w_disk} on disk; each count must be > 0):\n{}",
+            && !weights.is_empty()
+            && !survey.is_empty(),
+        "checked {m3_checked} of {} goldens ({m3_disk} JSON files on disk), {w_checked} of {} \
+         weights-tier results ({w_disk} on disk) and {s_checked} of {} survey-tier results \
+         ({s_disk} on disk; each count must be > 0):\n{}",
         m3.len(),
         weights.len(),
+        survey.len(),
         findings.join("\n")
     );
     assert!(

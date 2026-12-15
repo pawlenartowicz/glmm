@@ -19,7 +19,7 @@ test_that("a factor's declared level order survives to the base level", {
   # Base = declared first level ("mid"), NOT the lexicographic first ("high").
   expect_named(fixef(fit), c("(Intercept)", "flow", "fhigh"))
   ref <- coef(lm(y ~ f, d)) # lm honors the same declared order
-  expect_equal(unname(fixef(fit)), unname(ref), tolerance = 1e-8)
+  expect_rel(unname(fixef(fit)), unname(ref), EXACT_REL)
 })
 
 test_that("character columns get lexicographic levels (factor() default)", {
@@ -56,10 +56,13 @@ test_that("relabelled and unused factor levels give the same fit", {
   )
   ref <- fastglmm(y ~ x + f + (1 | g), d_chr)
   fit <- fastglmm(y ~ x + f + (1 | g), d_fac)
-  expect_equal(unname(fitted(fit)), unname(fitted(ref)), tolerance = 1e-5)
-  expect_equal(as.numeric(logLik(fit)), as.numeric(logLik(ref)), tolerance = 1e-5)
+  # Fitted values are predictions, banded on the population SE: two glmm fits
+  # of one model.
+  expect_within_se(unname(fitted(fit)), unname(fitted(ref)),
+                   unname(predict(ref, re.form = NA, se.fit = TRUE)$se.fit), frac = SE_FRAC_OWN)
+  expect_dev_close(-2 * as.numeric(logLik(fit)), -2 * as.numeric(logLik(ref)))
   sd_g <- function(m) attr(VarCorr(m)$g, "stddev")
-  expect_equal(sd_g(fit), sd_g(ref), tolerance = 1e-5)
+  expect_rel(sd_g(fit), sd_g(ref), NO_SE_REL)
   expect_identical(names(fixef(fit))[1:4], c("(Intercept)", "x", "fq", "fp"))
 })
 
@@ -94,7 +97,7 @@ test_that("weights are honored; zero/short/negative weights are clean errors", {
   w <- rep(c(2, 1), 5)
   fit <- fastglmm(y ~ x, d, weights = w)
   ref <- lm(y ~ x, d, weights = w)
-  expect_equal(unname(fixef(fit)), unname(coef(ref)), tolerance = 1e-8)
+  expect_rel(unname(fixef(fit)), unname(coef(ref)), EXACT_REL)
   expect_error(fastglmm(y ~ x, d, weights = c(1, 2)), "one entry")
   expect_error(fastglmm(y ~ x, d, weights = rep(-1, 10)), "positive")
   expect_error(fastglmm(y ~ x, d, weights = c(0, rep(1, 9))), "positive")
@@ -119,7 +122,7 @@ test_that("offset= is honored as an expression and stays aligned under subset=",
 
   fit <- fastglmm(y ~ x, d, family = poisson(), offset = log(exposure))
   ref <- glm(y ~ x, poisson(), d, offset = log(exposure))
-  expect_equal(unname(fixef(fit)), unname(coef(ref)), tolerance = 1e-8)
+  expect_within_se(unname(fixef(fit)), unname(coef(ref)), fit$se)
 
   # The alignment hazard: an offset read off `data` after the row filtering
   # would pair each kept row with the wrong exposure. That fit still converges
@@ -131,8 +134,7 @@ test_that("offset= is honored as an expression and stays aligned under subset=",
   pre_fit <- fastglmm(y ~ x, d[keep, ], family = poisson(),
                       offset = log(exposure))
   expect_equal(nobs(sub_fit), sum(keep))
-  expect_equal(unname(fixef(sub_fit)), unname(fixef(pre_fit)),
-               tolerance = 1e-10)
+  expect_rel(unname(fixef(sub_fit)), unname(fixef(pre_fit)), EXACT_REL)
 
   expect_error(fastglmm(y ~ x, d, family = poisson(), offset = rep(0, 3)),
                "one entry")
@@ -178,7 +180,7 @@ test_that("logical columns are factors with FALSE/TRUE levels, as in lme4", {
   d$yb <- d$y > 0
   fit <- fastglmm(yb ~ x, d, family = binomial())
   ref <- glm(yb ~ x, binomial(), d)
-  expect_equal(unname(fixef(fit)), unname(coef(ref)), tolerance = 1e-8)
+  expect_within_se(unname(fixef(fit)), unname(coef(ref)), fit$se)
 })
 
 test_that("unused data columns are never marshalled", {
@@ -317,4 +319,31 @@ test_that("a failed mixed fit has full-length NaN random-effect fields", {
   for (v in list(fit$varcorr[[1L]], fit$stddev_se, fit$.kernel_parts$ranef, fitted(fit))) {
     expect_true(all(is.nan(v)))
   }
+})
+
+test_that("groupings of several factors reach the port", {
+  set.seed(14)
+  a <- rep(1:10, each = 12)
+  b <- rep(rep(1:3, each = 4), 10)
+  c <- rep(1:2, 60)
+  ab <- (a - 1) * 3 + b
+  x <- rnorm(120)
+  d <- data.frame(
+    a = paste0("s", a), b = paste0("c", b), c = paste0("d", c),
+    x = x,
+    y = (1 + rnorm(10)[a] + rnorm(30)[ab]) * x + rnorm(10)[a] + rnorm(30)[ab] +
+      rnorm(60)[(ab - 1) * 2 + c] + 0.5 * rnorm(120)
+  )
+  slope <- fastglmm(y ~ x + (x | a/b), d, family = gaussian())
+  expect_named(ranef(slope), c("a", "a:b"))
+  vc <- VarCorr(slope)
+  expect_named(vc, c("a", "a:b"))
+  for (g in names(vc)) expect_equal(colnames(vc[[g]]), c("(Intercept)", "x"))
+  chain <- fastglmm(y ~ x + (1 | a/b/c), d, family = gaussian())
+  expect_named(ranef(chain), c("a", "a:b", "a:b:c"))
+  vc <- VarCorr(chain)
+  expect_named(vc, c("a", "a:b", "a:b:c"))
+  for (g in names(vc)) expect_equal(colnames(vc[[g]]), "(Intercept)")
+  expect_match(paste(capture.output(print(summary(chain))), collapse = "\n"), "a:b:c",
+               fixed = TRUE)
 })

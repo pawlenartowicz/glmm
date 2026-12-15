@@ -416,12 +416,16 @@ def anova(*fits, type=None, test=_AUTO, nsim=None, seed=None):
     Gamma or inverse Gaussian one with phi estimated; on a fit with F rows they
     raise `ValueError` naming the F test. The heading names the test;
     under "auto" a chi-squared table's heading also names why "auto" chose it
-    (the family, or no random effects).
+    (the family, or no random effects). On a survey-weighted fit
+    (`survey_weights`) "auto" gives the Wald chi-squared rows on every family,
+    and "LRT" raises `ValueError`.
 
     Two fits, `glmm.anova(m0, m1)`, in either order: the fits must be on the
     same rows (the same row count, response, weights and offset), with the
     same family, link and held dispersion, one formula nested in the other,
-    and differ in their parameter count. Two OLS fits get `anova.lm`'s F test
+    and differ in their parameter count. A survey fit (`survey_weights`)
+    raises ValueError: its pseudo-likelihood has no likelihood-ratio test.
+    Two OLS fits get `anova.lm`'s F test
     and two Gamma or inverse Gaussian GLMs the Wald F; every other pair a
     likelihood-ratio test, whose reference follows the random parts: chi-squared
     when they are the same, the 50:50 mixture when one random dimension is
@@ -578,7 +582,7 @@ def compare(
     _check_call(f0)
     _check_call(f1)
     store = []
-    numeric_columns, factor_columns, weights, offset, row_index = _prepare_columns(
+    numeric_columns, factor_columns, weights, offset, row_index, _ = _prepare_columns(
         data, [f0, f1], weights, offset, store, drop_missing_arguments=True
     )
     # Both fits keep these shared columns, which hold each formula's own.
@@ -665,6 +669,7 @@ def _side(m):
         "beta": rows(m.beta),
         "vcov": np.asarray(m.vcov, dtype=float).reshape(len(m.beta), len(m.beta)).tolist(),
         "aliased": [bool(a) for a in m.aliased],
+        "survey": m._survey_arg(),
     }
 
 

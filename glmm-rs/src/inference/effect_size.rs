@@ -37,7 +37,8 @@ pub struct R2 {
 pub struct Icc {
     /// `σ²_r / (σ²_r + σ²_e)`.
     pub adjusted: f64,
-    /// `σ²_r / (σ²_f + σ²_r + σ²_e)`.
+    /// `σ²_r / (σ²_f + σ²_r + σ²_e)`. NaN on a survey fit
+    /// ([`crate::Data::survey_weights`]): `σ²_f` counts every sampled row once.
     pub unadjusted: f64,
 }
 
@@ -72,6 +73,16 @@ impl VarianceParts {
             adjusted: self.random / (self.random + self.residual),
             unadjusted: self.random / total,
         }
+    }
+
+    /// [`VarianceParts::icc`], with `unadjusted` NaN on a survey fit
+    /// (`survey`): its `fixed` counts every sampled row once.
+    pub(crate) fn icc_of(&self, survey: bool) -> Icc {
+        let mut icc = self.icc();
+        if survey {
+            icc.unadjusted = f64::NAN;
+        }
+        icc
     }
 }
 
@@ -110,12 +121,17 @@ impl Fit {
     ///
     /// # Errors
     ///
-    /// [`FitError::Unsupported`] on a model without random effects and on a
-    /// family and link outside the list above; [`FitError::Shape`] when
+    /// [`FitError::Unsupported`] on a survey fit ([`crate::Data::survey_weights`]:
+    /// the variances count every sampled row once), on a model without
+    /// random effects and on a family and link outside the list above;
+    /// [`FitError::Shape`] when
     /// `data` has another `n` or `p` than the fit, or `spec` another set of
     /// random-effect blocks; any error of [`crate::fit`] on `data` and
     /// `spec`, and of the null refit.
     pub fn r2(&self, data: &Data<'_>, spec: &ModelSpec) -> Result<R2, FitError> {
+        if self.survey.is_some() {
+            return Err(FitError::Unsupported(crate::survey::R2_REFUSED.into()));
+        }
         Ok(self.variance_parts(data, spec)?.r2())
     }
 
@@ -133,9 +149,17 @@ impl Fit {
     ///
     /// # Errors
     ///
-    /// As [`Fit::r2`].
+    /// As [`Fit::r2`], except that a survey fit is refused only with random
+    /// slopes or on Poisson. Where a survey fit is
+    /// not refused, only the adjusted ICC is given and `unadjusted` is NaN:
+    /// its divisor holds `σ²_f`, which counts every sampled row once.
     pub fn icc(&self, data: &Data<'_>, spec: &ModelSpec) -> Result<Icc, FitError> {
-        Ok(self.variance_parts(data, spec)?.icc())
+        if let Some(m) = self.survey.as_ref().and(survey_icc_refusal(spec)) {
+            return Err(FitError::Unsupported(m.into()));
+        }
+        Ok(self
+            .variance_parts(data, spec)?
+            .icc_of(self.survey.is_some()))
     }
 
     /// [`variance_parts`] of this fit, made on `data` and `spec`.
@@ -155,6 +179,25 @@ impl Fit {
             data,
             spec,
         )
+    }
+}
+
+/// Why the ICC of a survey fit of `spec` is refused, or `None` where it is
+/// given. A random-slope ICC averages `zᵢᵀ D̂ zᵢ` over the rows, each counted
+/// once, and a Poisson ICC reads a null refit made without the survey
+/// weights. A random-intercept ICC on Gaussian or binomial is a ratio of
+/// variances that reads no row.
+pub(crate) fn survey_icc_refusal(spec: &ModelSpec) -> Option<&'static str> {
+    let re = spec.re.as_ref()?;
+    let slopes = std::iter::once(&re.slopes)
+        .chain(re.extra_groupings.iter().map(|g| &g.slopes))
+        .any(|s| !s.is_empty());
+    if slopes {
+        Some("the ICC of a random-slope model is not available on a survey-weighted fit")
+    } else if matches!(spec.family, Family::Poisson { .. }) {
+        Some("the ICC is not available on a Poisson survey-weighted fit")
+    } else {
+        None
     }
 }
 

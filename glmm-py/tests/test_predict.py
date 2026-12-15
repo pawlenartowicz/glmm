@@ -7,6 +7,7 @@ import warnings
 
 import numpy as np
 import pytest
+from bands import exact
 
 import glmm
 
@@ -55,23 +56,23 @@ def _rows(d, keep):
 def test_predict_on_the_training_rows_at_the_response_scale_is_fitted():
     for formula, family in (("y ~ x + (1 | g)", "gaussian"), ("yb ~ x + (1 | g)", "binomial")):
         m = quiet_fit(formula, family=family)
-        np.testing.assert_allclose(m.predict(D, type="response"), m.fitted, rtol=1e-10)
+        assert m.predict(D, type="response") == exact(m.fitted)
 
 
 def test_the_default_scale_is_the_link():
     m = quiet_fit("yb ~ x + (1 | g)", family="binomial")
     eta = m.predict(D)
-    np.testing.assert_allclose(1.0 / (1.0 + np.exp(-eta)), m.fitted, rtol=1e-10)
+    assert 1.0 / (1.0 + np.exp(-eta)) == exact(m.fitted)
     np.testing.assert_array_equal(eta, m.predict(D, type="link"))
 
 
 def test_population_mode_is_x_beta_plus_offset():
     m = quiet_fit("y ~ x + offset(o) + (1 | g)")
     x, _ = glmm.model_matrix(D, "~ x")
-    np.testing.assert_allclose(m.predict(D, re_form="NA"), x @ m.beta + _O, rtol=1e-12)
+    assert m.predict(D, re_form="NA") == exact(x @ m.beta + _O)
     # No grouping column at all: population mode needs none.
     no_g = {k: v for k, v in D.items() if k != "g"}
-    np.testing.assert_allclose(m.predict(no_g, re_form="NA"), x @ m.beta + _O, rtol=1e-12)
+    assert m.predict(no_g, re_form="NA") == exact(x @ m.beta + _O)
 
 
 def test_se_fit_returns_the_fit_its_se_and_the_interval():
@@ -231,8 +232,8 @@ def test_a_nested_slope_model_predicts_the_same_in_either_order():
     first = quiet_fit("yn ~ x + (1 + x | g) + (1 | n)", data=d)
     assert last.loglik == first.loglik
     pl, pf = last.predict(d, se_fit=True), first.predict(d, se_fit=True)
-    np.testing.assert_allclose(pl["fit"], pf["fit"], rtol=1e-12)
-    np.testing.assert_allclose(pl["se_fit"], pf["se_fit"], rtol=1e-12)
+    assert pl["fit"] == exact(pf["fit"])
+    assert pl["se_fit"] == exact(pf["se_fit"])
     blocks = {b["group"]: b for b in first.ranef_blocks}
     for b in last.ranef_blocks:
         twin = blocks[b["group"]]

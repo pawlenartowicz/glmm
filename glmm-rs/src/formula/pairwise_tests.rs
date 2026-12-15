@@ -4,6 +4,7 @@
 //! fit without df, a numeric `by`, the level check and the refusals.
 
 use super::{adjust_p, pairwise, Adjust, By, Pairwise, PairwiseIntervals, FACTOR, VALUES};
+use crate::fit::common_tests::{assert_exact, assert_exact_on_scale, EXACT_REL};
 use crate::formula::{fit, Column, Error, Model, Table};
 use crate::inference::contrast::NoDfReason;
 use crate::inference::tails::{normal_quantile, t_quantile, tukey_quantile, tukey_upper_p};
@@ -29,23 +30,13 @@ fn coef(m: &Model, name: &str) -> f64 {
     m.fit().beta[j]
 }
 
-fn close(a: f64, b: f64) -> bool {
-    (a - b).abs() <= 1e-12 * b.abs().max(1.0)
-}
-
 /// R's `p.adjust`: `[0.01, 0.04, 0.03]` gives Holm `[0.03, 0.06, 0.06]` and
 /// Bonferroni `[0.03, 0.12, 0.09]`; a NaN stays NaN and is not counted.
 #[test]
 fn holm_and_bonferroni_follow_p_adjust() {
     let check = |p: &[f64], adjust, want: &[f64]| {
         let (got, _) = adjust_p(p, adjust);
-        assert_eq!(got.len(), want.len());
-        for (g, w) in got.iter().zip(want) {
-            assert!(
-                (g.is_nan() && w.is_nan()) || (g - w).abs() <= 1e-15,
-                "{adjust:?} of {p:?}: {got:?}, want {want:?}"
-            );
-        }
+        assert_exact(&got, want, 1.0, &format!("{adjust:?} of {p:?}"));
     };
     check(&[0.01, 0.04, 0.03], Adjust::Holm, &[0.03, 0.06, 0.06]);
     check(&[0.01, 0.04, 0.03], Adjust::Bonferroni, &[0.03, 0.12, 0.09]);
@@ -129,13 +120,11 @@ fn transformed_covariate_uses_the_mean_of_the_variable() {
     let row = &pw.rows[0];
     assert_eq!(row.contrast, "a - b");
     let at = |v: f64| -(coef(&m, "gb") + coef(&m, "gb:log(x)") * v);
-    assert!(
-        close(row.estimate, at(mean.ln())),
-        "{} vs {}",
-        row.estimate,
-        at(mean.ln())
-    );
-    assert!(!close(row.estimate, at(mean_log)));
+    // A contrast can sit near 0: the scale is max(1, |hand value|).
+    let want = at(mean.ln());
+    assert_exact_on_scale(&[row.estimate], &[want], &[want.abs().max(1.0)], "a - b");
+    let off = at(mean_log);
+    assert!((row.estimate - off).abs() > EXACT_REL * off.abs().max(1.0));
 }
 
 /// An empty cell (`g = c`, `h = q`) of `g * h`: the comparisons that read
@@ -202,7 +191,8 @@ fn no_df_lmm_and_by_values() {
     for (row, v) in [(&pw.rows[0], 1.0), (&pw.rows[3], 2.0)] {
         assert_eq!(row.contrast, "a - b");
         let want = -(coef(&m, "gb") + coef(&m, "gb:x") * v);
-        assert!(close(row.estimate, want), "{} vs {want}", row.estimate);
+        let scale = want.abs().max(1.0);
+        assert_exact_on_scale(&[row.estimate], &[want], &[scale], &format!("a - b at {v}"));
     }
 }
 
@@ -382,10 +372,11 @@ fn rows_of_a_robust_fit_are_its_robust_contrasts() {
         assert_eq!(pw.rows.len(), 3);
         for (row, l) in pw.rows.iter().zip(&ls) {
             let t = m.fit().contrast_t(l).unwrap();
-            assert!(
-                (row.estimate - t.estimate).abs() < 1e-12,
-                "{formula} {}",
-                row.contrast
+            assert_exact(
+                &[row.estimate],
+                &[t.estimate],
+                1.0,
+                &format!("{formula} {}", row.contrast),
             );
             assert_eq!(
                 (row.se, row.df, row.statistic, row.p_value),
@@ -459,4 +450,54 @@ fn an_oversized_reference_grid_is_refused() {
     assert!(refused(&big, 600));
     assert!(refused(&big[..2], usize::MAX));
     assert!(!refused(&[levels("a", 4), levels("b", 5)], 10));
+}
+
+/// With `se_for` on the columns of `g` only, every other `vcov` cell is NaN.
+/// The pairwise rows of `g` and its Type III Wald row read only `g`'s block,
+/// so they are finite and equal the full fit's.
+#[test]
+fn se_for_on_the_factor_leaves_its_rows_finite() {
+    use crate::formula::anova::{term_tests, SsType, TermTest, TermTestOptions};
+    let bern = csv_table(FACTORIAL_BERN, &["subj", "g", "h"]);
+    let logit = Family::Binomial {
+        link: BinomialLink::Logit,
+    };
+    let formula = "y ~ g + x + (1 | subj)";
+    let fit_with = |se_for| {
+        let opts = FitOptions {
+            se_for,
+            ..FitOptions::default()
+        };
+        let m = fit(formula, &bern, logit, &opts).unwrap();
+        assert!(m.fit().converged());
+        m
+    };
+    let full = fit_with(crate::SeFor::All);
+    let g_cols: Vec<u32> = (0..full.lowered().col_names.len() as u32)
+        .filter(|&j| full.lowered().col_names[j as usize].starts_with('g'))
+        .collect();
+    let only = fit_with(crate::SeFor::Only(g_cols));
+    assert!(only.fit().se()[0].is_nan());
+    let rows = |m: &Model| {
+        let pw = pairwise(m, "g", None, Adjust::None).unwrap();
+        pw.rows
+            .iter()
+            .flat_map(|r| [r.se, r.statistic, r.p_value])
+            .collect::<Vec<_>>()
+    };
+    let opts = TermTestOptions {
+        ss_type: SsType::Type3,
+        test: TermTest::Wald,
+    };
+    let g_row = |m: &Model| {
+        let t = term_tests(m, &opts).unwrap();
+        let row = t.fixed.iter().find(|r| r.label == "g").unwrap();
+        [row.test.statistic, row.test.p_value]
+    };
+    let (got, want) = (rows(&only), rows(&full));
+    assert!(got.iter().all(|v| v.is_finite()), "{got:?}");
+    assert_exact(&got, &want, 1.0, "pairwise rows of g");
+    let (got, want) = (g_row(&only), g_row(&full));
+    assert!(got.iter().all(|v| v.is_finite()), "{got:?}");
+    assert_exact(&got, &want, 1.0, "Type III Wald row of g");
 }

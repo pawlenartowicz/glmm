@@ -7,6 +7,7 @@ import warnings
 
 import numpy as np
 import pytest
+from bands import exact
 
 import glmm
 
@@ -53,6 +54,7 @@ def test_module_surface():
         "RobustWithRandomSlopeWarning",
         "RowsDroppedWarning",
         "RowsNotEstimableWarning",
+        "SandwichInformationNotPdWarning",
         "SatterthwaiteCurvatureWarning",
         "SeUnavailableWarning",
         "SearchLimitWarning",
@@ -65,6 +67,7 @@ def test_module_surface():
         "VarianceAtLimitWarning",
         "WeightPowerAtBoundWarning",
         "WeightPowerImplausibleWarning",
+        "WeightPowerNotEstimatedWarning",
         "WeightPowerOutsideUnitWarning",
         "WeightPowerSearchFailuresWarning",
         "anova",
@@ -106,6 +109,9 @@ def test_fit_signature_matches_spec():
         "anova_test",
         "weight_power",
         "se_type",
+        "survey_weights",
+        "conditional_weights",
+        "survey_scaling",
     ]
     p = sig.parameters
     assert p["family"].default == "gaussian"
@@ -125,17 +131,23 @@ def test_fit_signature_matches_spec():
         "anova_test",
         "weight_power",
         "se_type",
+        "survey_weights",
+        "conditional_weights",
+        "survey_scaling",
     ]:
         assert p[name].kind is inspect.Parameter.KEYWORD_ONLY, name
     assert p["link"].default is None
     assert p["wald_se"].default == "hessian"
-    assert p["nagq"].default == 1
+    assert p["nagq"].default is None
     assert p["satterthwaite"].default is True
     assert p["condvar"].default is True
     assert p["reml"].default is None
     assert p["anova_test"].default == "auto"
     assert p["weight_power"].default is None
     assert p["se_type"].default is None
+    assert p["survey_weights"].default is None
+    assert p["conditional_weights"].default is False
+    assert p["survey_scaling"].default == "none"
 
 
 # `reml=`: twelve groups of eight rows with a random intercept, a Gaussian, a
@@ -368,7 +380,7 @@ def test_profile_confint_names_lme4s_rows():
 
     beta = m.profile_confint(parm="beta_")
     assert beta.row_names == ["(Intercept)", "Days"]
-    np.testing.assert_allclose(beta["lower"], t["lower"][4:], rtol=1e-10)
+    assert beta["lower"] == exact(t["lower"][4:])
     theta = m.profile_confint(parm=["theta_"])
     assert theta.row_names == _PROFILE_ROWS[:4]
 

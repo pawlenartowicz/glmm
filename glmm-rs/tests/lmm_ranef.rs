@@ -21,6 +21,12 @@ use glmm::formula::{label_ranef, Error, ReGroupInfo};
 use glmm::formula::{lower, Column, Model, RanefBlock, Table};
 use glmm::{Family, Fit, FitOptions};
 
+#[allow(dead_code)]
+#[path = "oracle_support/class.rs"]
+mod class;
+
+use class::assert_exact_on_scale;
+
 // ── Fixtures ─────────────────────────────────────────────────────────────────
 
 /// Deterministic pseudo-data in (−1, 1) — the LCG the kernel's own tests use,
@@ -230,20 +236,12 @@ fn brute_ranef(
         .collect()
 }
 
-/// Band for the oracle comparison. The two routes solve the SAME system by
-/// different eliminations, so they agree to conditioning, not to the last bit;
-/// 1e-8 relative to the block's own scale is orders tighter than any
-/// disagreement that would indicate a real bug and orders looser than the
-/// reassociation floor.
+/// The two routes solve the SAME system by different eliminations: EXACT, on
+/// the scale of the block's largest mode (at least 1), since a mode can sit
+/// near 0.
 fn assert_close(got: &[f64], want: &[f64], what: &str) {
-    assert_eq!(got.len(), want.len(), "{what}: length");
     let scale = want.iter().fold(1.0f64, |m, v| m.max(v.abs()));
-    for (i, (&g, &w)) in got.iter().zip(want).enumerate() {
-        assert!(
-            (g - w).abs() <= 1e-8 * scale,
-            "{what}[{i}]: got {g}, want {w}"
-        );
-    }
+    assert_exact_on_scale(got, want, &vec![scale; want.len()], what);
 }
 
 /// Every grouping's stored modes, declaration order, concatenated.
@@ -253,7 +251,8 @@ fn modes(fit: &Fit) -> Vec<f64> {
         .collect()
 }
 
-/// `fitted` recomputed the long way: `Xβ̂ + Zb̂` with `Z` written out.
+/// `fitted` recomputed the long way: `Xβ̂ + Zb̂` with `Z` written out, EXACT on
+/// `max(1, |η|)`.
 fn assert_fitted(
     fit: &Fit,
     x: &[f64],
@@ -262,6 +261,7 @@ fn assert_fitted(
     groups: &[(Vec<usize>, Vec<usize>)],
     offset: Option<&[f64]>,
 ) {
+    let mut want = Vec::with_capacity(n);
     for i in 0..n {
         let mut eta = offset.map_or(0.0, |o| o[i]);
         for j in 0..p {
@@ -274,12 +274,10 @@ fn assert_fitted(
                 eta += modes[base + 1 + d] * x[i * p + sc];
             }
         }
-        assert!(
-            (fit.fitted()[i] - eta).abs() <= 1e-9 * eta.abs().max(1.0),
-            "fitted[{i}]: got {}, want {eta}",
-            fit.fitted()[i]
-        );
+        want.push(eta);
     }
+    let scale: Vec<f64> = want.iter().map(|e| e.abs().max(1.0)).collect();
+    assert_exact_on_scale(fit.fitted(), &want, &scale, "fitted");
 }
 
 /// Fit through the formula door, returning the model and its labelled modes.

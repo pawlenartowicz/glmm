@@ -88,6 +88,7 @@ fn fit_through_call_matches_run_fit() {
         None,
         None,
         None,
+        None,
         TermTest::Auto,
     )
     .unwrap();
@@ -733,6 +734,7 @@ impl Data {
             None,
             None,
             None,
+            None,
             anova_test,
         )
         .unwrap();
@@ -1168,7 +1170,7 @@ fn effect_sizes_through_call_match_effect_sizes() {
             dispersion: f.dispersion,
             weight_power: f.weight_power,
         };
-        let (r2, icc) = glmm::orchestrate::effect_sizes(
+        let Some((Ok(r2), Ok(icc))) = glmm::orchestrate::effect_sizes(
             formula,
             data.numeric.clone(),
             data.factors.clone(),
@@ -1179,10 +1181,12 @@ fn effect_sizes_through_call_match_effect_sizes() {
             &f.aliased,
             f.converged,
             f.objective,
+            false,
             true,
         )
-        .unwrap()
-        .unwrap();
+        .unwrap() else {
+            panic!("{formula}: no values")
+        };
         for (k, want) in [
             ("marginal", r2.marginal),
             ("conditional", r2.conditional),

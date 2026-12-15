@@ -7,36 +7,33 @@
 use serde_json::Value;
 
 use super::{wald_chisq, LinearKind, LinearNote, LinearTest};
+use crate::fit::common_tests::{assert_exact, assert_exact_on_scale};
 use crate::inference::contrast::{ContrastF, ContrastNote};
 use crate::inference::tails::f_upper_p;
 use crate::inference::test_refs::{self, Kind};
 use crate::inference::{DenDf, Reference};
 
-/// Statistics, relative to the frozen value.
-const STAT_REL: f64 = 1e-12;
-/// p-values, relative in log space: `|ln p − ln p_ref| ≤ P_LOG_REL·max(1, |ln p_ref|)`.
-const P_LOG_REL: f64 = 1e-10;
-
+/// The statistic against the frozen one, computed from the same frozen β̂, V
+/// and `L`.
 fn assert_stat(got: f64, want: f64, what: &str) {
-    let band = STAT_REL * want.abs();
-    assert!(
-        (got - want).abs() <= band,
-        "{what}: statistic {got} vs frozen {want} (rel {:e})",
-        (got - want).abs() / want.abs()
-    );
+    assert_exact(&[got], &[want], 1.0, &format!("{what}: statistic"));
 }
 
+/// A p-value in log space, `|ln p − ln p_ref| ≤ EXACT_REL·max(1, |ln p_ref|)`:
+/// the statistic's EXACT band carried through the tail. At large T, ln p ≈
+/// −T/2, so a relative error δ in T moves ln p by about δ·|ln p|; near p = 1
+/// the scale is 1.
 fn assert_p(got: f64, want: f64, what: &str) {
     assert!(
         (f64::MIN_POSITIVE..=1.0).contains(&want),
         "{what}: frozen p {want} is outside the gated range"
     );
-    let (lg, lw) = (got.ln(), want.ln());
-    let band = P_LOG_REL * lw.abs().max(1.0);
-    assert!(
-        (lg - lw).abs() <= band,
-        "{what}: p {got:e} vs frozen {want:e} (ln diff {:e}, band {band:e})",
-        (lg - lw).abs()
+    let lw = want.ln();
+    assert_exact_on_scale(
+        &[got.ln()],
+        &[lw],
+        &[lw.abs().max(1.0)],
+        &format!("{what}: ln p"),
     );
 }
 
@@ -207,13 +204,14 @@ fn near_duplicate_rows_split_at_the_rank_threshold() {
     );
     assert_eq!(t.num_df, 2.0);
     assert!(t.notes.is_empty(), "{:?}", t.notes);
-    // `L V Lᵀ` has condition near 6e4 here, so the band is wider than
-    // `STAT_REL`.
+    // κ = cond(L V Lᵀ) of the two rows, 1/1.6e-5 (the λ_min/λ_max above).
+    const KAPPA: f64 = 6e4;
     let want = num(row, "statistic", name);
-    assert!(
-        (t.statistic - want).abs() <= 1e-10 * want,
-        "{name}: statistic {} vs frozen {want}",
-        t.statistic
+    assert_exact(
+        &[t.statistic],
+        &[want],
+        KAPPA,
+        &format!("{name}: statistic"),
     );
 }
 
@@ -254,9 +252,11 @@ fn wald_chisq_is_invariant_to_scaling_l() {
     for c in [1e160, 1e-160] {
         let lc: Vec<f64> = l.iter().map(|v| v * c).collect();
         let got = wald_chisq(&beta, &vcov, &[false; 3], &lc, 2);
-        assert!(
-            (got.statistic - want.statistic).abs() <= 1e-12 * want.statistic,
-            "{c}: {got:?} against {want:?}"
+        assert_exact(
+            &[got.statistic],
+            &[want.statistic],
+            1.0,
+            &format!("{c}: statistic"),
         );
         assert_eq!(got.num_df, want.num_df, "{c}");
     }

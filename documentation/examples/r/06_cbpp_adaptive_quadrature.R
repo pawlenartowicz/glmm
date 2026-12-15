@@ -61,7 +61,7 @@ cat("(beta, se_hessian, herd stddev only -- see header comment on why loglik is 
 g <- load_golden("cbpp_agq_k7")
 est <- g$estimates
 for (i in seq_along(g$coef_names)) {
-  check_rel(sprintf("beta[%s]", g$coef_names[i]), unname(b_agq[i]), est$beta[i], TOL_BETA_REL)
+  check_se(sprintf("beta[%s]", g$coef_names[i]), unname(b_agq[i]), est$beta[i], fit_agq$se[[i]])
 }
 for (i in seq_along(g$coef_names)) {
   check_rel(sprintf("se_hessian[%s]", g$coef_names[i]), unname(fit_agq$se[i]), est$se_hessian[i], TOL_SE_HESSIAN_REL)

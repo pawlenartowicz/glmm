@@ -1,4 +1,4 @@
-use super::random::{grouping_ids, grouping_level_count};
+use super::random::{grouping_ids, grouping_labels, grouping_level_count, layout_node};
 use super::*;
 use crate::formula::parse::RandomEffect;
 use crate::test_support::{csv_table, with_unused};
@@ -92,6 +92,98 @@ fn colon_in_labels_keeps_distinct_pairs_apart() {
         layout.slot_labels,
         vec![Some("a:b:c".into()), Some("a:b:c".into())]
     );
+}
+
+/// The triple twin of `colon_in_labels_keeps_distinct_pairs_apart`: the
+/// triples `("a:b", "c", "d")` and `("a", "b:c", "d")` join to one `"a:b:c:d"`
+/// but are two levels with two ids and one display label.
+#[test]
+fn colon_in_labels_keeps_distinct_triples_apart() {
+    let table = Table {
+        columns: vec![
+            (
+                "g1".into(),
+                Column::factor_from_labels(&strs(&["a:b", "a", "a:b", "a"])),
+            ),
+            (
+                "g2".into(),
+                Column::factor_from_labels(&strs(&["c", "b:c", "c", "b:c"])),
+            ),
+            (
+                "g3".into(),
+                Column::factor_from_labels(&strs(&["d", "d", "d", "d"])),
+            ),
+        ],
+        n: 4,
+    };
+    let crossed = RandomEffect::Intercept {
+        group: "g1:g2:g3".to_string(),
+        parent: None,
+    };
+    assert_eq!(grouping_level_count(&crossed, &table).unwrap(), 2);
+    let layout = grouping_ids(&crossed, &table).unwrap();
+    assert_eq!(layout.ids, vec![1, 0, 1, 0]);
+    assert_eq!(
+        layout.slot_labels,
+        vec![Some("a:b:c:d".into()), Some("a:b:c:d".into())]
+    );
+}
+
+/// A slope term on `g1:g2` reads its levels from the same pair columns as
+/// an intercept on `g1:g2`.
+#[test]
+fn a_slope_on_a_pair_reads_the_pair() {
+    let table = Table {
+        columns: vec![
+            (
+                "g1".into(),
+                Column::factor_from_labels(&strs(&["A", "A", "B", "B", "A", "B"])),
+            ),
+            (
+                "g2".into(),
+                Column::factor_from_labels(&strs(&["u", "v", "u", "v", "u", "u"])),
+            ),
+        ],
+        n: 6,
+    };
+    let slope = RandomEffect::Slope {
+        group: "g1:g2".to_string(),
+        vars: vec!["x".to_string()],
+    };
+    let intercept = RandomEffect::Intercept {
+        group: "g1:g2".to_string(),
+        parent: None,
+    };
+    assert_eq!(grouping_level_count(&slope, &table).unwrap(), 4);
+    assert_eq!(
+        grouping_labels(&slope, &table).unwrap(),
+        grouping_labels(&intercept, &table).unwrap()
+    );
+    let (s, i) = (
+        grouping_ids(&slope, &table).unwrap(),
+        grouping_ids(&intercept, &table).unwrap(),
+    );
+    assert_eq!(s.ids, vec![0, 1, 2, 3, 0, 2]);
+    assert_eq!(s.ids, i.ids);
+    assert_eq!(s.slot_labels, i.slot_labels);
+}
+
+/// A declared nest whose grouping also carries a slope term lays out from
+/// the slope term, so the grouping lowers crossed.
+#[test]
+fn a_mixed_grouping_lays_out_crossed() {
+    let nodes = [
+        RandomEffect::Intercept {
+            group: "a:b".to_string(),
+            parent: Some("a".to_string()),
+        },
+        RandomEffect::NoIntercept {
+            group: "a:b".to_string(),
+            vars: vec!["x".to_string()],
+        },
+    ];
+    assert_eq!(layout_node(nodes.iter()), Some(&nodes[1]));
+    assert_eq!(layout_node(nodes[..1].iter()), Some(&nodes[0]));
 }
 
 /// Two flat extras that both nest in the primary lower `Crossed`, each on

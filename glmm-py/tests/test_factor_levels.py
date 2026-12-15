@@ -9,6 +9,7 @@ import math
 
 import numpy as np
 import pytest
+from bands import SE_FRAC_OWN, assert_dev_close, exact, no_se
 
 import glmm
 
@@ -61,7 +62,7 @@ def test_dictionary_array_sets_the_reference_level():
     data = {"y": _Y, "f": _FakeDictionaryArray(["low", "med", "high"], [0, 2, 1, 0, 2, 1])}
     result = glmm.fit(data, "y ~ f")
     assert result.names == ["(Intercept)", "fmed", "fhigh"]
-    assert result.beta[0] == pytest.approx(1.05, abs=1e-6)  # mean of "low"
+    assert result.beta[0] == exact(1.05)  # mean of "low"
 
 
 def test_polars_enum_column_keeps_its_declared_level_order():
@@ -70,7 +71,7 @@ def test_polars_enum_column_keeps_its_declared_level_order():
     result = glmm.fit(pl.DataFrame({"y": _Y, "f": f}), "y ~ f")
     # Sorted, "high" would be the base; the Enum declares "low" first.
     assert result.names == ["(Intercept)", "fmed", "fhigh"]
-    assert result.beta[0] == pytest.approx(1.05, abs=1e-6)  # mean of "low"
+    assert result.beta[0] == exact(1.05)  # mean of "low"
 
 
 def test_pyarrow_multi_chunk_dictionary_column_with_different_dictionaries():
@@ -88,9 +89,9 @@ def test_pyarrow_multi_chunk_dictionary_column_with_different_dictionaries():
     assert t.column("f").num_chunks == 2
     result = glmm.fit(t, "y ~ f")
     assert result.names == ["(Intercept)", "fmed", "fhigh"]
-    assert result.beta[0] == pytest.approx(1.05, abs=1e-6)  # mean of "low"
-    assert result.beta[1] == pytest.approx(1.0, abs=1e-6)  # med - low
-    assert result.beta[2] == pytest.approx(2.0, abs=1e-6)  # high - low
+    assert result.beta[0] == exact(1.05)  # mean of "low"
+    assert result.beta[1] == exact(1.0)  # med - low
+    assert result.beta[2] == exact(2.0)  # high - low
 
 
 @pytest.mark.parametrize("null_encoding", ["mask", "encode"])
@@ -115,7 +116,7 @@ def test_declared_level_order_sets_the_reference_level():
     result = glmm.fit(data, "y ~ f")
     # Base is "low", so the dummies are the other two IN THE DECLARED ORDER.
     assert result.names == ["(Intercept)", "fmed", "fhigh"]
-    assert result.beta[0] == pytest.approx(1.05, abs=1e-6)  # mean of "low"
+    assert result.beta[0] == exact(1.05)  # mean of "low"
 
 
 def test_relabelled_and_unused_levels_give_the_same_fit():
@@ -148,11 +149,15 @@ def test_relabelled_and_unused_levels_give_the_same_fit():
     rev = glmm.fit(
         {"y": y, "x": x, "f": factor(f, ["p", "q", "r"]), "g": factor(g, g_used)}, formula
     )
-    np.testing.assert_allclose(rev.fitted, ref.fitted, rtol=1e-5)
-    np.testing.assert_allclose(rev.loglik, ref.loglik, rtol=1e-5)
-    np.testing.assert_allclose(rev.deviance, ref.deviance, rtol=1e-5)
+    # Fitted values are predictions, banded on the population SE: two glmm fits
+    # of one model.
+    se = ref.predict(re_form="NA", se_fit=True)["se_fit"]
+    z = np.max(np.abs(np.asarray(rev.fitted) - np.asarray(ref.fitted)) / se)
+    assert z <= SE_FRAC_OWN, f"fitted values {z:.3g} SE apart, band {SE_FRAC_OWN} SE"
+    assert_dev_close(-2 * rev.loglik, -2 * ref.loglik)
+    assert_dev_close(rev.deviance, ref.deviance)
     for a, b in zip(rev.varcorr, ref.varcorr, strict=True):
-        np.testing.assert_allclose(a, b, rtol=1e-5)
+        assert a == no_se(b)
     assert rev.ranef_levels == ref.ranef_levels
     assert rev.names[:4] == ["(Intercept)", "x", "fq", "fp"]
 
@@ -162,7 +167,7 @@ def test_plain_string_column_still_sorts_lexicographically():
     # the base; this is the pre-existing behavior, preserved as a DEFAULT.
     result = glmm.fit({"y": _Y, "f": _LABELS}, "y ~ f")
     assert result.names == ["(Intercept)", "flow", "fmed"]
-    assert result.beta[0] == pytest.approx(3.05, abs=1e-6)  # mean of "high"
+    assert result.beta[0] == exact(3.05)  # mean of "high"
 
 
 # Columns of 6 and 66 rows: `glmm.fit` reads a short list row by row and a long
@@ -241,7 +246,7 @@ def test_pandas_categorical_round_trips():
     )
     result = glmm.fit(df, "y ~ f")
     assert result.names == ["(Intercept)", "fmed", "fhigh"]
-    assert result.beta[0] == pytest.approx(1.05, abs=1e-6)
+    assert result.beta[0] == exact(1.05)
 
     # The same frame with a plain object dtype has no declared order -> sorted.
     df2 = pd.DataFrame({"y": _Y, "f": _LABELS})
@@ -297,7 +302,7 @@ def test_mixed_object_column_reads_each_value_through_str(reps):
     y = [1.0, 2.0, 3.0, 4.0, 1.1, 2.1, 3.1, 4.1] * reps
     result = glmm.fit({"y": y, "f": f}, "y ~ f")
     assert result.names == ["(Intercept)", "fTrue", "fa", "fb"]
-    assert result.beta[0] == pytest.approx(2.05, abs=1e-6)  # mean of "1"
+    assert result.beta[0] == exact(2.05)  # mean of "1"
 
 
 @_REPS
@@ -305,7 +310,7 @@ def test_str_and_numpy_str_with_equal_values_are_one_level(reps):
     labels = [np.str_(v) if i % 2 else v for i, v in enumerate(_LABELS * reps)]
     result = glmm.fit({"y": _Y * reps, "f": labels}, "y ~ f")
     assert result.names == ["(Intercept)", "flow", "fmed"]
-    assert result.beta[0] == pytest.approx(3.05, abs=1e-6)  # mean of "high"
+    assert result.beta[0] == exact(3.05)  # mean of "high"
 
 
 @_REPS
@@ -346,8 +351,8 @@ def test_vcov_matches_se_and_is_symmetric():
     result = glmm.fit({"y": _Y, "f": _LABELS}, "y ~ f")
     p = len(result.beta)
     assert result.vcov.shape == (p, p)
-    assert np.allclose(np.sqrt(np.diag(result.vcov)), result.se)
-    assert np.allclose(result.vcov, result.vcov.T)
+    assert np.sqrt(np.diag(result.vcov)) == exact(result.se)
+    assert result.vcov == exact(result.vcov.T)
 
 
 # A bool column crosses as a factor with levels FALSE/TRUE, lme4's own coding

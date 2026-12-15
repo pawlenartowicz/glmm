@@ -638,8 +638,7 @@ cat(sprintf("wrote %-12s  %3d rows x %d cols\n", "sim_binomial_slope2", nrow(d_b
 # lme4 sits at 2-2.5e-3 REGARDLESS of seed (checked 7 seeds) -- confirmed by a
 # zero-offset control (same design, log_exposure forced to 0) that collapses
 # the gap to ~1e-5, so the wide, non-trivial offset column genuinely raises
-# the single-step-FD-vs-numDeriv noise floor here (the same method-floor
-# effect documented for TOL$stddev_se_rel), not a data-generation fluke. Also
+# the single-step-FD-vs-numDeriv noise floor here, not a data-generation fluke. Also
 # not fixable by picking a lucky seed at per=20 -- the gap is seed-independent
 # to within a factor of 2. per=80 (n=2400) pushes the same gap down to
 # 6-8e-4 (checked 4 seeds), comfortably under se_hessian_rel=1e-3 with margin,

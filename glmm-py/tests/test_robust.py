@@ -10,6 +10,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+from bands import EXACT_REL, NO_SE_REL, exact
 
 import glmm
 
@@ -48,23 +49,24 @@ def _rel(got, want):
 
 def test_cr2_matches_club_sandwich_on_an_nlme_fit():
     # One cell, for the wiring: clubSandwich on nlme's lme at the
-    # reference's power, to 1e-7. The kernel's tests cover every cell.
+    # reference's power. Both sides fit the LMM by their own search. The
+    # kernel's tests cover every cell.
     g = _golden("cr2_lme_ri_estimated_s10")
     m = _fit("cr2_ri_s10", _RI, weight_power=g["delta"], se_type="robust", reml=True)
     assert m.se_type == "robust"
-    assert _rel(m.se, g["se"]) < 1e-7
-    assert _rel(m.coef_df, g["df"]) < 1e-7
+    assert _rel(m.se, g["se"]) < NO_SE_REL
+    assert _rel(m.coef_df, g["df"]) < NO_SE_REL
 
 
 def test_claimed_weights_with_robust_se_are_hc2():
     # One cell: HC2 and the Bell-McCaffrey df against clubSandwich on
-    # lm, to 1e-10.
+    # lm, a closed form.
     g = _golden("hc2_n20")
     m = _fit("hc2_n20", _WLS, weight_power=1, se_type="robust")
     assert (m.se_type, m.df_method, m.weight_power) == ("robust", "bell_mccaffrey", 1.0)
-    assert _rel(m.se, g["se"]) < 1e-10
-    assert _rel(m.coef_df, g["df"]) < 1e-10
-    np.testing.assert_allclose(m.vcov, g["vcov"], rtol=1e-10)
+    assert _rel(m.se, g["se"]) < EXACT_REL
+    assert _rel(m.coef_df, g["df"]) < EXACT_REL
+    assert m.vcov == exact(np.asarray(g["vcov"]))
 
 
 def test_the_default_se_type():
@@ -137,23 +139,23 @@ def test_contrast_test_and_pairwise_read_the_robust_pieces():
         with warnings.catch_warnings():
             warnings.simplefilter("error")
             t = m.contrast_test(e[x1])
-        assert t["F value"][0] == pytest.approx((m.beta[x1] / m.se[x1]) ** 2, rel=1e-12)
-        assert t["DenDF"][0] == pytest.approx(m.coef_df[x1], rel=1e-12)
+        assert t["F value"][0] == exact((m.beta[x1] / m.se[x1]) ** 2)
+        assert t["DenDF"][0] == exact(m.coef_df[x1])
         with pytest.warns(glmm.RobustDfSmallWarning, match="robust degrees of freedom are below 4"):
             t = m.contrast_test(e[x2])
-        assert m.coef_df[x2] < 4 and t["DenDF"][0] == pytest.approx(m.coef_df[x2], rel=1e-12)
+        assert m.coef_df[x2] < 4 and t["DenDF"][0] == exact(m.coef_df[x2])
         with warnings.catch_warnings():
             warnings.simplefilter("ignore", glmm.RobustDfSmallWarning)
             pw = glmm.pairwise(m, "f", adjust="none")
             for i, L in enumerate((-e[f1], -e[f2], e[f1] - e[f2])):
                 t = m.contrast_test(L)
-                assert pw["t.ratio"][i] ** 2 == pytest.approx(t["F value"][0], rel=1e-12)
-                assert pw["df"][i] == pytest.approx(t["DenDF"][0], rel=1e-12)
+                assert pw["t.ratio"][i] ** 2 == exact(t["F value"][0])
+                assert pw["df"][i] == exact(t["DenDF"][0])
     with pytest.warns(glmm.ModelBasedJointTestWarning, match="model-based standard errors"):
         joint = robust.contrast_test(e[[x1, x2]])
     want = model.contrast_test(e[[x1, x2]])
-    assert joint["F value"][0] == pytest.approx(want["F value"][0], rel=1e-12)
-    assert joint["DenDF"][0] == pytest.approx(want["DenDF"][0], rel=1e-12)
+    assert joint["F value"][0] == exact(want["F value"][0])
+    assert joint["DenDF"][0] == exact(want["DenDF"][0])
     # anova() heading: the one-df rows on the robust df, f's row model-based;
     # on WLS every row is one df.
     wls = _fit("hc2_n20", _WLS, weight_power=1, se_type="robust")
@@ -184,7 +186,7 @@ def test_robust_comparisons_and_predictions_warn():
     assert np.isnan(pw["SE"][[0, 2]]).all() and np.isfinite(pw["SE"][1])
     with pytest.warns(glmm.PredictSeModelBasedWarning, match="model-based, not robust"):
         got = m.predict(se_fit=True)
-    np.testing.assert_allclose(got["se_fit"], model.predict(se_fit=True)["se_fit"], rtol=1e-12)
+    assert got["se_fit"] == exact(model.predict(se_fit=True)["se_fit"])
     with warnings.catch_warnings():
         warnings.simplefilter("error")
         m.predict()

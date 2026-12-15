@@ -1,6 +1,6 @@
 [package]
 name = "glmm"
-version = "0.9.4"
+version = "0.10.0"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
@@ -91,20 +91,23 @@ parallel = ["dep:rayon"]
 
 [dependencies]
 # Validation-stable numerics depend on these crates; `Cargo.lock` holds the
-# validated versions, and moving either in the lockfile re-runs validation.
-bobyqa = "0.3.2"   # `Bobyqa::minimize_with_radius` (the radius-tied stage-1 tolerance), `Config::prima_parity`
+# validated versions, and moving any of them in the lockfile re-runs validation.
+bobyqa = "0.4"     # `Bobyqa::minimize_with_radius` (the radius-tied stage-1 tolerance), `Config::prima_parity`
 pulp = "0.22.2"
+# Defaults off: only `sparse-linalg` is used, and cargo would force faer's
+# `rayon`, `rand` and `npy` on every crate that depends on this one.
+faer = { version = "0.24", default-features = false, features = ["std", "sparse-linalg"] }
 # Formula-parser only (`src/formula/parse.rs`); optional so the default-off kernel
 # never links it. Its MSRV (1.65) clears this crate's 1.85 floor.
 regex = { version = "1", optional = true }
-# p-value tails (`dist`) and the Philox stream (`rng`, through `rand_philox`):
-# they feed validated p-values and pinned Monte Carlo values. Caret on purpose,
-# floor 0.3.0 (the studentized range of the Tukey adjustment; its `rng` resolves
-# `rand_philox` 0.2); a release that moves those values gets the values re-pinned
-# (not the crate version), with a provenance line naming both crate versions,
-# never absorbed by widening a band. Unconditional;
-# its MSRV (1.85) matches this crate's floor.
-commonstats = { version = "0.3", default-features = false, features = ["dist", "rng"] }
+# p-value tails (`dist`) and the Philox stream (always compiled, through
+# `rand_philox`): they feed validated p-values and pinned Monte Carlo values.
+# Caret on purpose, floor 0.4.1; a release that moves those values gets the
+# values re-pinned (not the crate version), with a provenance line naming both
+# crate versions, never absorbed by widening a band. `bit-parity` keeps its
+# float math on `libm` even if a dependent turns on commonstats' `std`, so the
+# pins hold on every target. Unconditional; its MSRV (1.85) matches this crate's floor.
+commonstats = { version = "0.4.1", default-features = false, features = ["dist", "bit-parity"] }
 # The draws of `Simulator` (and the Monte Carlo tier's inverse links):
 # `libm::exp` gives the same last bit on every platform, where `f64::exp`
 # follows the platform's libm. Adds no package: `commonstats` already brings
@@ -112,11 +115,7 @@ commonstats = { version = "0.3", default-features = false, features = ["dist", "
 libm = "0.2.16"
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-faer = "0.24"
 rayon = { version = "1", optional = true }
-
-[target.'cfg(target_arch = "wasm32")'.dependencies]
-faer = { version = "0.24", default-features = false, features = ["std", "sparse-linalg"] }
 
 [dev-dependencies]
 serde      = { version = "1", features = ["derive"] }

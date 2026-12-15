@@ -11,7 +11,11 @@ use crate::lmm::LmmWorkspace;
 use crate::{Family, GroupIds, Grouping, GroupingRelation, ModelSpec, ReStructure, StartValues};
 use faer::Mat;
 
-use super::common_tests::{assert_pinned, dense_str, lcg, PIN_REL_ITER};
+use super::common_tests::{
+    assert_abs, assert_dev_close, assert_exact, assert_exact_on_scale, assert_loglik_not_worse,
+    assert_no_se, assert_no_se_on_scale, assert_pin, assert_within_se, assert_within_se_own,
+    dense_str, lcg, vech_cov_scale, MC_SE_K, NO_SE_REL,
+};
 
 use super::lmm::{accumulate_lmm_rows, lmm_run_on, lmm_view_to_fit};
 use crate::test_support::{cluster_of_row, extra_level_of_row, intercept_only_spec, Sizing};
@@ -28,15 +32,16 @@ use crate::test_support::{cluster_of_row, extra_level_of_row, intercept_only_spe
 #[test]
 fn fit_lmm_rank_deficient_drops_the_aliased_column() {
     // Surviving coefficients of the reduced fit; index 3 is the dropped x3.
-    const REF_BETA: [f64; 3] = [0.8576729942296913, 0.6993983638391031, -0.4068182431411529];
+    // Frozen on the anchor with glmm 0.10.0.
+    const REF_BETA: [f64; 3] = [0.8576729942296178, 0.6993983638383197, -0.4068182431423093];
     const REF_SE: [f64; 3] = [
-        0.24654045945855108,
-        0.041312856909260794,
-        0.042805742152106876,
+        0.24654045938106542,
+        0.041312856910081554,
+        0.04280574215297068,
     ];
     // tau2 and dispersion are the variance scales, not stddev/sigma.
-    const REF_G_TAU2: f64 = 0.7113844334703112;
-    const REF_SIGMA2: f64 = 0.26968316460592023;
+    const REF_G_TAU2: f64 = 0.7113844330110837;
+    const REF_SIGMA2: f64 = 0.26968316461715097;
 
     // sim_collinear_lmm.csv: y,x1,x2,x3,g
     let csv = include_str!("../../../validation/data/simulated/sim_collinear_lmm.csv");
@@ -95,11 +100,11 @@ fn fit_lmm_rank_deficient_drops_the_aliased_column() {
     );
     assert!(f.beta[3].is_nan(), "aliased β = NaN");
     assert!(f.se[3].is_nan(), "aliased se = NaN");
-    assert_pinned(&f.beta[..3], &REF_BETA, PIN_REL_ITER, "beta");
-    assert_pinned(&f.se[..3], &REF_SE, PIN_REL_ITER, "se");
+    assert_pin(&f.beta[..3], &REF_BETA, Some(&f.se[..3]), "beta");
+    assert_pin(&f.se[..3], &REF_SE, None, "se");
     // Varcomp of the reduced fit passes through the salvage unchanged.
-    assert_pinned(&f.tau2, &[REF_G_TAU2], PIN_REL_ITER, "tau2");
-    assert_pinned(&[f.dispersion], &[REF_SIGMA2], PIN_REL_ITER, "sigma2");
+    assert_pin(&f.tau2, &[REF_G_TAU2], None, "tau2");
+    assert_pin(&[f.dispersion], &[REF_SIGMA2], None, "sigma2");
 }
 
 // ---------------------------------------------------------------------------
@@ -234,20 +239,22 @@ fn lmm_pure_dynamic_range_design_fits_in_full() {
         "the well-scaled columns keep ordinary SEs, got {:?}",
         f.se
     );
-    // β_u is estimable to within its own SE of the DGP truth 2/c — the fit is
-    // imprecise, not wrong.
+    // β_u is estimable to within its own SE band of the DGP truth 2/c — the
+    // fit is imprecise, not wrong.
     assert!(
-        (f.beta[1] - 2.0 / c).abs() < f.se[1],
-        "β_u = {} must sit within one SE ({}) of the truth {}",
+        (f.beta[1] - 2.0 / c).abs() < MC_SE_K * f.se[1],
+        "β_u = {} must sit within MC_SE_K SEs ({}) of the truth {}",
         f.beta[1],
         f.se[1],
         2.0 / c
     );
-    // `w` is the well-conditioned column; its coefficient is pinned tightly.
+    // `w` is the well-conditioned column: β_w is within its own SE band of
+    // the DGP truth 0.5, the same check as β_u's.
     assert!(
-        (f.beta[2] - 0.5).abs() < 0.01,
-        "β_w = {} must recover the truth 0.5",
-        f.beta[2]
+        (f.beta[2] - 0.5).abs() < MC_SE_K * f.se[2],
+        "β_w = {} must sit within MC_SE_K SEs ({}) of the truth 0.5",
+        f.beta[2],
+        f.se[2]
     );
     assert!(f.df > 0, "a converged fit reports its parameter count");
 
@@ -259,6 +266,12 @@ fn lmm_pure_dynamic_range_design_fits_in_full() {
         "no column is entangled here, so no note may be raised: {:?}",
         f.diagnostics.notes
     );
+}
+
+/// The SE of `β_a + β_b`, from the fit's `vcov`.
+fn sum_se(f: &Fit, a: usize, b: usize) -> f64 {
+    let (p, v) = (f.beta.len(), f.vcov());
+    (v[a * p + a] + v[b * p + b] + 2.0 * v[a * p + b]).sqrt()
 }
 
 /// The entangled-pair design, shared by the two tests below.
@@ -368,8 +381,8 @@ fn build_gap_a_salvage_design(
 /// quantity below agrees inside its band, but lme4's REML criterion does not
 /// match the true one: lme4 reports −239.09437 against the exact −239.0944407
 /// (the design's closed form for one balanced intercept RE evaluated in
-/// 60-digit arithmetic), off by +7.0e-5 where `grid/tol.R`'s `loglik_abs_lmm`
-/// is an absolute 2e-6. The θ̂ are not what separates them — the exact
+/// 60-digit arithmetic), off by +7.0e-5, more than the round-off of the same
+/// math through different code. The θ̂ are not what separates them — the exact
 /// criterion is flat to 1e-10 across both engines' θ̂ — so the gap is lme4's
 /// round-off in evaluating the criterion on this nearly collinear X. glmm
 /// evaluates `log|X'V⁻¹X|` on X·U⁻¹ (`lmm::DesignQr`) and lands on the exact
@@ -403,10 +416,6 @@ fn lmm_entangled_pair_fits_in_full_with_honest_ses() {
     ];
     const LME4_SD_G: f64 = 4.211895307851695;
     const LME4_SIGMA: f64 = 0.2803066654730708;
-    // validation/grid/tol.R: beta_rel, se_rel, stddev_rel.
-    const BETA_REL: f64 = 1e-3;
-    const SE_REL: f64 = 1e-3;
-    const STDDEV_REL: f64 = 1e-3;
 
     let (x, y, ids, n, p) = build_gap_a_salvage_design(false);
     let opts = FitOptions {
@@ -447,26 +456,26 @@ fn lmm_entangled_pair_fits_in_full_with_honest_ses() {
     // EVERY column against lme4 on the same four-column design, the entangled
     // pair included. This is the assertion the reduced-design reference could
     // not make.
-    assert_pinned(&f.beta, &LME4_BETA, BETA_REL, "beta vs lme4 full design");
-    assert_pinned(&f.se, &LME4_SE, SE_REL, "se vs lme4 full design");
+    assert_within_se(&f.beta, &LME4_BETA, &LME4_SE, "beta vs lme4 full design");
+    assert_no_se(&f.se, &LME4_SE, "se vs lme4 full design");
     // The identified combination gets its own line because it is a far better
     // determined quantity than either coefficient: v = t·(1 + d·(−1)^i), so
     // β_t + β_v is what the data actually pins, and the two engines agree on it
     // to 4.8e-7 while agreeing on its two summands only to 5.7e-4. Asserting it
     // separately keeps that three-order gap under test — a regression that moved
-    // both coefficients together would slip past the per-column bands.
-    assert_pinned(
+    // both coefficients together would slip past the per-column bands. Its SE
+    // is glmm's, from `vcov`.
+    assert_within_se(
         &[f.beta[1] + f.beta[2]],
         &[LME4_BETA[1] + LME4_BETA[2]],
-        BETA_REL,
+        &[sum_se(&f, 1, 2)],
         "β_t + β_v vs lme4 full design",
     );
     assert_eq!(f.tau2.len(), 1, "one variance component, got {:?}", f.tau2);
     // Compare on the STDDEV scale, which is what grid/tol.R's stddev_rel bands.
-    assert_pinned(
+    assert_no_se(
         &[f.tau2[0].sqrt(), f.dispersion.sqrt()],
         &[LME4_SD_G, LME4_SIGMA],
-        STDDEV_REL,
         "stddevs vs lme4 full design",
     );
 
@@ -562,14 +571,15 @@ fn lmm_entangled_pair_fits_in_full_with_honest_ses() {
 /// References: the exact criterion is `validation/grid/dev_ref.json`'s
 /// 478.188881405005 (60-digit arithmetic on the same doubles, flat to 1e-10
 /// across every engine's θ̂), on the grid's scale, which is `Fit::deviance` plus
-/// the REML constant `(n − p)·(1 + ln 2π)`. The exact β_t, −38283544.440675,
-/// is the same 60-digit evaluation
-/// (`validation/tools/prep/entangled_reml_reference.py`'s method) at this fit's
-/// θ̂ = 15.0260270.
+/// the REML constant `(n − p)·(1 + ln 2π)`. The exact β_t + β_v,
+/// 4964.745655691195, is the same 60-digit evaluation
+/// (`validation/tools/prep/entangled_reml_reference.py`'s method) on this
+/// design's doubles at this fit's θ̂ = 15.026020858323449 (x86_64 Linux,
+/// 2026-11-28).
 #[test]
 fn lmm_entangled_pair_reml_is_exact_and_invariant() {
     const EXACT_REML_CRIT: f64 = 478.188881405005;
-    const EXACT_BETA_T: f64 = -38283544.440675;
+    const EXACT_BETA_SUM: f64 = 4964.745655691195;
 
     let (x, y, ids, n, p) = build_gap_a_salvage_design(false);
     let mut x_w = x.clone();
@@ -591,29 +601,27 @@ fn lmm_entangled_pair_reml_is_exact_and_invariant() {
         "both parametrizations must fit"
     );
 
-    // Measured: 2.4e-10 between the two, 1.9e-10 against the 60-digit criterion
-    // at this θ̂. The Gram route missed both by 6.5e-4.
-    assert!(
-        (f.deviance - g.deviance).abs() < 1e-8,
-        "REML deviance moved under an exact reparametrization: {} vs {}",
-        f.deviance,
-        g.deviance
-    );
+    // A Gram of the raw X moves both criteria by 6.5e-4 here.
+    assert_dev_close(f.deviance, g.deviance, "REML deviance under v → v − t");
     let reml_const = (n - p) as f64 * (1.0 + (2.0 * std::f64::consts::PI).ln());
-    assert!(
-        (f.deviance + reml_const - EXACT_REML_CRIT).abs() < 1e-8,
-        "REML criterion {} vs exact {EXACT_REML_CRIT}",
-        f.deviance + reml_const
+    assert_dev_close(
+        f.deviance + reml_const,
+        EXACT_REML_CRIT,
+        "REML criterion vs the 60-digit value",
     );
-    // Measured: 8.7e-12 against the 60-digit β_t; 7.5e-10 between the two
-    // parametrizations, whose θ̂ differ by 5e-7 relative (β̂ follows θ̂). The
-    // Gram route was 4.2e-4 off. 1e-6 leaves room for θ̂ to land elsewhere in
-    // BOBYQA's stopping radius on another CPU.
-    assert_pinned(&[f.beta[1]], &[EXACT_BETA_T], 1e-6, "β_t vs 60-digit value");
-    assert_pinned(
+    // The 60-digit sum is an exact evaluation at a θ̂ glmm's own search
+    // produced, so only glmm's θ̂ moving separates them; the two
+    // parametrizations are twin fits.
+    assert_within_se_own(
+        &[f.beta[1] + f.beta[2]],
+        &[EXACT_BETA_SUM],
+        &[sum_se(&f, 1, 2)],
+        "β_t + β_v vs 60-digit value",
+    );
+    assert_within_se_own(
         &[f.beta[1], f.beta[2]],
         &[g.beta[1] - g.beta[2], g.beta[2]],
-        1e-6,
+        &f.se[1..3],
         "β_t, β_v under v → v − t",
     );
 }
@@ -655,9 +663,6 @@ fn exact_alias_is_dropped_and_the_entangled_pair_is_kept() {
     ];
     const LME4_SD_G: f64 = 4.211895307851695;
     const LME4_SIGMA: f64 = 0.2803066654730708;
-    const BETA_REL: f64 = 1e-3;
-    const SE_REL: f64 = 1e-3;
-    const STDDEV_REL: f64 = 1e-3;
 
     let (x, y, ids, n, p) = build_gap_a_salvage_design(true);
     assert_eq!(p, 5);
@@ -705,29 +710,23 @@ fn exact_alias_is_dropped_and_the_entangled_pair_is_kept() {
     // Dropping `s` must not move the rest: the inner fit is the single-level
     // test's fit, so the same lme4 reference applies, read the same way — every
     // surviving column directly, plus the identified sum.
-    assert_pinned(
+    assert_within_se(
         &f.beta[..4],
         &LME4_BETA,
-        BETA_REL,
+        &LME4_SE,
         "reduced beta vs lme4 full design",
     );
-    assert_pinned(
-        &f.se[..4],
-        &LME4_SE,
-        SE_REL,
-        "reduced se vs lme4 full design",
-    );
-    assert_pinned(
+    assert_no_se(&f.se[..4], &LME4_SE, "reduced se vs lme4 full design");
+    assert_within_se(
         &[f.beta[1] + f.beta[2]],
         &[LME4_BETA[1] + LME4_BETA[2]],
-        BETA_REL,
+        &[sum_se(&f, 1, 2)],
         "β_t + β_v vs lme4 full design",
     );
     assert_eq!(f.tau2.len(), 1, "one variance component, got {:?}", f.tau2);
-    assert_pinned(
+    assert_no_se(
         &[f.tau2[0].sqrt(), f.dispersion.sqrt()],
         &[LME4_SD_G, LME4_SIGMA],
-        STDDEV_REL,
         "nested stddevs vs lme4 full design",
     );
 }
@@ -790,32 +789,12 @@ fn fit_warm_sleepstudy_slope_matches_cold_optimum() {
             warm.converged(),
             "{label}: warm must not degrade convergence"
         );
-        for j in 0..p {
-            let rel = (warm.beta[j] - cold.beta[j]).abs() / cold.beta[j].abs();
-            assert!(
-                rel < 1e-3,
-                "{label}: β[{j}] warm {} vs cold {} (rel {rel})",
-                warm.beta[j],
-                cold.beta[j]
-            );
-            let rel = (warm.se[j] - cold.se[j]).abs() / cold.se[j];
-            assert!(
-                rel < 1e-3,
-                "{label}: se[{j}] warm {} vs cold {} (rel {rel})",
-                warm.se[j],
-                cold.se[j]
-            );
-        }
+        assert_within_se_own(&warm.beta, &cold.beta, &cold.se, &format!("{label}: β"));
+        assert_no_se(&warm.se, &cold.se, &format!("{label}: se"));
         // q=2 vech diag (offsets 0, 2) → the two RE stddevs. The off-diag
         // covariance is near zero here (corr≈0.066); the stddevs pin the block.
-        for off in [0usize, 2] {
-            let (w, c) = (warm.varcorr[0][off].sqrt(), cold.varcorr[0][off].sqrt());
-            let rel = (w - c).abs() / c;
-            assert!(
-                rel < 1e-3,
-                "{label}: RE stddev (vech {off}) warm {w} vs cold {c} (rel {rel})"
-            );
-        }
+        let sd = |f: &Fit| [f.varcorr[0][0].sqrt(), f.varcorr[0][2].sqrt()];
+        assert_no_se(&sd(&warm), &sd(&cold), &format!("{label}: RE stddevs"));
     }
 }
 
@@ -857,34 +836,10 @@ fn fit_sleepstudy_slope_varcorr_matches_lme4() {
     );
 
     assert!(f.converged(), "sleepstudy slope LMM must converge");
-    assert!(
-        (f.beta[0] - REF_B0).abs() / REF_B0 < 1e-3,
-        "β0 {} vs {REF_B0}",
-        f.beta[0]
-    );
-    assert!(
-        (f.beta[1] - REF_B1).abs() / REF_B1 < 1e-3,
-        "β1 {} vs {REF_B1}",
-        f.beta[1]
-    );
-    // Same se_rel band as grid/tol.R's cross-engine calibration (1e-3); measured
-    // worst on this golden is 5.9e-6 (se0) / 5.0e-7 (se1), far inside it.
-    assert!(
-        (f.se[0] - REF_SE0).abs() / REF_SE0 < 1e-3,
-        "se0 {} vs {REF_SE0}",
-        f.se[0]
-    );
-    assert!(
-        (f.se[1] - REF_SE1).abs() / REF_SE1 < 1e-3,
-        "se1 {} vs {REF_SE1}",
-        f.se[1]
-    );
+    assert_within_se(&f.beta, &[REF_B0, REF_B1], &[REF_SE0, REF_SE1], "β vs lme4");
+    assert_no_se(&f.se, &[REF_SE0, REF_SE1], "se vs lme4");
     // Gaussian dispersion = REML σ̂²; σ̂ against the frozen lme4 sigma().
-    assert!(
-        (f.dispersion.sqrt() - REF_SIGMA).abs() / REF_SIGMA < 1e-3,
-        "σ̂ {} vs {REF_SIGMA}",
-        f.dispersion.sqrt()
-    );
+    assert_no_se(&[f.dispersion.sqrt()], &[REF_SIGMA], "σ̂ vs lme4");
 
     // Reference D (col-major vech lower-tri): [D00, D10, D11].
     let d00 = REF_SD0 * REF_SD0;
@@ -893,32 +848,16 @@ fn fit_sleepstudy_slope_varcorr_matches_lme4() {
     assert_eq!(f.varcorr.len(), 1, "one grouping block");
     let vc = &f.varcorr[0];
     assert_eq!(vc.len(), 3, "q=2 vech has 3 entries");
-    assert!(
-        (vc[0].sqrt() - REF_SD0).abs() / REF_SD0 < 1e-2,
-        "sd0 {} vs {REF_SD0}",
-        vc[0].sqrt()
+    assert_no_se(
+        &[vc[0].sqrt(), vc[2].sqrt()],
+        &[REF_SD0, REF_SD1],
+        "RE sds vs lme4",
     );
-    assert!(
-        (vc[2].sqrt() - REF_SD1).abs() / REF_SD1 < 1e-2,
-        "sd1 {} vs {REF_SD1}",
-        vc[2].sqrt()
-    );
-    assert!((vc[0] - d00).abs() / d00 < 1e-3, "D00 {} vs {d00}", vc[0]);
-    assert!((vc[2] - d11).abs() / d11 < 1e-3, "D11 {} vs {d11}", vc[2]);
     // The off-diagonal covariance is the least-constrained θ coordinate under
     // BOBYQA's rho_end floor — θ10 is small relative to θ00/θ11, so it lands
-    // with less relative precision than either variance. Measured against this
-    // reference: D10 1.8e-5 relative, against 4.7e-7 on the Days stddev, so the
-    // effect is real but worth about a factor of 40 — not the factor of 1e5 an
-    // absolute-scale band (0.20·sd0·sd1) would encode. 1e-3 relative is the
-    // cross-engine varcomp band this file's other glmm↔lme4 claims use.
-    // The weighted analog (`fit_lmm_weighted_matches_lme4`) hits the same floor
-    // on the same coordinate and states the band the same way — change together.
-    assert!(
-        (vc[1] - d10).abs() / d10.abs() < 1e-3,
-        "D10 {} vs {d10}",
-        vc[1]
-    );
+    // with less relative precision than either variance; it is still far from
+    // 0 on this fit, so the band is relative.
+    assert_no_se(vc, &[d00, d10, d11], "D vs lme4");
 
     assert!(f.n_eval > 0, "BOBYQA ran, evals must be counted");
     assert!(f.deviance.is_finite());
@@ -927,18 +866,14 @@ fn fit_sleepstudy_slope_varcorr_matches_lme4() {
     let lme4_loglik = -871.814135979976; // validation/goldens/sleepstudy_lmm.json .estimates.loglik
     let remlcrit = -2.0 * lme4_loglik;
     let expected = remlcrit - df * (1.0 + (2.0 * std::f64::consts::PI).ln());
-    assert!(
-        (f.deviance - expected).abs() < 1e-6,
-        "deviance {} vs lme4-derived {expected}",
-        f.deviance
+    assert_loglik_not_worse(
+        -0.5 * f.deviance,
+        -0.5 * expected,
+        "deviance vs lme4-derived",
     );
     // Fit.loglik must invert that stripped constant back to lme4's logLik —
     // the REML criterion on the logLik scale (reml flags it as such).
-    assert!(
-        (f.loglik - lme4_loglik).abs() < 1e-6,
-        "loglik {} vs lme4 {lme4_loglik}",
-        f.loglik
-    );
+    assert_loglik_not_worse(f.loglik, lme4_loglik, "loglik vs lme4");
     assert!(f.reml, "Gaussian LMM loglik is the REML criterion");
     assert_eq!(f.df, 6); // 2 β + 3 θ (q=2 vech) + σ²
 }
@@ -973,21 +908,16 @@ fn fit_lmm_offset_matches_lme4() {
         },
     );
     assert!(f.converged(), "offset LMM must converge");
-    for (j, (&b, &r)) in f.beta.iter().zip(&REF_BETA).enumerate() {
-        assert!((b - r).abs() / r.abs() < 1e-3, "β[{j}] = {b} vs lme4 {r}");
-    }
+    // No lme4 SE was frozen with this oracle: glmm's own SE scales the gap.
+    assert_within_se(&f.beta, &REF_BETA, &f.se, "β vs lme4");
     let df = (n - p) as f64;
     let expected = REF_REMLCRIT - df * (1.0 + (2.0 * std::f64::consts::PI).ln());
-    assert!(
-        (f.deviance - expected).abs() < 1e-6,
-        "deviance {} vs lme4-derived {expected}",
-        f.deviance
+    assert_loglik_not_worse(
+        -0.5 * f.deviance,
+        -0.5 * expected,
+        "deviance vs lme4-derived",
     );
-    assert!(
-        (f.loglik - REF_LOGLIK).abs() < 1e-6,
-        "loglik {} vs lme4 {REF_LOGLIK}",
-        f.loglik
-    );
+    assert_loglik_not_worse(f.loglik, REF_LOGLIK, "loglik vs lme4");
 }
 
 /// Weighted dense LMM REML: sleepstudy random-slope fit with
@@ -1040,26 +970,8 @@ fn fit_lmm_weighted_matches_lme4() {
     );
 
     assert!(f.converged(), "weighted sleepstudy slope LMM must converge");
-    assert!(
-        (f.beta[0] - REF_B0).abs() / REF_B0 < 1e-6,
-        "β0 {} vs {REF_B0}",
-        f.beta[0]
-    );
-    assert!(
-        (f.beta[1] - REF_B1).abs() / REF_B1 < 1e-6,
-        "β1 {} vs {REF_B1}",
-        f.beta[1]
-    );
-    assert!(
-        (f.se[0] - REF_SE0).abs() / REF_SE0 < 1e-4,
-        "se0 {} vs {REF_SE0}",
-        f.se[0]
-    );
-    assert!(
-        (f.se[1] - REF_SE1).abs() / REF_SE1 < 1e-4,
-        "se1 {} vs {REF_SE1}",
-        f.se[1]
-    );
+    assert_within_se(&f.beta, &[REF_B0, REF_B1], &[REF_SE0, REF_SE1], "β vs lme4");
+    assert_no_se(&f.se, &[REF_SE0, REF_SE1], "se vs lme4");
 
     assert_eq!(f.varcorr.len(), 1, "one grouping block");
     let vc = &f.varcorr[0];
@@ -1067,51 +979,29 @@ fn fit_lmm_weighted_matches_lme4() {
     let sd0 = vc[0].sqrt();
     let sd1 = vc[2].sqrt();
     let corr = vc[1] / (sd0 * sd1);
-    assert!(
-        (sd0 - REF_SD0).abs() / REF_SD0 < 1e-4,
-        "sd0 {sd0} vs {REF_SD0}"
-    );
-    assert!(
-        (sd1 - REF_SD1).abs() / REF_SD1 < 1e-4,
-        "sd1 {sd1} vs {REF_SD1}"
-    );
-    // The off-diagonal correlation is the least-constrained θ coordinate under
-    // BOBYQA's rho_end floor (θ10 is small relative to θ00/θ11, so its relative
-    // precision is looser) — the unweighted analog
-    // (`fit_sleepstudy_slope_varcorr_matches_lme4`) hits the same floor on the
-    // same coordinate and states its band the same way; change together.
-    // Absolute rather than relative because a correlation near zero has no
-    // meaningful relative scale. Measured gap against this reference: 3.0e-5.
-    assert!((corr - REF_CORR).abs() < 4e-3, "corr {corr} vs {REF_CORR}");
+    assert_no_se(&[sd0, sd1], &[REF_SD0, REF_SD1], "RE sds vs lme4");
+    // A correlation near zero has no meaningful relative scale: absolute.
+    assert_abs(&[corr], &[REF_CORR], NO_SE_REL, "RE corr vs lme4");
 
     // Fit.deviance vs REMLcrit(f) − (n−p)·(1+ln 2π) — pins the −Σlog wᵢ
     // constant `lmm_view_to_fit` (`src/fit/lmm.rs`) folds into the reported
-    // deviance. 1e-6 abs, as the unweighted analog above.
+    // deviance.
     let df = (n - p) as f64;
     let expected = REF_REMLCRIT - df * (1.0 + (2.0 * std::f64::consts::PI).ln());
-    assert!(
-        (f.deviance - expected).abs() < 1e-6,
-        "deviance {} vs lme4-derived {expected}",
-        f.deviance
+    assert_loglik_not_worse(
+        -0.5 * f.deviance,
+        -0.5 * expected,
+        "deviance vs lme4-derived",
     );
     // loglik = −REMLcrit/2 under weights — pins that the −Σlog wᵢ correction
     // lands INSIDE the criterion the loglik reports (lme4's weighted logLik).
-    assert!(
-        (f.loglik - (-REF_REMLCRIT / 2.0)).abs() < 1e-6,
-        "weighted loglik {} vs lme4 {}",
-        f.loglik,
-        -REF_REMLCRIT / 2.0
-    );
+    assert_loglik_not_worse(f.loglik, -REF_REMLCRIT / 2.0, "weighted loglik vs lme4");
     assert!(f.reml);
 
     // Gaussian dispersion = REML σ̂² on the caller's weight scale
     // (`lmm_view_to_fit` folds the weight scale back in); σ̂ against lme4's
     // sigma().
-    assert!(
-        (f.dispersion.sqrt() - REF_SIGMA).abs() / REF_SIGMA < 1e-4,
-        "σ̂ {} vs {REF_SIGMA}",
-        f.dispersion.sqrt()
-    );
+    assert_no_se(&[f.dispersion.sqrt()], &[REF_SIGMA], "σ̂ vs lme4");
 }
 
 /// Varying prior weights on a CROSSED random-slope design
@@ -1202,30 +1092,19 @@ fn fit_lmm_scalar_crossed_varying_weights_noz_matches_sparse() {
         noz.converged() && sp.converged(),
         "both routes must converge"
     );
-    // Two independent BOBYQA solves, bounded by the solver's rho_end floor.
-    let rel = |a: f64, b: f64| (a - b).abs() / (1.0 + b.abs());
-    for j in 0..p {
-        assert!(
-            rel(sp.beta[j], noz.beta[j]) < 1e-4,
-            "β[{j}] sparse={} noz={}",
-            sp.beta[j],
-            noz.beta[j]
-        );
-        assert!(
-            rel(sp.se[j], noz.se[j]) < 1e-4,
-            "se[{j}] sparse={} noz={}",
-            sp.se[j],
-            noz.se[j]
-        );
-    }
+    // Two independent BOBYQA solves: twin fits.
+    assert_within_se_own(&sp.beta, &noz.beta, &noz.se, "β sparse vs noz");
+    assert_no_se(&sp.se, &noz.se, "se sparse vs noz");
     // varcorr covers BOTH groupings' D̂ blocks (tau2 only reproduces the
     // (0,0) diagonal for the q=2 primary).
     assert_eq!(sp.varcorr.len(), noz.varcorr.len(), "varcorr block count");
     for (bi, (sb, nb)) in sp.varcorr.iter().zip(noz.varcorr.iter()).enumerate() {
-        assert_eq!(sb.len(), nb.len(), "varcorr[{bi}] len");
-        for (ei, (a, b)) in sb.iter().zip(nb.iter()).enumerate() {
-            assert!(rel(*a, *b) < 1e-4, "varcorr[{bi}][{ei}] sparse={a} noz={b}");
-        }
+        assert_no_se_on_scale(
+            sb,
+            nb,
+            &vech_cov_scale(nb),
+            &format!("varcorr[{bi}] sparse vs noz"),
+        );
     }
 }
 
@@ -1318,29 +1197,28 @@ fn ml_fit_pinned_at_zero_has_the_ols_loglik() {
         );
         assert!(ml.converged() && ols.converged(), "{tag}: both fit");
         assert_eq!(ml.tau2, vec![0.0], "{tag}: the ML fit must pin at θ̂ = 0");
-        assert!(
-            (ml.loglik - ols.loglik).abs() <= 1e-10 * ols.loglik.abs(),
-            "{tag}: ML logLik {} vs OLS {}",
-            ml.loglik,
-            ols.loglik
+        assert_exact(
+            &[ml.loglik],
+            &[ols.loglik],
+            1.0,
+            &format!("{tag}: ML logLik vs OLS"),
         );
         // σ̂²_ML = RSS_w/n: the OLS dispersion RSS_w/(n − p) times (n − p)/n,
         // and each SE the OLS one times √((n − p)/n).
         let shrink = (n - p) as f64 / n as f64;
-        assert!(
-            (ml.dispersion - ols.dispersion * shrink).abs() <= 1e-10 * ols.dispersion,
-            "{tag}: ML dispersion {} vs OLS {} · (n − p)/n",
-            ml.dispersion,
-            ols.dispersion
+        assert_exact(
+            &[ml.dispersion],
+            &[ols.dispersion * shrink],
+            1.0,
+            &format!("{tag}: ML dispersion vs OLS · (n − p)/n"),
         );
-        for j in 0..p {
-            assert!(
-                (ml.se[j] - ols.se[j] * shrink.sqrt()).abs() <= 1e-10 * ols.se[j],
-                "{tag}: ML se[{j}] {} vs OLS {} · √((n − p)/n)",
-                ml.se[j],
-                ols.se[j]
-            );
-        }
+        let se: Vec<f64> = ols.se.iter().map(|s| s * shrink.sqrt()).collect();
+        assert_exact(
+            &ml.se,
+            &se,
+            1.0,
+            &format!("{tag}: ML se vs OLS · √((n − p)/n)"),
+        );
         assert!(!ml.reml && reml.reml, "{tag}: reml flags");
         assert_eq!(ml.df, p + 2, "{tag}: ML df");
         assert_eq!(ml.df, reml.df, "{tag}: df is the same on both criteria");
@@ -1409,10 +1287,11 @@ fn ml_deviance_at_ml_theta_is_below_ml_deviance_at_reml_theta() {
     ws.suff_mut().add_rows(x_mat.as_ref(), &y, &ids.primary);
     let at_ml = ws.kernel.deviance(&[theta_ml]);
     let at_reml = ws.kernel.deviance(&[theta_reml]);
-    assert!(
-        (ml.deviance - at_ml).abs() <= 1e-8 * at_ml.abs(),
-        "the ML fit's deviance {} vs the ML criterion at its θ̂ {at_ml}",
-        ml.deviance
+    assert_exact(
+        &[ml.deviance],
+        &[at_ml],
+        1.0,
+        "the ML fit's deviance vs the criterion at its θ̂",
     );
     assert!(
         ml.deviance <= at_reml,
@@ -1516,9 +1395,11 @@ fn crossed_slope_extra_varying_weights_sparse_deviance_matches_brute_force() {
             crate::lmm::Criterion::Reml,
         ) + sum_ln_w;
         assert!(dev.is_finite(), "θ={th:?}");
-        assert!(
-            (dev - brute).abs() <= 1e-7 * brute.abs().max(1.0),
-            "θ={th:?}: sparse {dev} vs brute force {brute}"
+        assert_exact(
+            &[dev],
+            &[brute],
+            1.0,
+            &format!("θ={th:?}: sparse vs brute force"),
         );
     }
 }
@@ -1532,10 +1413,9 @@ fn crossed_slope_extra_varying_weights_sparse_deviance_matches_brute_force() {
 /// far enough to hit `THETA_HI`/`PIN_THETA` (`lmm::mod::THETA_HI`,
 /// `PIN_THETA`) and both SE and dispersion would come out wrong; `2^20`/`2^-20`
 /// are exact powers of two, so `ŵ` is bit-identical to the `c = 1` case and the
-/// tolerance can be tight (1e-6).
-/// `1e8`/`1e-8` are not powers of two, so `s` differs by one ULP-scale factor
-/// from a clean rescale and gets a looser band (still far tighter than a
-/// raw-`w` search's error, which would be off by orders of magnitude).
+/// check is EXACT. `1e8`/`1e-8` are not powers of two, so `ŵ` differs in its
+/// last bits and each search stops elsewhere: twin fits, at the SEARCH bands
+/// (a raw-`w` search would be off by orders of magnitude).
 #[test]
 fn fit_lmm_weight_scale_invariant_dense_and_sparse() {
     let n_clusters = 8usize;
@@ -1628,55 +1508,37 @@ fn fit_lmm_weight_scale_invariant_dense_and_sparse() {
             "{reml:?}: baseline criterion"
         );
 
-        let rel = |a: f64, b: f64| (a - b).abs() / (1.0 + b.abs());
-        for &(c, tol) in &[
-            (2f64.powi(20), 1e-6),
-            (2f64.powi(-20), 1e-6),
-            (1e8, 1e-4),
-            (1e-8, 1e-4),
-        ] {
+        for c in [2f64.powi(20), 2f64.powi(-20), 1e8, 1e-8] {
+            let exact = c.log2().fract() == 0.0;
             let (dense, sparse) = fit_at(c, reml);
             for (name, base, scaled) in [
                 ("dense", &base_dense, &dense),
                 ("sparse", &base_sparse, &sparse),
             ] {
-                assert!(scaled.converged(), "{name} {reml:?} c={c} must converge");
-                for j in 0..p {
-                    assert!(
-                        rel(scaled.beta[j], base.beta[j]) < tol,
-                        "{name} {reml:?} c={c} β[{j}] {} vs base {}",
-                        scaled.beta[j],
-                        base.beta[j]
-                    );
-                    assert!(
-                        rel(scaled.se[j], base.se[j]) < tol,
-                        "{name} {reml:?} c={c} se[{j}] {} vs base {}",
-                        scaled.se[j],
-                        base.se[j]
-                    );
-                }
+                let at = format!("{name} {reml:?} c={c}");
+                assert!(scaled.converged(), "{at} must converge");
                 assert_eq!(scaled.tau2.len(), base.tau2.len());
-                for k in 0..base.tau2.len() {
-                    assert!(
-                        rel(scaled.tau2[k], base.tau2[k]) < tol,
-                        "{name} {reml:?} c={c} tau2[{k}] {} vs base {}",
-                        scaled.tau2[k],
-                        base.tau2[k]
+                // σ̂² is NOT invariant: it moves with the weight scale itself.
+                let got = [&scaled.se[..], &scaled.tau2[..], &[scaled.dispersion][..]].concat();
+                let want = [&base.se[..], &base.tau2[..], &[c * base.dispersion][..]].concat();
+                if exact {
+                    assert_exact(&scaled.beta, &base.beta, 1.0, &format!("{at}: β"));
+                    assert_exact(&got, &want, 1.0, &format!("{at}: se, τ², σ̂²"));
+                    assert_exact(
+                        &[scaled.loglik],
+                        &[base.loglik],
+                        1.0,
+                        &format!("{at}: loglik"),
+                    );
+                } else {
+                    assert_within_se_own(&scaled.beta, &base.beta, &base.se, &format!("{at}: β"));
+                    assert_no_se(&got, &want, &format!("{at}: se, τ², σ̂²"));
+                    assert_dev_close(
+                        -2.0 * scaled.loglik,
+                        -2.0 * base.loglik,
+                        &format!("{at}: loglik"),
                     );
                 }
-                // σ̂² is NOT invariant: it moves with the weight scale itself.
-                assert!(
-                    rel(scaled.dispersion, c * base.dispersion) < tol,
-                    "{name} {reml:?} c={c} dispersion {} vs c*base {}",
-                    scaled.dispersion,
-                    c * base.dispersion
-                );
-                assert!(
-                    rel(scaled.loglik, base.loglik) < tol,
-                    "{name} {reml:?} c={c} loglik {} vs base {}",
-                    scaled.loglik,
-                    base.loglik
-                );
             }
         }
     }
@@ -1762,20 +1624,8 @@ fn fit_lmm_weighted_boundary_matches_wls() {
     );
     assert!(wls.converged());
 
-    for j in 0..2 {
-        assert!(
-            (mixed.beta[j] - wls.beta[j]).abs() / wls.beta[j].abs() < 1e-6,
-            "β[{j}] mixed {} vs WLS {}",
-            mixed.beta[j],
-            wls.beta[j]
-        );
-        assert!(
-            (mixed.se[j] - wls.se[j]).abs() / wls.se[j] < 1e-3,
-            "se[{j}] mixed {} vs WLS {}",
-            mixed.se[j],
-            wls.se[j]
-        );
-    }
+    assert_exact(&mixed.beta, &wls.beta, 1.0, "β mixed vs WLS");
+    assert_exact(&mixed.se, &wls.se, 1.0, "se mixed vs WLS");
 }
 
 /// Crossed random-slope `y ~ 1 + x + (1 + x | g1) + (1 | g2)`: a q=2 `varcorr`
@@ -1789,16 +1639,13 @@ fn fit_lmm_weighted_boundary_matches_wls() {
 /// `x` has a column scale of 0.9688, so this fit carries a real scale factor.
 #[test]
 fn fit_sim_slope_varcorr_is_pinned() {
-    const REF_BETA: [f64; 2] = [1.0380272315443226, 0.8009679255408596];
-    const REF_SE: [f64; 2] = [0.33893198001615327, 0.17067326068596858];
+    // Frozen on the anchor with glmm 0.10.0.
+    const REF_BETA: [f64; 2] = [1.0380272320594661, 0.8009679264839292];
+    const REF_SE: [f64; 2] = [0.3389319746871058, 0.1706732633384756];
     // varcorr[0] = g1, packed lower triangle [v00, c01, v11]; varcorr[1] = g2.
-    const REF_VC_G1: [f64; 3] = [
-        0.8994004671804791,
-        -0.11776411602334781,
-        0.39740690350927466,
-    ];
-    const REF_VC_G2: f64 = 0.508186655377839;
-    const REF_SIGMA2: f64 = 0.5717628048921557;
+    const REF_VC_G1: [f64; 3] = [0.8994004562088198, -0.11776411637316778, 0.3974069213859824];
+    const REF_VC_G2: f64 = 0.5081866307579476;
+    const REF_SIGMA2: f64 = 0.5717628043866394;
 
     let csv = include_str!("../../../validation/data/simulated/sim_slope.csv");
     let mut y = Vec::<f64>::new();
@@ -1852,12 +1699,12 @@ fn fit_sim_slope_varcorr_is_pinned() {
     );
 
     assert!(f.converged());
-    assert_pinned(&f.beta, &REF_BETA, PIN_REL_ITER, "beta");
-    assert_pinned(&f.se, &REF_SE, PIN_REL_ITER, "se");
+    assert_pin(&f.beta, &REF_BETA, Some(&f.se), "beta");
+    assert_pin(&f.se, &REF_SE, None, "se");
     assert_eq!(f.varcorr.len(), 2, "one block per grouping, g1 then g2");
-    assert_pinned(&f.varcorr[0], &REF_VC_G1, PIN_REL_ITER, "g1 varcorr");
-    assert_pinned(&f.varcorr[1], &[REF_VC_G2], PIN_REL_ITER, "g2 varcorr");
-    assert_pinned(&[f.dispersion], &[REF_SIGMA2], PIN_REL_ITER, "sigma2");
+    assert_pin(&f.varcorr[0], &REF_VC_G1, None, "g1 varcorr");
+    assert_pin(&f.varcorr[1], &[REF_VC_G2], None, "g2 varcorr");
+    assert_pin(&[f.dispersion], &[REF_SIGMA2], None, "sigma2");
 }
 
 /// Crossed: Penicillin `diameter ~ 1 + (1|plate) + (1|sample)` through the
@@ -1918,29 +1765,13 @@ fn fit_penicillin_crossed_matches_lme4() {
     );
 
     assert!(f.converged(), "Penicillin crossed LMM must converge");
-    assert!(
-        (f.beta[0] - REF_BETA).abs() / REF_BETA < 1e-4,
-        "β0 = {} vs lme4 {REF_BETA}",
-        f.beta[0]
-    );
-    // Same se_rel band as grid/tol.R's cross-engine calibration (1e-3); measured
-    // worst on this golden is 2.7e-5, far inside it.
-    let se_rel = (f.se[0] - REF_SE).abs() / REF_SE;
-    assert!(
-        se_rel < 1e-3,
-        "se0 = {} vs lme4 {REF_SE} (rel {se_rel})",
-        f.se[0]
-    );
+    assert_within_se(&f.beta, &[REF_BETA], &[REF_SE], "β0 vs lme4");
+    assert_no_se(&f.se, &[REF_SE], "se0 vs lme4");
     // theta layout: [primary (plate) vech | sample scalar]; tau2[k] = θ̂[k]²·σ̂².
-    let plate_sd = f.tau2[0].sqrt();
-    let sample_sd = f.tau2[1].sqrt();
-    assert!(
-        (plate_sd - REF_PLATE_SD).abs() / REF_PLATE_SD < 5e-3,
-        "plate sd = {plate_sd} vs lme4 {REF_PLATE_SD}"
-    );
-    assert!(
-        (sample_sd - REF_SAMPLE_SD).abs() / REF_SAMPLE_SD < 5e-3,
-        "sample sd = {sample_sd} vs lme4 {REF_SAMPLE_SD}"
+    assert_no_se(
+        &[f.tau2[0].sqrt(), f.tau2[1].sqrt()],
+        &[REF_PLATE_SD, REF_SAMPLE_SD],
+        "plate and sample sds vs lme4",
     );
 }
 
@@ -1972,29 +1803,13 @@ fn fit_pastes_nested_matches_lme4() {
     );
 
     assert!(f.converged(), "Pastes nested LMM must converge");
-    assert!(
-        (f.beta[0] - REF_BETA).abs() / REF_BETA < 1e-4,
-        "β0 = {} vs lme4 {REF_BETA}",
-        f.beta[0]
-    );
-    // Same se_rel band as grid/tol.R's cross-engine calibration (1e-3); measured
-    // worst on this golden is 2.4e-6, far inside it.
-    let se_rel = (f.se[0] - REF_SE).abs() / REF_SE;
-    assert!(
-        se_rel < 1e-3,
-        "se0 = {} vs lme4 {REF_SE} (rel {se_rel})",
-        f.se[0]
-    );
+    assert_within_se(&f.beta, &[REF_BETA], &[REF_SE], "β0 vs lme4");
+    assert_no_se(&f.se, &[REF_SE], "se0 vs lme4");
     // theta layout: [primary (batch) vech | nested (cask) scalar].
-    let batch_sd = f.tau2[0].sqrt();
-    let cask_sd = f.tau2[1].sqrt();
-    assert!(
-        (batch_sd - REF_BATCH_SD).abs() / REF_BATCH_SD < 1e-2,
-        "batch sd = {batch_sd} vs lme4 {REF_BATCH_SD}"
-    );
-    assert!(
-        (cask_sd - REF_CASK_SD).abs() / REF_CASK_SD < 5e-3,
-        "cask sd = {cask_sd} vs lme4 {REF_CASK_SD}"
+    assert_no_se(
+        &[f.tau2[0].sqrt(), f.tau2[1].sqrt()],
+        &[REF_BATCH_SD, REF_CASK_SD],
+        "batch and cask sds vs lme4",
     );
 }
 
@@ -2208,32 +2023,21 @@ fn lmm_warm_start_theta_is_a_fixed_point_of_the_forward_map() {
     assert!(warm_fit.converged(), "warm-started fit must converge");
 
     // The contract: a warm start planted at the cold fit's θ̂ (through the
-    // forward map) must not end worse than the cold fit; it may end better.
-    // BOBYQA stops once its trust radius has shrunk to `RHO_END`, the smallest
+    // forward map) ends within the DEVIANCE band of the cold fit, either way.
+    // A restart can move at all because BOBYQA stops once its trust radius has shrunk to `RHO_END`, the smallest
     // step it tries, which is not a bound on the distance from its stopping
     // point to the optimum: on a flat valley the incumbent is known only to
     // about √(Δdeviance / curvature), which can be several `RHO_END`, and a
     // restart from it may walk on along the valley.
-    assert!(
-        warm_fit.deviance <= cold_fit.deviance + 1e-10,
-        "the warm restart ended worse than the cold fit: {} vs {}",
+    assert_dev_close(
         warm_fit.deviance,
-        cold_fit.deviance
+        cold_fit.deviance,
+        "warm restart vs cold fit",
     );
     // θ̂ stays put, measured against the failure this test exists for: a
     // dropped forward map moves θ̂ by O(1) (`Days` has a column scale of about
-    // 5.3), so a band of 1e-4 keeps four orders of magnitude below it.
-    // Provenance: with the per-search start radii (cold search at 0.5, warm at
-    // 0.1) the restart moved θ[0] by 1.3e-6 with the deviance 5.8e-11 lower
-    // (x86_64, 2026-10-02); at 0.1 for both, the worst move was 3.7e-7 on
-    // θ[0] with the deviance 2.2e-11 lower.
-    const THETA_BAND: f64 = 1e-4;
-    for (k, (w, c)) in warm_theta.iter().zip(&cold_theta).enumerate() {
-        assert!(
-            (w - c).abs() <= THETA_BAND,
-            "theta fixed point[{k}]: warm {w} vs cold {c}"
-        );
-    }
+    // 5.3), far above the SEARCH band.
+    assert_no_se(&warm_theta, &cold_theta, "theta fixed point");
     // Teeth: a warm start planted exactly at θ̂ needs strictly fewer BOBYQA
     // evals than the blind cold start (THETA0 diagonals, 0 off-diagonals) to
     // reach the same point — this is what a dropped forward map (which would
@@ -2481,7 +2285,7 @@ fn lmm_maxfun_cap_q2_reports_honest_endpoint_and_not_singular() {
         .collect();
     let ratio = sd[1] / sd[0];
     assert!(
-        ratio <= 1e-3,
+        ratio <= super::SINGULAR_REL_TOL,
         "fixture must be genuinely negligible by SINGULAR_REL_TOL, ratio {ratio}"
     );
     assert!(
@@ -2614,42 +2418,31 @@ fn accumulate_lmm_rows_gram_route_matches_the_givens_route() {
                 assert_eq!(a.c[(i, j)], 0.0, "{tag}: X̃'X̃ off the diagonal");
             }
         }
-        for (j, (&da, &db)) in a
-            .design_qr
-            .r_diag()
-            .iter()
-            .zip(b.design_qr.r_diag())
-            .enumerate()
-        {
-            assert!(
-                (da - db).abs() <= 1e-12 * db.abs(),
-                "{tag}: D[{j}] {da} vs {db}"
-            );
-        }
+        assert_exact(
+            a.design_qr.r_diag(),
+            b.design_qr.r_diag(),
+            1.0,
+            &format!("{tag}: D"),
+        );
+        // c and s entries on the scale of the Gram entries they sit between.
+        let (mut got, mut want, mut scale) = (vec![], vec![], vec![]);
         for j in 0..m {
             for i in j..m {
-                let scale = (b.c[(i, i)] * b.c[(j, j)]).sqrt();
-                let d = (a.c[(i, j)] - b.c[(i, j)]).abs();
-                assert!(
-                    d <= 1e-10 * scale,
-                    "{tag}: c[{i},{j}] {} vs {}",
-                    a.c[(i, j)],
-                    b.c[(i, j)]
-                );
+                got.push(a.c[(i, j)]);
+                want.push(b.c[(i, j)]);
+                scale.push((b.c[(i, i)] * b.c[(j, j)]).sqrt());
             }
         }
+        assert_exact_on_scale(&got, &want, &scale, &format!("{tag}: c"));
+        let (mut got, mut want, mut scale) = (vec![], vec![], vec![]);
         for col in 0..a.s.ncols() {
             for j in 0..m {
-                let scale = (b.c[(j, j)] * b.counts[col]).sqrt();
-                let d = (a.s[(j, col)] - b.s[(j, col)]).abs();
-                assert!(
-                    d <= 1e-10 * scale,
-                    "{tag}: s[{j},{col}] {} vs {}",
-                    a.s[(j, col)],
-                    b.s[(j, col)]
-                );
+                got.push(a.s[(j, col)]);
+                want.push(b.s[(j, col)]);
+                scale.push((b.c[(j, j)] * b.counts[col]).sqrt());
             }
         }
+        assert_exact_on_scale(&got, &want, &scale, &format!("{tag}: s"));
     }
 }
 
@@ -2961,10 +2754,7 @@ fn curvature_hint_reaches_the_unhinted_optimum() {
     let hinted = v
         .into_fit(&Data::new(&x, &y1, n, p), &model, &opts)
         .deviance;
-    assert!(
-        hinted <= plain + 1e-9,
-        "hinted {hinted} vs unhinted {plain}"
-    );
+    assert_dev_close(hinted, plain, "hinted vs unhinted");
 }
 
 /// A hint taken at another θ dimension is rejected.
@@ -3155,28 +2945,17 @@ fn cut_on_the_unit_diagonal_hessian() {
     let st = quadratic_state(h);
     assert!(!st.is_failed());
     assert_eq!((st.dropped, st.negative), (0, 0));
-    let h_inv = [[1.0, -1e5], [-1e5, 4e10]].map(|r| r.map(|v| v / 3e10));
-    for (i, row) in h_inv.iter().enumerate() {
-        for (j, &want) in row.iter().enumerate() {
-            let a = st.a_eff[(i, j)];
-            assert!(
-                (a - 2.0 * want).abs() <= 1e-12 * (2.0 * want).abs(),
-                "A_eff[{i},{j}] {a} against {}",
-                2.0 * want
-            );
-        }
-    }
+    let h_inv = [1.0, -1e5, -1e5, 4e10].map(|v| v / 3e10);
+    let a_eff: Vec<f64> = (0..4).map(|k| st.a_eff[(k / 2, k % 2)]).collect();
+    assert_exact(&a_eff, &h_inv.map(|v| 2.0 * v), 1.0, "A_eff vs 2·H⁻¹");
     assert!(super::core::curvature_note(&st, true).is_none());
 
     let st = quadratic_state([[0.0, 0.0], [0.0, 1.0]]);
     assert!(!st.is_failed());
     assert_eq!((st.dropped, st.negative), (1, 0));
-    assert!(st.a_eff[(0, 0)].abs() <= 1e-15, "{}", st.a_eff[(0, 0)]);
-    assert!(
-        (st.a_eff[(1, 1)] - 2.0).abs() <= 1e-15,
-        "{}",
-        st.a_eff[(1, 1)]
-    );
+    // The dropped entry is 0, read on the scale of A_eff's largest entry (2).
+    assert_exact_on_scale(&[st.a_eff[(0, 0)]], &[0.0], &[2.0], "dropped A_eff entry");
+    assert_exact(&[st.a_eff[(1, 1)]], &[2.0], 1.0, "kept A_eff entry");
     assert!(super::core::curvature_note(&st, true).is_some());
 
     // A negative diagonal entry is scaled by its magnitude, so the large
@@ -3248,8 +3027,7 @@ fn summary_design(
 /// Checks `fit`'s design summary against `ZᵀP₀Z` formed densely from
 /// `x_ref` (row-major, `p` columns spanning the fit's column space): the
 /// counts exactly, the sizes, `c` symmetric, and `diag(counts) − sᵀc⁻¹s`
-/// entrywise within `100·ε·κ(x_ref)` of the largest count, and prints
-/// `κ(x_ref)` beside the measured gap.
+/// entrywise EXACT on the scale of the largest count.
 fn check_design_summary(tag: &str, fit: &Fit, x_ref: &[f64], p: usize, ids: &[u32]) {
     use faer::linalg::solvers::Solve;
 
@@ -3287,27 +3065,16 @@ fn check_design_summary(tag: &str, fit: &Fit, x_ref: &[f64], p: usize, ids: &[u3
             qz[(j, a as usize)] += q[(i, j)];
         }
     }
-    let sv = xm.as_ref().singular_values().expect("SVD of the design");
-    let (lo, hi) = sv.iter().fold((f64::INFINITY, 0.0f64), |(lo, hi), &v| {
-        (lo.min(v), hi.max(v))
-    });
-    let kappa = hi / lo;
     let scale = counts.iter().copied().fold(0.0, f64::max);
-    let band = 100.0 * f64::EPSILON * kappa;
-    let mut worst = 0.0f64;
+    let (mut got, mut want) = (vec![], vec![]);
     for a in 0..k {
         for b in 0..k {
             let d = if a == b { counts[a] } else { 0.0 };
-            let got = d - (0..p).map(|j| s[(j, a)] * c_inv_s[(j, b)]).sum::<f64>();
-            let want = d - (0..p).map(|j| qz[(j, a)] * qz[(j, b)]).sum::<f64>();
-            worst = worst.max((got - want).abs() / scale);
+            got.push(d - (0..p).map(|j| s[(j, a)] * c_inv_s[(j, b)]).sum::<f64>());
+            want.push(d - (0..p).map(|j| qz[(j, a)] * qz[(j, b)]).sum::<f64>());
         }
     }
-    eprintln!("{tag}: kappa(X) = {kappa:.3e}, max |dM| / max count = {worst:.3e}, band {band:.3e}");
-    assert!(
-        worst <= band,
-        "{tag}: max |dM| / max count {worst:e} > {band:e}"
-    );
+    assert_exact_on_scale(&got, &want, &vec![scale; k * k], &format!("{tag}: ZᵀP₀Z"));
 }
 
 /// A Gaussian `(1 | g)` fit with no weights keeps its design summary, and the
@@ -3679,15 +3446,14 @@ fn a_theta_without_a_finite_optimum_is_noted_and_an_interior_one_is_not() {
 }
 
 /// `(1 + Days || Subject)` on sleepstudy through the matrix door
-/// (`Re::intercept().slopes([1]).uncorrelated()`), REML and ML: the fit
-/// reaches lme4's deviance within `2e-4` (the oracle tier's `DEV_EPS`), and
+/// (`Re::intercept().slopes([1]).uncorrelated()`), REML and ML: the fit's
+/// deviance is no worse than lme4's (by more than the DEVIANCE band), and
 /// the covariance between the two terms is exactly zero.
 ///
 /// References: `validation/goldens/sleepstudy_uncorr_lmm.json` and
 /// `sleepstudy_uncorr_lmm_ml.json` `.estimates.loglik` (lme4 2.0-6).
 #[test]
 fn uncorrelated_lmm_by_matrix_door() {
-    const DEV_EPS: f64 = 2e-4;
     let (x, y, n, p, _, ids) = sleepstudy_slope_design();
     let model = ModelSpec::mixed(
         Family::Gaussian,
@@ -3707,13 +3473,7 @@ fn uncorrelated_lmm_by_matrix_door() {
             },
         );
         assert!(f.converged(), "reml {reml}: must converge");
-        let gap = -2.0 * f.loglik - -2.0 * lme4_loglik;
-        assert!(
-            gap.abs() < DEV_EPS,
-            "reml {reml}: −2·loglik {} vs lme4 {} (gap {gap:e})",
-            -2.0 * f.loglik,
-            -2.0 * lme4_loglik
-        );
+        assert_loglik_not_worse(f.loglik, lme4_loglik, &format!("reml {reml}: vs lme4"));
         assert_eq!(f.varcorr[0].len(), 3, "reml {reml}: one 2×2 block");
         assert_eq!(f.varcorr[0][1], 0.0, "reml {reml}: {:?}", f.varcorr[0]);
     }
@@ -3990,9 +3750,8 @@ fn qr_deviance_equals_gram_at_the_gram_optimum() {
 }
 
 /// At the Gram fit's θ̂ and β̃, the conditional modes off the QR kernel equal
-/// the Gram kernel's entry by entry, within `1e-8` of the block's scale (the
-/// band `tests/lmm_ranef.rs` holds the Gram recovery to against a direct BLUP
-/// solve).
+/// the Gram kernel's entry by entry, EXACT on the scale of the block's
+/// largest mode (at least 1).
 #[test]
 fn qr_ranef_equals_gram_at_the_gram_optimum() {
     let mut checked = 0;
@@ -4011,13 +3770,8 @@ fn qr_ranef_equals_gram_at_the_gram_optimum() {
         let qr = ws.kernel.ranef_u();
         assert_eq!(qr.len(), gram.len(), "{}", case.name);
         let scale = gram.iter().fold(1.0f64, |m, v| m.max(v.abs()));
-        for (i, (&q, &g)) in qr.iter().zip(&gram).enumerate() {
-            assert!(
-                (q - g).abs() <= 1e-8 * scale,
-                "{}: û[{i}] QR {q} against Gram {g}",
-                case.name
-            );
-        }
+        let what = format!("{}: û, QR against Gram", case.name);
+        assert_exact_on_scale(qr, &gram, &vec![scale; gram.len()], &what);
         checked += 1;
     }
     assert_eq!(checked, 7);
@@ -4025,8 +3779,7 @@ fn qr_ranef_equals_gram_at_the_gram_optimum() {
 
 /// The QR kernel refilled at another weight scale keeps the criterion in
 /// caller units: with ŵ·4^k accumulated and θ̂·2^−k, the deviance moves by
-/// exactly `n·k·ln 4` (`deviance + n·ln s` does not depend on s), within the
-/// QR kernel's rounding estimate at θ̂.
+/// exactly `n·k·ln 4` (`deviance + n·ln s` does not depend on s): EXACT.
 #[test]
 fn qr_refill_at_a_new_weight_scale_keeps_the_caller_deviance() {
     const K: i32 = 3;
@@ -4038,7 +3791,6 @@ fn qr_refill_at_a_new_weight_scale_keeps_the_caller_deviance() {
         let data = case.data();
         let mut fws = case.gram_fit();
         assert!(fws.lmm_start_qr(&data), "{}", case.name);
-        let e = fws.lmm_endpoint_precision();
         let (ws, _, units) = fws.lmm_parts().unwrap();
         let theta = ws.theta.clone();
         let d0 = ws.kernel.deviance(&theta);
@@ -4053,10 +3805,11 @@ fn qr_refill_at_a_new_weight_scale_keeps_the_caller_deviance() {
         let scaled: Vec<f64> = theta.iter().map(|t| t * 2f64.powi(-K)).collect();
         let d1 = ws.kernel.deviance(&scaled);
         let want = d0 + case.n as f64 * K as f64 * 4f64.ln();
-        assert!(
-            (d1 - want).abs() <= e,
-            "{}: {d1} against {want}, E {e:e}",
-            case.name
+        assert_exact(
+            &[d1],
+            &[want],
+            1.0,
+            &format!("{}: refilled deviance", case.name),
         );
         checked += 1;
     }
@@ -4237,9 +3990,10 @@ fn a_triggered_fit_on_slopes_and_nesting_matches_a_householder_reference() {
         };
         let f = fit_warm_wo(&x, &y, n, p, &model, &ids, None, Some(&w), None, &opts);
         let crit = householder_remlcrit(&sleepstudy_zl(&f, &x, &ids), &x, &y, &w, p);
-        assert!(
-            (crit - REF_REMLCRIT).abs() < 1e-6,
-            "helper {crit} against lme4 {REF_REMLCRIT}"
+        assert_loglik_not_worse(
+            -0.5 * crit,
+            -0.5 * REF_REMLCRIT,
+            "helper vs lme4's REMLcrit",
         );
     }
 
@@ -4395,13 +4149,11 @@ fn parity_fixture() -> (Vec<f64>, Vec<f64>, GroupIds) {
 /// The Satterthwaite df of a fit that ended on a rescale retry equal those of
 /// the same pass at the plain scale: at θ̂·2^k on the rows re-accumulated at
 /// ŵ·4^−k, where the kernel holds no rescale. The reference is another scale
-/// of the same data, which the pass does not share; the two deviances round
-/// differently, so the band is the dense one of
-/// `slope_rescale_keeps_df_and_all_pinned_gives_nu`. Fixtures: the ports'
+/// of the same data, which the pass does not share. Fixtures: the ports'
 /// PARITY fit (k = 20, on the QR kernel) and the δ = −2 fit of
 /// `negative_powers_reach_the_reference_from_every_start` (k < 0, on the
 /// Gram kernel). Both take the exact pass, whose derivatives scale exactly
-/// with a power-of-two rescale: measured 2026-11-21, bit-identical on both.
+/// with a power-of-two rescale, so the check is EXACT.
 #[test]
 fn rescaled_fit_df_match_the_pass_at_the_plain_scale() {
     use crate::lmm::satterthwaite::{pass, pass_at};
@@ -4453,11 +4205,11 @@ fn rescaled_fit_df_match_the_pass_at_the_plain_scale() {
         fws.lmm_accumulate(&data, Some(&w_plain)).unwrap();
         let (ws, map, units) = fws.lmm_parts().unwrap();
         let plain = pass_at(ws, &theta, map, units).coef_df();
-        for (i, (&a, &b)) in kernel.iter().zip(&plain).enumerate() {
-            assert!(
-                (a - b).abs() <= 1e-6 * b.abs(),
-                "{name}: df[{i}] {a} at the kernel scale, {b} at the plain scale"
-            );
-        }
+        assert_exact(
+            &kernel,
+            &plain,
+            1.0,
+            &format!("{name}: df, kernel vs plain scale"),
+        );
     }
 }

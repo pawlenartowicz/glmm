@@ -34,7 +34,7 @@ cat("\nloglik (REML crit):", fit$loglik, "\n")
 cat("\noracle cross-check vs goldens/pastes_lmm.json (manifest rung 4):\n")
 g <- load_golden("pastes_lmm")
 est <- g$estimates
-check_rel("beta[Intercept]", unname(fixef(fit)[1]), est$beta[1], TOL_BETA_REL)
+check_se("beta[Intercept]", unname(fixef(fit)[1]), est$beta[1], fit$se[[1]])
 check_rel("se[Intercept]", unname(fit$se[1]), est$se[1], TOL_SE_REL)
 
 # The golden names the nested grouping "cask:batch"; fastglmm names the same
@@ -48,4 +48,4 @@ for (group_name in fit$re_group_names) {
   sd <- attr(vc[[group_name]], "stddev")[1]
   check_rel(paste0(group_name, " stddev"), sd, golden_sd[[key(group_name)]], TOL_STDDEV_REL)
 }
-check_abs("loglik (REML crit)", fit$loglik, est$loglik, TOL_LOGLIK_ABS_LMM)
+check_loglik("loglik (REML crit)", fit$loglik, est$loglik)

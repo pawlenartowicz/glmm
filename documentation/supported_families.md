@@ -38,7 +38,7 @@ path: fixed-only rows go through OLS or IRLS-based GLM (both in
 and the tuning-knob index), Gaussian mixed models go through the profiled
 REML or ML LMM machinery ([`algorithms-lmm.md`](algorithms-lmm.md)), and non-Gaussian
 mixed models go through PIRLS with Laplace/AGQ
-([`algorithms-glmm.md`](algorithms-glmm.md)).
+([`algorithms-glmm.md`](algorithms-glmm.md)); a survey-weighted fit takes its own search instead ([`algorithms.md`](algorithms.md)).
 
 ## Details
 
@@ -88,3 +88,4 @@ mixed models go through PIRLS with Laplace/AGQ
 - **Offset** (`Data::offset`) is honored on every family above,
   fixed-only and mixed alike, at any `nagq`. See `Data::offset`'s
   rustdoc for the exact convention.
+- **Survey weights** (`Data::survey_weights`) are honored on Gaussian, binomial logit (0/1 response) and Poisson log models with nested grouping factors, one per level above the rows: any number on Gaussian, at most two (three levels) on binomial and Poisson. See [`coming-from-wemix.md`](coming-from-wemix.md).

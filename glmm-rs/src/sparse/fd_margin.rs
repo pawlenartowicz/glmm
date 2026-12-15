@@ -175,7 +175,9 @@ fn formula_of(spec: &Value) -> String {
     f.replace(" & ", ":").replacen(" ~ 1 + ", " ~ ", 1)
 }
 
-/// Every mixed non-Gaussian rung in `validation/manifest.json`, lowered.
+/// Every mixed non-Gaussian rung in `validation/manifest.json`, lowered. The
+/// survey tier is left out: its rows carry no rung and their weights are survey
+/// weights, which this lowering does not read.
 fn glmm_corpus() -> Vec<Rung> {
     let manifest: Value = serde_json::from_str(MANIFEST).expect("manifest parses");
     let suite = suite_dir();
@@ -183,7 +185,10 @@ fn glmm_corpus() -> Vec<Rung> {
     for spec in manifest["datasets"].as_array().unwrap() {
         let family_str = spec["family"].as_str().unwrap();
         let r_formula = spec["r_formula"].as_str().unwrap_or("");
-        if family_str == "gaussian" || !r_formula.contains('|') {
+        if family_str == "gaussian"
+            || !r_formula.contains('|')
+            || spec["tier"].as_str() == Some("survey")
+        {
             continue;
         }
         let name = spec["name"].as_str().unwrap().to_string();

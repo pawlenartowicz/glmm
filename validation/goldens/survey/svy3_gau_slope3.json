@@ -1,0 +1,43 @@
+{
+  "dataset": "svy3_gau_slope3",
+  "engine": "WeMix",
+  "engine_version": "4.0.3",
+  "family": "gaussian",
+  "converged": true,
+  "coef_names": ["(Intercept)", "x"],
+  "estimates": {
+    "beta": [0.440741561028221, 0.810672518047896],
+    "se": [0.0925224018399942, 0.0556423076739787],
+    "varcomp": [
+      {
+        "group": "class",
+        "terms": ["(Intercept)"],
+        "stddev": [0.499442904306201],
+        "corr": [
+          [1]
+        ]
+      },
+      {
+        "group": "school",
+        "terms": ["(Intercept)", "x"],
+        "stddev": [0.622402167842239, 0.396023679136165],
+        "corr": [
+          [1, 0.070344854411895],
+          [0.070344854411895, 1]
+        ]
+      }
+    ],
+    "sigma": 0.952188037088403
+  },
+  "lnl": -46561.7746331697,
+  "lnlf": -46561.7746331697,
+  "se_vars": {
+    "class.(Intercept)": 0.0410500908589982,
+    "school.(Intercept)": 0.0759038627689356,
+    "school.x": 0.0298990856752881,
+    "school.x.(Intercept)": 0.0326585690166839,
+    "Residual": 0.0456423155322559
+  },
+  "nquad": null,
+  "lnl_constants": "full"
+}

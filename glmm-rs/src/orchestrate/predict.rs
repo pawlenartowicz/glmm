@@ -36,6 +36,7 @@ pub(super) fn relower(
         FitOptions::default(),
         weights,
         offset,
+        None,
     )?;
     Ok(prepared.lowered)
 }
@@ -232,9 +233,10 @@ pub fn predict(
 ///
 /// # Errors
 ///
-/// An `nsim` of 0 or above [`MAX_NSIM`], or draws too many to allocate; and
-/// the errors of [`crate::Simulator::new`] (a fit that did not converge has no
-/// dispersion to draw with).
+/// A survey fit (`survey`, the fit had survey weights); an `nsim` of 0 or
+/// above [`MAX_NSIM`], or draws too many to allocate; and the errors of
+/// [`crate::Simulator::new`] (a fit that did not converge has no dispersion
+/// to draw with).
 #[allow(clippy::too_many_arguments)]
 pub fn simulate(
     formula: &str,
@@ -243,10 +245,14 @@ pub fn simulate(
     family: Family,
     weights: Option<Vec<f64>>,
     offset: Option<Vec<f64>>,
+    survey: bool,
     parts: &StoredParts,
     nsim: usize,
     seed: u64,
 ) -> Result<Vec<f64>, PortError> {
+    if survey {
+        return Err(crate::survey::SIMULATE_REFUSED.to_string().into());
+    }
     if !(1..=MAX_NSIM).contains(&nsim) {
         return Err(format!("nsim must be a whole number from 1 to {MAX_NSIM}, got {nsim}").into());
     }

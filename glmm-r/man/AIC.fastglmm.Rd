@@ -28,6 +28,9 @@ REML, or an OLS fit made with \code{REML = TRUE}) the value is built on the REML
 log-likelihood, as lme4's \code{AIC()} on a REML fit.
 }
 \details{
+On a survey fit (\code{survey_weights}) the value is \code{NA}, in the table too: a
+pseudo-likelihood has no information criterion.
+
 On several fits, the \code{stats} table (\code{df} and \code{AIC} or \code{BIC}), except for the
 two comparisons that are always wrong, which stop with an error:
 \itemize{

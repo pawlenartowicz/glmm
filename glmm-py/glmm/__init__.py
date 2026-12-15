@@ -21,14 +21,16 @@ and the warning categories the diagnostics channel raises (`DiagnosticWarning`, 
 `OneTrialPerLevelWarning`,
 `PirlsExhaustedWarning`, `PrecisionLimitedWarning`, `PredictSeModelBasedWarning`,
 `RepeatedGroupingWarning`, `RobustDfSmallWarning`, `RobustSeUnidentifiedWarning`, `RobustWithRandomSlopeWarning`,
-`RowsDroppedWarning`, `RowsNotEstimableWarning`, `SatterthwaiteCurvatureWarning`,
+`RowsDroppedWarning`, `RowsNotEstimableWarning`, `SandwichInformationNotPdWarning`,
+`SatterthwaiteCurvatureWarning`,
 `SearchLimitWarning`, `SeUnavailableWarning`, `SeparatedByGroupingWarning`,
 `SingleLevelGroupingDroppedWarning`, `SingularFitWarning`, `SlopeConstantWithinLevelsWarning`,
 `TooFewRowsWarning`, `VarianceAtLimitWarning`, `WeightPowerAtBoundWarning`,
-`WeightPowerImplausibleWarning`, `WeightPowerOutsideUnitWarning`,
+`WeightPowerImplausibleWarning`, `WeightPowerNotEstimatedWarning`, `WeightPowerOutsideUnitWarning`,
 `WeightPowerSearchFailuresWarning`).
 """
 
+import math
 import os
 import random
 import re
@@ -78,6 +80,7 @@ __all__ = [
     "RobustWithRandomSlopeWarning",
     "RowsDroppedWarning",
     "RowsNotEstimableWarning",
+    "SandwichInformationNotPdWarning",
     "SatterthwaiteCurvatureWarning",
     "SeUnavailableWarning",
     "SearchLimitWarning",
@@ -90,6 +93,7 @@ __all__ = [
     "VarianceAtLimitWarning",
     "WeightPowerAtBoundWarning",
     "WeightPowerImplausibleWarning",
+    "WeightPowerNotEstimatedWarning",
     "WeightPowerOutsideUnitWarning",
     "WeightPowerSearchFailuresWarning",
     "anova",
@@ -266,6 +270,14 @@ class WeightPowerOutsideUnitWarning(DiagnosticWarning):
     """
 
 
+class WeightPowerNotEstimatedWarning(DiagnosticWarning):
+    """The weights were used as given because the model has more than one grouping factor; the
+    same model with one grouping factor would estimate the weight power.
+
+    See the `weight_power_not_estimated` row of documentation/warnings.md.
+    """
+
+
 class WeightPowerImplausibleWarning(DiagnosticWarning):
     """The fitted weight power is outside the range the simulations behind it covered, and the
     fitted variances differ widely from the claimed weights.
@@ -311,6 +323,14 @@ class PredictSeModelBasedWarning(DiagnosticWarning):
     intervals.
 
     See the `predict_se_model_based` row of documentation/warnings.md.
+    """
+
+
+class SandwichInformationNotPdWarning(DiagnosticWarning):
+    """The sandwich standard errors of a survey-weighted fit are not computed: the information
+    matrix is not positive definite, or a point near the estimates could not be computed.
+
+    See the `sandwich_information_not_pd` row of documentation/warnings.md.
     """
 
 
@@ -361,8 +381,10 @@ class SingularFitWarning(DiagnosticWarning):
 
 
 class AgqFallbackWarning(DiagnosticWarning):
-    """`nagq` above 1 on a model adaptive quadrature does not cover, so the fit ran the Laplace
-    approximation.
+    """`nagq` above 1 on a model with more than 3 random effects in its grouping factor, which
+    adaptive quadrature does not cover, so the fit ran the Laplace approximation. Also raised by
+    a binomial or Poisson survey fit with the automatic `nagq` and more than 3 random effects
+    over all levels.
 
     See the `agq_fallback` row of documentation/warnings.md.
     """
@@ -706,7 +728,7 @@ def _columns_triple(r):
     return r["used"], r["missing"], r["numeric_only"]
 
 
-def _row_array(values, name, n, missing_ok=False):
+def _row_array(values, name, n, missing_ok=False, finite=True):
     """`weights=`/`offset=` as a float array of one finite entry per data row.
 
     Mirrors the R port's checks in `fastglmm()` (`glmm-r/R/fastglmm.R`): a wrong
@@ -714,7 +736,8 @@ def _row_array(values, name, n, missing_ok=False):
     the kernel's entry assert, which reaches Python as a Rust panic. Inf is
     refused too, as that assert would. `n` is None when no data column was
     read; the kernel then reports the missing column first. `missing_ok`
-    lets a missing entry through as NaN, for a caller that drops its row."""
+    lets a missing entry through as NaN, for a caller that drops its row.
+    `finite=False` skips the finite check, for values the kernel checks."""
     try:
         # String, bool and complex entries are refused, as R refuses a
         # character, logical or complex vector; the float cast would read
@@ -731,7 +754,7 @@ def _row_array(values, name, n, missing_ok=False):
         raise ValueError(f"{name} must be a numeric array with one entry per row of data")
     # `np.asarray(..., dtype=float)` turns a None entry into NaN, so this also
     # catches a missing value, which R's anyNA() rejects the same way.
-    if not np.all(np.isfinite(arr) | (missing_ok & np.isnan(arr))):
+    if finite and not np.all(np.isfinite(arr) | (missing_ok & np.isnan(arr))):
         if missing_ok:
             raise ValueError(f"{name} must be finite or missing: no inf entries")
         raise ValueError(f"{name} must be finite: no NaN, inf, or missing entries")
@@ -1054,6 +1077,22 @@ class Fit:
     # None on a model fit and on a fit pickled before it. Mirrors the R port's
     # `object$robust` - change together.
     robust: dict | None = None
+    # On a survey-weighted fit (`survey_weights=`), a dict: "n_groups"
+    # ({grouping name: number of groups}, in re_groups order), "levels" (the
+    # grouping name of each level above the rows, lowest level first),
+    # "sum_weights" (the sum of the level-1 weights, scaled under
+    # survey_scaling), "scaling" (survey_scaling),
+    # "vcov" ((k, k), the sandwich covariance of every parameter), "names"
+    # (its k parameters: the coefficients, each variance
+    # "<grouping>.<term>", each covariance "<grouping>.<term>.<term>" and the
+    # residual variance "Residual"), "estimate" ((k,), each parameter's
+    # estimate, variances and covariances on the variance scale) and
+    # "variance" ((k,) bool, whether each parameter is a variance), "weights"
+    # (the survey_weights column names, level 1 first) and "conditional"
+    # (conditional_weights). "vcov" is WeMix's `cov_mat` and `var_theta`
+    # together; `contrast_test` tests these parameters. None on every other
+    # fit. Mirrors the R port's `object$survey` - change together.
+    survey: dict | None = None
 
     @property
     def converged(self):
@@ -1083,8 +1122,10 @@ class Fit:
 
         On a fit that did not converge the value is not an AIC: a GLMM that
         stopped at MaxFunReached has a finite `loglik` and `df` 0, so this is
-        `-2 * loglik` (as R's `AIC()` gives); check `converged` first."""
-        return self._criteria()["AIC"]
+        `-2 * loglik` (as R's `AIC()` gives); check `converged` first.
+
+        NaN on a survey-weighted fit: a pseudo-likelihood has no AIC."""
+        return math.nan if self.survey is not None else self._criteria()["AIC"]
 
     @property
     def bic(self):
@@ -1095,8 +1136,9 @@ class Fit:
         fits with the same fixed part; fit with `reml=False`, or use
         `glmm.compare(data, f0, f1)`, to compare fixed parts. The
         non-converged caveat of `aic` applies too: at MaxFunReached on a GLMM
-        `df` is 0 and this is `-2 * loglik`."""
-        return self._criteria()["BIC"]
+        `df` is 0 and this is `-2 * loglik`. NaN on a survey-weighted fit, as
+        `aic`."""
+        return math.nan if self.survey is not None else self._criteria()["BIC"]
 
     def _criteria(self):
         return _native.call(
@@ -1207,7 +1249,8 @@ class Fit:
             order of `parm`.
 
         Raises `ValueError` on a model without random effects, of a family
-        other than Gaussian, or with an aliased coefficient, on a `level`
+        other than Gaussian, or with an aliased coefficient, on a
+        survey-weighted fit (`survey_weights`), on a `level`
         outside (0, 1), and on a `parm` name the model does not have (the
         message lists the valid ones); `TypeError` on a `parm` that is not a
         name or a list of names. Name is provisional until 1.0.0."""
@@ -1232,13 +1275,28 @@ class Fit:
         )
         return _profile_table(r)
 
-    def contrast_test(self, L):
-        """One Wald test of the linear hypothesis `L @ beta = 0`, as a `TermTable`
-        with one row named "contrast", laid out as `glmm.anova`'s table of the
-        same test.
+    def contrast_test(self, L, rhs=None):
+        """One Wald test of the linear hypothesis `L @ beta = rhs`, as a
+        `TermTable` with one row named "contrast", laid out as `glmm.anova`'s
+        table of the same test.
 
         L: a float array of shape (rows, p), or a vector of length p, over all
-            p coefficients in `names` order, aliased ones included.
+            p coefficients in `names` order, aliased ones included. On a
+            survey-weighted fit it may instead have one column per survey
+            parameter, in the order of `survey["names"]`.
+        rhs: None (the hypothesis `L @ beta = 0`), or a vector with one finite
+            value per row of `L`.
+
+        A non-zero `rhs` is tested as lmerTest's `contestMD` tests it: the
+        statistic is built on `L @ beta - rhs`, and the df do not change. When
+        the rows of `L` are linearly dependent, `rhs` must follow the same
+        dependence (a row that is the sum of two others needs the sum of their
+        `rhs`); otherwise the hypothesis contradicts itself and is a
+        `ValueError`. As in `MASS::ginv`, a direction of `L` whose singular
+        value is at most sqrt(eps) (about 1.5e-8) of the largest counts as
+        dependent, and `rhs` may miss the dependence by sqrt(eps) of its
+        largest value, both on the rows of `L` scaled so that the largest
+        entry of each is between 1 and 2.
 
         On OLS, a Gaussian mixed model and the Gamma and inverse Gaussian GLMs
         with phi estimated (`df_method` "residual" or "satterthwaite") the row
@@ -1254,6 +1312,22 @@ class Fit:
         refitted: there is no likelihood-ratio test here, which is
         `glmm.compare`.
 
+        On a survey-weighted fit, an `L` over the survey parameters (the
+        coefficients, the random-effect variances and covariances, and on a
+        Gaussian model the residual variance) tests `L @ psi = rhs` with the
+        Wald chi-squared test on the sandwich covariance `survey["vcov"]`, at
+        `survey["estimate"]`; the variances and covariances are on the
+        variance scale, in the units of the data. A row with a non-zero entry
+        on a parameter the fit held fixed (a variance at 0, or a correlation
+        at -1 or 1, whose sandwich row is NaN) gives a NaN row and a note
+        naming it. A hypothesis that puts a variance at or below 0 is a
+        `ValueError`: a variance that the rows of `L` fix (alone or together)
+        at a value at or below 0, or a row that adds up variances with weights
+        of one sign and tests the sum against a value at or below 0. A
+        variance of 0 is on the edge of its range, where the chi-squared test
+        does not hold. A covariance can be tested against 0, and a variance
+        against a positive value.
+
         On a robust fit (`se_type` "robust") a one-row `L` is the robust test,
         the robust t squared on its df, with `satterthwaite=False` too; it
         warns when the df are below 4 (`RobustDfSmallWarning`) and is NaN when
@@ -1263,9 +1337,8 @@ class Fit:
         test.
 
         Raises `ValueError` on an `L` of the wrong shape, with no rows or with
-        a value that is not finite, and on a fit made by a glmm version that
-        did not store what the test reads. The name is provisional until
-        1.0.0."""
+        a value that is not finite, and on an `rhs` of the wrong length or with
+        a value that is not finite. The name is provisional until 1.0.0."""
         from glmm.anova import _check_fields, _term_table
 
         _check_fields(self, ["df_method"])
@@ -1274,6 +1347,11 @@ class Fit:
         L = np.asarray(L, dtype=float)
         if L.ndim not in (1, 2):
             raise ValueError(f"L must be a vector or a matrix, got {L.ndim} dimensions")
+        if rhs is not None:
+            rhs = np.asarray(rhs, dtype=float)
+            if rhs.ndim > 1:
+                raise ValueError(f"rhs must be a vector, got {rhs.ndim} dimensions")
+            rhs = rhs.ravel().tolist()
         p = len(self.beta)
         stored = _native.call(
             "contrast_test",
@@ -1289,6 +1367,8 @@ class Fit:
                 "names": list(self.names),
                 "l": L.ravel().tolist(),
                 "rows": 1 if L.ndim == 1 else L.shape[0],
+                "rhs": rhs,
+                "survey": self._survey_arg(),
             },
         )
         _test_warnings(stored)
@@ -1365,7 +1445,7 @@ class Fit:
             new_numeric = new_factor = None
             n_rows = 0
         else:
-            new_numeric, new_factor, _, _, _ = _prepare_columns(
+            new_numeric, new_factor, _, _, _, _ = _prepare_columns(
                 newdata, [self.formula], None, None, [], new_data=True
             )
             n_rows = _row_count(newdata, new_numeric, new_factor)
@@ -1455,8 +1535,14 @@ class Fit:
         binomial GLMM each call refits the null model once, so keep the
         result instead of calling again. A fit made by a glmm version that did
         not keep its training data raises `ValueError`: refit it. The name is
-        provisional until 1.0.0."""
+        provisional until 1.0.0.
+
+        A survey-weighted fit (`survey_weights`) raises `ValueError`: its
+        variances count every sampled row once, so they do not describe the
+        population."""
         e = self._effect_sizes(null_refit=True)
+        if e["r2_refusal"] is not None:
+            raise ValueError(e["r2_refusal"])
         return {"marginal": e["marginal"], "conditional": e["conditional"]}
 
     def icc(self):
@@ -1475,14 +1561,26 @@ class Fit:
         binomial GLMM each call refits the null model once, so keep the
         result instead of calling again. A fit made by a glmm version that did
         not keep its training data raises `ValueError`: refit it. The name is
-        provisional until 1.0.0."""
+        provisional until 1.0.0.
+
+        On a survey-weighted fit (`survey_weights`) `icc()` gives the adjusted
+        ICC only for a Gaussian or binomial model with a random intercept and
+        no random slope, and the unadjusted ICC is NaN: its divisor holds the
+        fixed-effect variance, which counts every sampled row once. With
+        random slopes, or on a Poisson model, it raises `ValueError`: there the
+        values would count every sampled row once, or read a refit of the null
+        model made without the survey weights."""
         e = self._effect_sizes(null_refit=True)
+        if e["icc_refusal"] is not None:
+            raise ValueError(e["icc_refusal"])
         return {"adjusted": e["adjusted"], "unadjusted": e["unadjusted"]}
 
     def _effect_sizes(self, null_refit):
         """The native `effect_sizes` of this fit: the R-squared pair and the
         two ICCs, or None on a Poisson or negative binomial GLMM when
-        `null_refit` is False (they need a refit of the null model)."""
+        `null_refit` is False (they need a refit of the null model). On a
+        survey fit a refused pair is None and `r2_refusal` or `icc_refusal`
+        holds the message."""
         return _native.call(
             "effect_sizes",
             {
@@ -1556,6 +1654,27 @@ class Fit:
         mv = self.model_vcov
         return None if mv is None else np.asarray(mv, dtype=float).tolist()
 
+    def _survey_arg(self):
+        """`survey` as the native `summary`, `compare_fits` and `contrast_test`
+        take it, None on a fit without survey weights."""
+        s = self.survey
+        if s is None:
+            return None
+        return {
+            "n_groups": [int(v) for v in s["n_groups"].values()],
+            "levels": list(s["levels"]),
+            "sum_weights": float(s["sum_weights"]),
+            "scaling": s.get("scaling"),
+            "vcov": np.asarray(s["vcov"], dtype=float).tolist(),
+            "names": list(s["names"]),
+            "estimate": np.asarray(s["estimate"], dtype=float).tolist(),
+            "variance": [bool(v) for v in s["variance"]],
+            # A fit pickled before these keys has none: the summary then
+            # prints no Weights line.
+            "weights": s.get("weights"),
+            "conditional": s.get("conditional"),
+        }
+
     def _record_arg(self):
         """`satterthwaite_record` as the native `contrast_test` and `pairwise`
         take it, None when the fit has none."""
@@ -1598,6 +1717,7 @@ class Fit:
             "link": self.link,
             "weights": kept["weights"],
             "offset": kept["offset"],
+            "survey_levels": kept.get("survey_levels"),
         }
 
     def _stored_numbers(self):
@@ -1669,9 +1789,11 @@ _CATEGORIES = {
     "precision_limited": PrecisionLimitedWarning,
     "non_integer_response": NonIntegerResponseWarning,
     "satterthwaite_curvature": SatterthwaiteCurvatureWarning,
+    "sandwich_information_not_pd": SandwichInformationNotPdWarning,
     "weight_power_at_bound": WeightPowerAtBoundWarning,
     "weight_power_search_failures": WeightPowerSearchFailuresWarning,
     "weight_power_outside_unit": WeightPowerOutsideUnitWarning,
+    "weight_power_not_estimated": WeightPowerNotEstimatedWarning,
     "weight_power_implausible": WeightPowerImplausibleWarning,
     "robust_with_random_slope": RobustWithRandomSlopeWarning,
     "robust_se_unidentified": RobustSeUnidentifiedWarning,
@@ -1731,6 +1853,7 @@ def _prepare_columns(
     drop_missing_arguments=False,
     model_matrix=False,
     new_data=False,
+    survey=None,
 ):
     """The columns of `data` that `formulas` use, as the native `fit` takes them,
     with `weights=`/`offset=` checked: `(numeric_columns, factor_columns,
@@ -1747,7 +1870,12 @@ def _prepare_columns(
     name (a grouping column may be absent), and a row with a missing value
     raises. `row_index` is None when no row was dropped, and otherwise each
     kept row's 0-based position in `data` as int64 bytes, which the
-    `_native` entry points take so an error names the caller's row."""
+    `_native` entry points take so an error names the caller's row.
+    `weights` may also be the name of a column of `data`.
+    `survey` (`fit`) is the survey-weight columns of `data`, one per level,
+    or None; a row where any is missing is dropped as a row with a missing
+    value in a formula column, and the sixth entry returned is the columns as
+    float arrays over the kept rows (None without them)."""
     # Only the columns the formula actually uses are read from here on — see
     # `_formula_columns`.
     used_columns, repeated = _columns(data)
@@ -1856,6 +1984,22 @@ def _prepare_columns(
     # R's fastglmm() checks them before na.action: a NaN weight is a bad
     # argument, not a missing value.
     n_rows = len(na_mask) if na_mask is not None else None
+    # Mirrors the R port's .add_weights - change together.
+    if isinstance(weights, str):
+        if weights not in used_columns:
+            raise ValueError(f"column(s) not found in data: {weights}")
+        weights = used_columns[weights]
+    elif (
+        isinstance(weights, (list, tuple))
+        and len(weights) >= 2
+        and len(weights) != n_rows
+        and all(isinstance(w, str) for w in weights)
+    ):
+        raise ValueError(
+            "weights takes one column: precision weights or binomial trial counts, as in "
+            "lme4. For sampling weights at each level (WeMix's `weights`), use "
+            'survey_weights=("w1", "w2")'
+        )
     if weights is not None:
         weights = _row_array(weights, "weights", n_rows, drop_missing_arguments)
         if np.any(weights <= 0):
@@ -1867,6 +2011,17 @@ def _prepare_columns(
     for arr in (weights, offset):
         if drop_missing_arguments and arr is not None and na_mask is not None:
             na_mask = na_mask & ~np.isnan(arr)
+    if survey is not None:
+        # The R port's frame holds these columns too, so na.action drops the
+        # same rows - change together (glmm-r/R/fastglmm.R, .add_survey).
+        # The kernel checks the values (finite, > 0), naming the row.
+        survey = tuple(
+            _row_array(w, "survey_weights", n_rows, missing_ok=True, finite=False) for w in survey
+        )
+        where = "a column the formula uses or a survey weight"
+        if na_mask is not None:
+            for w in survey:
+                na_mask = na_mask & ~np.isnan(w)
 
     drop = na_mask is not None and not na_mask.all()
     if drop:
@@ -1894,6 +2049,8 @@ def _prepare_columns(
             weights = weights[na_mask]
         if offset is not None:
             offset = offset[na_mask]
+        if survey is not None:
+            survey = tuple(w[na_mask] for w in survey)
 
     # Columns cross as the raw bytes of float64 values and uint32 factor codes
     # (`from_bytes` in glmm-py/src/lib.rs).
@@ -1934,7 +2091,7 @@ def _prepare_columns(
             else:
                 numeric_columns[name] = np.array([float(v) for v in values], dtype=float).tobytes()
     row_index = np.flatnonzero(na_mask).astype(np.int64).tobytes() if drop else None
-    return numeric_columns, factor_columns, weights, offset, row_index
+    return numeric_columns, factor_columns, weights, offset, row_index, survey
 
 
 def _check_lengths(lengths):
@@ -2120,6 +2277,23 @@ def _fit_from_native(r, formula, store, kept):
         se_type=r["se_type"],
         model_vcov=np.asarray(r["model_vcov"], dtype=float) if r["model_vcov"] else None,
         robust=_robust_record(r["robust"]),
+        survey=None
+        if r["survey"] is None
+        else {
+            "n_groups": dict(
+                zip(r["re_group_names"], map(int, r["survey"]["n_groups"]), strict=True)
+            ),
+            "levels": list(r["survey"]["levels"]),
+            "sum_weights": float(r["survey"]["sum_weights"]),
+            "scaling": r["survey"]["scaling"],
+            # (k, k) also when the fit has no sandwich (k = 0).
+            "vcov": np.asarray(r["survey"]["vcov"], dtype=float).reshape(
+                len(r["survey"]["names"]), len(r["survey"]["names"])
+            ),
+            "names": list(r["survey"]["names"]),
+            "estimate": np.asarray(r["survey"]["estimate"], dtype=float),
+            "variance": np.asarray(r["survey"]["variance"], dtype=bool),
+        },
         _kernel_parts={
             **kept,
             "condvar": r["condvar"],
@@ -2156,7 +2330,7 @@ def fit(
     weights=None,
     offset=None,
     wald_se="hessian",
-    nagq=1,
+    nagq=None,
     warm_start=None,
     satterthwaite=True,
     condvar=True,
@@ -2164,6 +2338,9 @@ def fit(
     anova_test="auto",
     weight_power=None,
     se_type=None,
+    survey_weights=None,
+    conditional_weights=False,
+    survey_scaling="none",
 ):
     """Fit `formula` against `data`'s columns and return a `Fit`.
 
@@ -2173,10 +2350,18 @@ def fit(
         case is ignored ("Gamma" is "gamma"), and R's "negative.binomial" and
         "inverse.gaussian" are accepted.
     nagq: adaptive Gauss-Hermite quadrature nodes per random-effect dimension
-        (odd, 1..=25; default 1 = Laplace). k>1 applies to binomial, Poisson,
+        (odd, 1..=25, 1 = Laplace), or None (default) for automatic: 25 on a
+        binomial or Poisson survey fit with at most 3 random effects over all
+        levels, Laplace with an AgqFallbackWarning on one with more, and
+        Laplace on every other fit. nagq=0 (lme4's fast fit) raises
+        ValueError. k>1 applies to binomial, Poisson,
         negative-binomial and Gamma models with a single grouping factor and
-        q <= 3 random effects per
-        group (temporary cap); any other shape warns and falls back to Laplace.
+        q <= 3 random effects per group (temporary cap). With two or more
+        grouping factors, nested or crossed, k>1 raises ValueError (use
+        nagq=1); with more random effects per group it warns and falls back
+        to Laplace. A binomial or Poisson survey fit (`survey_weights`) takes k>1 at three
+        levels too, with at most 3 random effects over all levels; more raises
+        ValueError.
     init_theta: negative-binomial shape seed, named for `MASS::glm.nb(init.theta=)`
         — the same knob, and the name the R port exposes: the starting value of
         the shape search (the same slot as `warm_start["dispersion"]`; give one
@@ -2184,6 +2369,15 @@ def fit(
         negative-binomial fit. Distinct from `warm_start["theta"]`, which is the
         random-effect Cholesky vector (lme4's `start=list(theta=)`); they are
         unrelated parameters and both may be passed in one call.
+    weights: per-row prior weights (lme4's `weights=`): the name of a column
+        of `data`, or an array of length n. Two or more names raise
+        ValueError: WeMix's `weights` are `survey_weights` here. On a family
+        with an estimated dispersion (gaussian, gamma, inverse Gaussian) they
+        are precision weights, as in `lm`, `glm` and lme4: row i has
+        dispersion phi / weights[i]. On a binomial model they are the trial
+        counts, with the success proportion as the response. None = no
+        weights. Survey weights are the separate `survey_weights` argument,
+        and the two cannot be combined.
     offset: per-row additive offset on the linear-predictor scale, length n
         (R's `offset=`): eta = offset + X*beta (+ Z*b). A fixed known
         contribution, not a parameter — the canonical use is a Poisson
@@ -2194,7 +2388,8 @@ def fit(
         for negative binomial, phi for a Gamma model with random effects; any
         other family, and a Gamma model without random effects, ignores it with
         an ArgumentIgnoredWarning. See `init_theta` above for why
-        "theta" here is NOT the negative-binomial shape.
+        "theta" here is NOT the negative-binomial shape. A survey fit
+        (`survey_weights`) takes no start: giving one raises ValueError.
     satterthwaite: compute lmerTest's Satterthwaite degrees of freedom for a
         Gaussian mixed model's t tests (default True). False skips that pass:
         the summary then tests with z and says "df not computed", and
@@ -2223,6 +2418,8 @@ def fit(
         takes the weights as given (power 1), so the estimates differ;
         weight_power="estimate" with False estimates the power by ML.
         Any other family: ML; True is ignored with an ArgumentIgnoredWarning.
+        A Gaussian survey fit (`survey_weights`): ML under None and False;
+        True raises `ValueError`.
     anova_test: when the likelihood-ratio tables of `glmm.anova(m, test=)` are
         made. Every fit stores its Wald chi-squared (or F) tables, with no
         refit. "auto" (default) makes the likelihood-ratio tables the first
@@ -2233,7 +2430,9 @@ def fit(
         and `glmm.anova` then refuses a test that needs them. The tables
         refit the model once per distinct reduced design, and under "auto"
         once more for the fit itself. On a fit with F rows the fit stands and
-        `glmm.anova(m, test="LRT")` raises.
+        `glmm.anova(m, test="LRT")` raises. A survey fit (`survey_weights`)
+        has no likelihood-ratio tables: under every value, `glmm.anova`
+        refuses a test that needs them.
     weight_power: None, "estimate" or a finite number: the power on
         `weights=`, so row i has variance sigma^2 * weights[i]^-weight_power.
         "estimate" fits the power by REML (by ML with reml=False) and refits at
@@ -2246,7 +2445,8 @@ def fit(
         1 has no simulation evidence behind it. A number other than 1 needs a
         Gaussian model when there are weights; without weights it changes
         nothing and warns (ArgumentIgnoredWarning). `Fit.weight_power` reports
-        the value used, the estimate on a fitted power.
+        the value used, the estimate on a fitted power. On a survey fit
+        (`survey_weights`) any value but None raises `ValueError`.
     se_type: None, "model" or "robust", the standard error the fit reports.
         None gives "robust" on a REML fit that estimates the weight power
         with one grouping factor and no random slope (CR2, Pustejovsky-Tipton
@@ -2254,7 +2454,48 @@ def fit(
         else. "robust" works on any Gaussian model with at most one grouping
         factor, by REML when it has one or estimates the weight power, and
         warns on a random slope (`RobustWithRandomSlopeWarning`).
-        `Fit.se_type` reports the value used, and `Fit.df_method` the df.
+        `Fit.se_type` reports the value used, and `Fit.df_method` the df. On a
+        survey fit (`survey_weights`) None gives "robust", the CR1 sandwich,
+        and "model" raises `ValueError`.
+    survey_weights: None, or two or more column names of `data`, one per
+        level, level 1 first: sampling weights at each level, as WeMix's
+        `mix(weights=)` takes them. The level-1 column holds each row's
+        weight, each column above it the weight of a unit at its level, the
+        same on every row of the unit. The model needs one grouping factor
+        per level above the rows, nested (`(1 | school/class)` for three
+        levels); which grouping is which level comes from the data, the one
+        with more groups being the lower level. The fit maximizes the
+        pseudo-likelihood of Rabe-Hesketh & Skrondal (2006): each row's
+        log-density times its weight divided by its unit's weight, and each
+        unit's log-likelihood term times its own weight divided by the weight
+        of the unit above it (at the top level, times its weight). These are
+        not `weights=`, which are precision weights or trial counts; the two
+        cannot be combined. A survey fit needs maximum likelihood and a
+        Gaussian (identity), binomial (logit, 0/1 response) or Poisson (log)
+        family. A Gaussian fit takes any number of levels; a binomial or
+        Poisson fit takes three levels at most. Its
+        standard errors are the sandwich (CR1) over every parameter, tested
+        with z; `Fit.survey` holds the covariance of all parameters, `aic`
+        and `bic` are NaN, and the likelihood-ratio tests and `simulate`
+        refuse it. A row where a survey weight is missing is dropped with the
+        rest of the row. A binomial or Poisson survey fit runs 25 quadrature
+        nodes by default; pass `nagq=13` to match WeMix.
+    conditional_weights: False (default): every column holds unconditional
+        weights. True: each column below the top holds the weights
+        conditional on the unit above, and the fit multiplies them from the
+        top: at three levels w2 = w2|3 * w3 first, then w1 = w1|2 * w2, and
+        the same way down from the top at more levels. Any number of levels
+        on a Gaussian model, three at most on binomial and Poisson. WeMix's
+        `cWeights`.
+    survey_scaling: how the fit rescales the level-1 weights within each
+        unit of the lowest grouping (each class) before it fits. "none"
+        (default): the weights as given, as WeMix takes them. "size": the
+        row weights of each unit sum to its number of rows. "effective":
+        they sum to the unit's effective sample size (sum of a)^2 / sum of
+        a^2, where a is a row's weight divided by its unit's weight. Only
+        the level-1 weights are scaled; the weights of level 2 and above are
+        used as given. Stata's `mixed` calls these `pwscale(size)` and
+        `pwscale(effective)`. Any value but "none" needs `survey_weights`.
 
     A categorical column's level order is honored: the first level is the
     treatment-contrast base, so `pd.Categorical(x, categories=[…])` fits against
@@ -2269,14 +2510,26 @@ def fit(
     """
     _check_call(formula)
     store = []
-    numeric_columns, factor_columns, weights, offset, row_index = _prepare_columns(
-        data, [formula], weights, offset, store
+    if conditional_weights is not True and conditional_weights is not False:
+        raise ValueError(f"conditional_weights must be True or False, got {conditional_weights!r}")
+    # Mirrors the R port's cWeights check - change together.
+    if conditional_weights and survey_weights is None:
+        raise ValueError("conditional_weights=True needs survey_weights")
+    survey = None if survey_weights is None else _survey_columns(data, survey_weights)
+    numeric_columns, factor_columns, weights, offset, row_index, survey = _prepare_columns(
+        data, [formula], weights, offset, store, survey=survey
     )
+    if survey is not None and conditional_weights:
+        # Mirrors the R port's cWeights product - change together.
+        survey = list(survey)
+        for level in range(len(survey) - 2, -1, -1):
+            survey[level] = survey[level] * survey[level + 1]
     kept = {
         "numeric": numeric_columns,
         "factor": factor_columns,
         "weights": weights.tobytes() if weights is not None else None,
         "offset": offset.tobytes() if offset is not None else None,
+        "survey_levels": None if survey is None else [w.tobytes() for w in survey],
         "row_index": row_index,
     }
     r = _native.call(
@@ -2293,6 +2546,8 @@ def fit(
             "init_theta": init_theta,
             "weights": kept["weights"],
             "offset": kept["offset"],
+            "survey_levels": kept["survey_levels"],
+            "survey_scaling": survey_scaling,
             # str keys, so a key of another type reaches the unknown-key note.
             "warm_start": (
                 {str(k): v for k, v in warm_start.items()}
@@ -2311,7 +2566,35 @@ def fit(
     )
     if anova_test == "auto":
         kept["lrt_call"] = (wald_se, r["nagq"], r["dispersion_held"], r["warm_start"])
-    return _fit_from_native(r, formula, store, kept)
+    m = _fit_from_native(r, formula, store, kept)
+    if m.survey is not None:
+        m.survey["weights"] = list(survey_weights)
+        m.survey["conditional"] = conditional_weights
+    return m
+
+
+def _survey_columns(data, names):
+    """The columns of `data` that `survey_weights` names, one per level,
+    unflattened. Mirrors the R port's .add_survey (glmm-r/R/fastglmm.R) -
+    change together."""
+    # A list or tuple only: a set has no order, so the levels could swap.
+    if (
+        not isinstance(names, (list, tuple))
+        or len(names) < 2
+        or not all(isinstance(n, str) for n in names)
+    ):
+        raise ValueError(
+            f"survey_weights must be two or more column names of data, level 1 first; got {names!r}"
+        )
+    columns, _ = _columns(data)
+    missing = [n for n in names if n not in columns]
+    if missing:
+        raise ValueError(f"survey_weights column(s) not found in data: {', '.join(missing)}")
+    cols = tuple(columns[n] for n in names)
+    # A declared categorical of numbers would cross as its values.
+    if any(_levels_and_codes(c) is not None for c in cols):
+        raise ValueError("survey_weights must be a numeric array with one entry per row of data")
+    return cols
 
 
 def model_matrix(data, formula):
@@ -2334,7 +2617,7 @@ def model_matrix(data, formula):
     refused, and so is a row with a missing value in a column the formula
     reads: drop such rows first, so `X` stays aligned with `data`.
     """
-    numeric_columns, factor_columns, _, _, _ = _prepare_columns(
+    numeric_columns, factor_columns, _, _, _, _ = _prepare_columns(
         data, [formula], None, None, [], model_matrix=True
     )
     n_rows = _row_count(data, numeric_columns, factor_columns)

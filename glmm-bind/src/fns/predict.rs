@@ -99,7 +99,16 @@ pub(crate) fn simulate(inp: &mut Inputs) -> Result<Value, BindError> {
     let rows = Rows::read(inp)?;
     let family = d.family().map_err(|e| rows.error(e.into()))?;
     let draws = orchestrate::simulate(
-        &d.formula, d.numeric, d.factors, family, d.weights, d.offset, &parts, nsim, seed,
+        &d.formula,
+        d.numeric,
+        d.factors,
+        family,
+        d.weights,
+        d.offset,
+        d.survey.is_some(),
+        &parts,
+        nsim,
+        seed,
     )
     .map_err(|e| rows.error(e))?;
     Ok(Value::Vec(draws))

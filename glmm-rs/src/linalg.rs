@@ -81,10 +81,11 @@ fn with_seq_stack<R>(
 /// `faer::Mat::llt`'s own steps (`Llt::new`: lower-triangle copy into a zeroed
 /// `Mat`, `cholesky_in_place` with the default regularization, strict upper
 /// triangle zeroed) and its solve, but at `Par::Seq`. `Mat::llt` reads
-/// `faer::get_global_parallelism()` on every call, which on a native build with
-/// faer's default `rayon` feature is `Par::rayon(0)`: the first call spawns
-/// rayon's global pool although this crate's own `parallel` feature is off, and
-/// a dimension past faer's blocking threshold hands the recursion to it. The
+/// `faer::get_global_parallelism()` on every call. This crate leaves faer's
+/// `rayon` feature off, so that is `Par::Seq`, but another crate in the build
+/// can turn the feature on, and then it is `Par::rayon(0)`: the first call
+/// spawns rayon's global pool although this crate's own `parallel` feature is
+/// off, and a dimension past faer's blocking threshold hands the recursion to it. The
 /// kernels' hot Choleskys already take `Par` explicitly
 /// ([`chol_lower`] in the LMM kernel, the β-Schur border in `glmm::pirls`);
 /// `SeqLlt` takes the same
@@ -177,8 +178,8 @@ pub(crate) fn chol_lower(a: &[f64], dim: usize, l_out: &mut [f64]) -> bool {
     use faer::{Par, Spec};
     // Copy A's lower triangle into `l_out` and factor THAT in place instead of calling
     // `MatRef::llt`. `.llt` reads `faer::get_global_parallelism()` on every call,
-    // which is `Par::rayon(0)` in any build with
-    // faer's default `rayon` feature: the first call spawns rayon's whole global pool
+    // which is `Par::rayon(0)` in any build where some crate turns on
+    // faer's `rayon` feature: the first call spawns rayon's whole global pool
     // and every later call with dim > 64 hands the blocked recursion to it.
     // `cholesky_in_place` takes `Par` as an argument — the same rule the PIRLS
     // Choleskys and [`syrk_lower_sub`]'s GEMM already follow.

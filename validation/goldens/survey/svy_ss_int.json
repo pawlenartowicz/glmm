@@ -1,0 +1,30 @@
+{
+  "dataset": "svy_ss_int",
+  "engine": "WeMix",
+  "engine_version": "4.0.3",
+  "family": "gaussian",
+  "converged": true,
+  "coef_names": ["(Intercept)", "Days"],
+  "estimates": {
+    "beta": [251.461897640289, 10.4072635209236],
+    "se": [6.33866782836076, 1.81532392654331],
+    "varcomp": [
+      {
+        "group": "Subject",
+        "terms": ["(Intercept)"],
+        "stddev": [36.5798380722186],
+        "corr": [
+          [1]
+        ]
+      }
+    ],
+    "sigma": 31.6345787168329
+  },
+  "lnl": -1048.34318418761,
+  "se_vars": {
+    "Subject.(Intercept)": 518.021644177572,
+    "Residual": 267.345503055584
+  },
+  "nquad": null,
+  "lnl_constants": "full"
+}

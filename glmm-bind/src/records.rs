@@ -9,12 +9,13 @@ use glmm::formula::anova::{
 use glmm::inference::{Objective, Reference};
 use glmm::orchestrate::{
     self, CondvarCrossRecord, FitResult, NoteInfo, PairwiseColumns, RobustRecord,
-    SatterthwaiteRecord, StoredParts, TermColumns, TermTableError,
+    SatterthwaiteRecord, StoredParts, SurveyRecord, TermColumns, TermTableError,
 };
-use glmm::{Dispersion, SeType};
+use glmm::{Dispersion, SeType, SurveyScaling};
 
 use crate::anova_text;
 use crate::error::BindError;
+use crate::fns::SURVEY_SCALINGS;
 use crate::inputs::Inputs;
 use crate::notes::{self, Failed, FitText};
 use crate::options::{self, FitArgs};
@@ -181,8 +182,9 @@ fn robust_record(rec: RobustRecord) -> Value {
 /// non-convergence (`failure`, `Null` on a converged fit) and of a singular
 /// converged fit (`singular_warning`, otherwise `Null`) rendered for
 /// the family and link the call fitted and the port's `row_base`. The record
-/// echoes the parsed options: `family`, `link`, `nagq` (the nodes used, 1
-/// when the model fell back from adaptive quadrature), `dispersion_held`
+/// echoes the parsed options: `family`, `link`, `nagq` (the nodes used: 1 on
+/// a fit without quadrature and when the model fell back from adaptive
+/// quadrature, the resolved count of an automatic `nagq`), `dispersion_held`
 /// and `warm_start` (`beta`, `theta`, `dispersion`), as `run_fit` took them;
 /// `argument_notes` are the warnings of the options it did not use, worded
 /// for `port`, apart from the kernel's `notes`.
@@ -209,8 +211,8 @@ pub(crate) fn fit_record(r: FitResult, args: &FitArgs, port: Port, row_base: usi
         names,
         re_groups,
         re_term_index,
-        agq_warning,
         // Read by `argument_notes`.
+        agq_warning: _,
         reml_warning: _,
         loglik,
         df,
@@ -231,6 +233,7 @@ pub(crate) fn fit_record(r: FitResult, args: &FitArgs, port: Port, row_base: usi
         model_vcov,
         robust,
         offset,
+        survey,
         design_summary,
         nobs,
         boundary,
@@ -346,14 +349,7 @@ pub(crate) fn fit_record(r: FitResult, args: &FitArgs, port: Port, row_base: usi
             )
             .with("family", text(family))
             .with("link", text(link))
-            .with(
-                "nagq",
-                Value::I64(if agq_warning {
-                    1
-                } else {
-                    i64::from(args.options.nagq)
-                }),
-            )
+            .with("nagq", Value::I64(i64::from(nodes.max(1))))
             .with(
                 "dispersion_held",
                 match args.options.dispersion {
@@ -424,6 +420,30 @@ pub(crate) fn fit_record(r: FitResult, args: &FitArgs, port: Port, row_base: usi
             .with("r_squared", Value::F64(r_squared))
             .with("adj_r_squared", Value::F64(adj_r_squared))
             .with("offset", opt_vec(offset))
+            .with(
+                "survey",
+                survey.map_or(Value::Null, |s| {
+                    Value::Record(
+                        Record::new()
+                            .with(
+                                "n_groups",
+                                Value::IntVec(
+                                    s.n_groups
+                                        .iter()
+                                        .map(|&n| i64::try_from(n).unwrap_or(i64::MAX))
+                                        .collect(),
+                                ),
+                            )
+                            .with("levels", Value::StrVec(s.levels))
+                            .with("sum_weights", Value::F64(s.sum_weights))
+                            .with("scaling", text(scaling_name(s.scaling)))
+                            .with("vcov", vecs(s.vcov))
+                            .with("names", Value::StrVec(s.names))
+                            .with("estimate", Value::Vec(s.estimate))
+                            .with("variance", Value::BoolVec(s.variance)),
+                    )
+                }),
+            )
             .with("objective", text(objective))
             .with("objective_nodes", Value::I64(i64::from(nodes)))
             .with("term_table_type3", term_record(&term_table_type3))
@@ -636,6 +656,46 @@ pub(crate) fn read_satterthwaite(mut r: Inputs) -> Result<SatterthwaiteRecord, B
     })
 }
 
+/// The name of `scaling` in [`SURVEY_SCALINGS`].
+fn scaling_name(scaling: SurveyScaling) -> &'static str {
+    SURVEY_SCALINGS
+        .iter()
+        .find(|(_, s)| *s == scaling)
+        .map_or("none", |(name, _)| name)
+}
+
+/// A stored fit's `survey`, as [`fit_record`] writes it. A missing
+/// `levels`, `estimate` or `variance` is read as empty, which
+/// `orchestrate::contrast_test` refuses as a malformed record; a missing
+/// `scaling`, as on a fit stored before it, is `"none"`.
+pub(crate) fn read_survey(mut r: Inputs) -> Result<SurveyRecord, BindError> {
+    let names = r.strs("names")?;
+    let scaling = match r.opt_string("scaling")? {
+        None => SurveyScaling::None,
+        Some(name) => SURVEY_SCALINGS
+            .iter()
+            .find(|(n, _)| *n == name)
+            .map(|&(_, s)| s)
+            .ok_or_else(|| {
+                BindError::invalid_argument(format!("survey.scaling {name:?} is not known"))
+            })?,
+    };
+    Ok(SurveyRecord {
+        n_groups: r.usizes("n_groups")?,
+        levels: r.opt_strs("levels")?.unwrap_or_default(),
+        sum_weights: r.f64("sum_weights")?,
+        scaling,
+        vcov: r.rows("vcov", names.len())?,
+        estimate: r.opt_vec("estimate")?.unwrap_or_default(),
+        variance: if r.has("variance") {
+            r.bools("variance")?
+        } else {
+            Vec::new()
+        },
+        names,
+    })
+}
+
 /// A stored fit's `robust`, as [`fit_record`] writes it.
 pub(crate) fn read_robust(mut r: Inputs) -> Result<RobustRecord, BindError> {
     Ok(RobustRecord {
@@ -807,5 +867,6 @@ pub(crate) fn read_model(mut m: Inputs) -> Result<Model, BindError> {
         coef,
         vcov,
         aliased: m.bools("aliased")?,
+        survey: m.opt_record("survey")?.is_some(),
     })
 }

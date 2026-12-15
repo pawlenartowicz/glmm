@@ -8,11 +8,8 @@ use super::{
     chisq_upper_p, f_upper_p, normal_quantile, t_quantile, t_two_sided_p, tukey_quantile,
     tukey_upper_p,
 };
+use crate::fit::common_tests::assert_exact;
 use serde::Deserialize;
-
-/// Relative band against the frozen R values. The fixture stores 15
-/// significant digits (at most 5e-15 relative rounding).
-const REL: f64 = 1e-12;
 
 #[derive(Deserialize)]
 struct TPoint {
@@ -67,13 +64,10 @@ fn load_tail_fixture() -> TailFixture {
     serde_json::from_str(&s).expect("parse tail fixture")
 }
 
+/// Against the frozen R value, which stores 15 significant digits (at most
+/// 5e-15 relative rounding).
 fn assert_rel(got: f64, want: f64, what: &str) {
-    let err = (got - want).abs();
-    assert!(
-        err <= REL * want.abs(),
-        "{what}: got {got:e}, R {want:e}, relative error {:e}",
-        err / want.abs()
-    );
+    assert_exact(&[got], &[want], 1.0, what);
 }
 
 #[test]
@@ -165,17 +159,16 @@ fn tukey_upper_p_two_means_is_the_t_test() {
         for df in [5.0, 30.0] {
             let want = t_two_sided_p(t, df);
             let got = tukey_upper_p(q, 2.0, df);
-            assert!(
-                ((got - want) / want).abs() <= REL,
-                "tukey_upper_p({q}, 2, {df}) = {got:e}, t test {want:e}"
+            assert_exact(
+                &[got],
+                &[want],
+                1.0,
+                &format!("tukey_upper_p({q}, 2, {df})"),
             );
         }
         let want = chisq_upper_p(t * t, 1.0);
         let got = tukey_upper_p(q, 2.0, f64::INFINITY);
-        assert!(
-            ((got - want) / want).abs() <= REL,
-            "tukey_upper_p({q}, 2, inf) = {got:e}, z test {want:e}"
-        );
+        assert_exact(&[got], &[want], 1.0, &format!("tukey_upper_p({q}, 2, inf)"));
     }
     for (q, k, df) in [
         (f64::NAN, 3.0, 10.0),
@@ -192,7 +185,8 @@ fn tukey_upper_p_two_means_is_the_t_test() {
 }
 
 /// `tukey_quantile` is the inverse of `tukey_upper_p`'s tail; an `alpha`
-/// outside `[0, 1]` or NaN gives NaN.
+/// outside `[0, 1]` or NaN gives NaN. The quantile is Newton on `ln sf` to
+/// machine precision, so the round trip is an identity to round-off.
 #[test]
 fn tukey_quantile_inverts_tukey_upper_p() {
     for k in [3.0, 6.0] {
@@ -200,9 +194,11 @@ fn tukey_quantile_inverts_tukey_upper_p() {
             for alpha in [0.05, 0.01] {
                 let q = tukey_quantile(alpha, k, df);
                 let back = tukey_upper_p(q, k, df);
-                assert!(
-                    ((back - alpha) / alpha).abs() <= 1e-10,
-                    "tukey_quantile({alpha}, {k}, {df}) = {q}: tail {back:e}"
+                assert_exact(
+                    &[back],
+                    &[alpha],
+                    1.0,
+                    &format!("tukey_quantile({alpha}, {k}, {df}) = {q}: tail"),
                 );
             }
         }

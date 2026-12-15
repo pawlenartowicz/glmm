@@ -1,17 +1,18 @@
 //! Tier 2 — the cross-engine tier.
 //!
 //! Asserts the crate against the frozen lme4 / MASS / GLMMadaptive / glmmTMB references
-//! at `validation/grid/tol.R`'s agreement bands: 83 goldens in `validation/goldens/` plus
-//! the weights tier (rungs 29-43) in `validation/goldens/weights/`. Reads frozen
-//! JSON, so it needs neither R nor Julia at runtime — but it refits all 98, so
-//! it is off by default:
+//! at the class bands (`oracle_support::class`, `validation/grid/tol.R`): 83 goldens in `validation/goldens/` plus
+//! the weights tier (rungs 29-43) in `validation/goldens/weights/`, and the
+//! survey tier's 17 WeMix fits in `validation/goldens/survey/` (`survey_corpus`).
+//! Reads frozen JSON, so it needs neither R nor Julia at runtime — but it refits
+//! all 115, so it is off by default:
 //!
 //! ```sh
 //! cargo test --features oracle-tests
 //! ```
 //!
-//! A failure here means glmm and the reference no longer agree by more than the
-//! calibration allowed. There are exactly three honest endings: a bug in glmm
+//! A failure here means glmm and the reference no longer agree within the
+//! band of the comparison's class. There are exactly three honest endings: a bug in glmm
 //! (fix it), a documented expected divergence (add the entry), or
 //! a reference-vs-reference gap. Widening a band
 //! to make red go green is none of them.
@@ -23,6 +24,7 @@
 mod oracle_support;
 
 use glmm::WaldSe;
+use oracle_support::class::{assert_loglik_not_worse, NO_SE_REL, SE_FRAC};
 use oracle_support::{
     align_coefs, assert_abs, assert_coefs, assert_rel, load_golden, refit, refit_with, tol, Golden,
 };
@@ -234,6 +236,313 @@ fn weights_corpus() -> Vec<(Golden, Vec<String>)> {
             (golden, factors_of(s))
         })
         .collect()
+}
+
+/// One row of the survey tier: the WeMix reference with the manifest row's
+/// model, the row's factors, and the two reference fields outside `estimates`.
+struct SurveyCell {
+    golden: Golden,
+    factors: Vec<String>,
+    /// WeMix's pseudo-log-likelihood at its optimum, every constant kept:
+    /// the golden's `lnlf` where it has one, else its `lnl`.
+    lnl: f64,
+    /// WeMix's SE of each variance parameter by WeMix's name; null on a cell
+    /// where WeMix gives no SEs.
+    se_vars: std::collections::BTreeMap<String, Option<f64>>,
+}
+
+/// The survey tier: the `datasets` rows of `validation/manifest.json` with
+/// `tier: "survey"`, each read from `validation/goldens/survey/`, where
+/// `validation/tools/goldens_survey.R` writes them from WeMix 4.0.3. As in
+/// [`weights_corpus`], the keys the result does not carry are injected here.
+fn survey_cells() -> Vec<SurveyCell> {
+    let dir = format!("{}/../validation", env!("CARGO_MANIFEST_DIR"));
+    let manifest: Value = serde_json::from_str(include_str!("../../validation/manifest.json"))
+        .expect("manifest parses");
+    manifest["datasets"]
+        .as_array()
+        .expect("manifest has datasets")
+        .iter()
+        .filter(|s| s["tier"].as_str() == Some("survey"))
+        .map(|s| {
+            let name = s["name"].as_str().expect("spec has a name");
+            let path = format!("{dir}/goldens/survey/{name}.json");
+            let raw = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{path}: {e}"));
+            let mut v: Value = serde_json::from_str(&raw).unwrap_or_else(|e| panic!("{name}: {e}"));
+            assert_eq!(
+                v["lnl_constants"], "full",
+                "{name}: the deviance gate compares glmm's loglik, which keeps every \
+                 constant, with WeMix's lnl as is"
+            );
+            assert_eq!(
+                v["nquad"], s["nagq"],
+                "{name}: WeMix's nQuad is not the row's nagq"
+            );
+            for key in v["estimates"].as_object().expect("estimates object").keys() {
+                assert!(
+                    ["beta", "se", "varcomp", "sigma"].contains(&key.as_str()),
+                    "{name}: estimates.{key} is read by no assertion"
+                );
+            }
+            let lnl = v
+                .get("lnlf")
+                .unwrap_or(&v["lnl"])
+                .as_f64()
+                .unwrap_or_else(|| panic!("{name}: no lnl"));
+            let se_vars = serde_json::from_value(v["se_vars"].clone())
+                .unwrap_or_else(|e| panic!("{name}: se_vars: {e}"));
+            let obj = v.as_object_mut().expect("result is an object");
+            obj.insert("name".into(), s["name"].clone());
+            obj.insert("data".into(), s["name"].clone());
+            obj.insert("kind".into(), kind_of(s).into());
+            obj.insert("r_formula".into(), s["r_formula"].clone());
+            // WeMix reports no singularity flag; nothing reads this one.
+            obj.insert("singular".into(), false.into());
+            let mut golden: Golden =
+                serde_json::from_value(v).unwrap_or_else(|e| panic!("{name}: {e}"));
+            golden.source = path;
+            golden.csv = Some(format!("{dir}/data/simulated/{name}.csv"));
+            golden.reml = s["reml"].as_bool();
+            golden.nagq = s["nagq"].as_u64().map_or(1, |k| k as u8);
+            let cols = s["survey_weights"]
+                .as_array()
+                .unwrap_or_else(|| panic!("{name}: survey_weights"));
+            let col = |c: &serde_json::Value| {
+                let c = c.as_str();
+                c.unwrap_or_else(|| panic!("{name}: survey_weights"))
+                    .to_string()
+            };
+            golden.survey_cols = Some(cols.iter().map(col).collect());
+            SurveyCell {
+                golden,
+                factors: factors_of(s),
+                lnl,
+                se_vars,
+            }
+        })
+        .collect()
+}
+
+/// WeMix's name for the survey parameter `name` ([`glmm::SurveyInfo::names`])
+/// (`cov[g][r,c]` for grouping `g`) of a fit whose groupings, in declaration
+/// order, are `blocks`, each its name and random-effect terms; `None` for a
+/// fixed effect, whose SE is WeMix's `se`. WeMix names a
+/// Gaussian fit's variances from `$varDF` (`g.x`, the covariance `g.x.(Intercept)`,
+/// `Residual`) and every other fit's from `$var_theta` (`g:x`, the covariance
+/// `g:(Intercept):x`), as `validation/tools/goldens_survey.R` records them.
+fn wemix_name(name: &str, blocks: &[(&str, &[String])], gaussian: bool) -> Option<String> {
+    if name.starts_with("beta[") {
+        return None;
+    }
+    if name == "sigma2" {
+        return Some("Residual".into());
+    }
+    let (g, rc) = name
+        .strip_prefix("cov[")
+        .and_then(|s| s.strip_suffix(']'))
+        .and_then(|s| s.split_once("]["))
+        .unwrap_or_else(|| panic!("unknown survey parameter {name}"));
+    let (r, c) = rc
+        .split_once(',')
+        .unwrap_or_else(|| panic!("unknown survey parameter {name}"));
+    let (group, terms) = blocks[g.parse::<usize>().expect("a grouping index")];
+    let t = |i: &str| terms[i.parse::<usize>().expect("an index")].as_str();
+    Some(match (r == c, gaussian) {
+        (true, true) => format!("{group}.{}", t(r)),
+        (true, false) => format!("{group}:{}", t(r)),
+        (false, true) => format!("{group}.{}.{}", t(r), t(c)),
+        (false, false) => format!("{group}:{}:{}", t(c), t(r)),
+    })
+}
+
+/// The two cells on which WeMix gives no SEs. On a two-effect binomial or
+/// Poisson fit with non-integer group weights WeMix raises each entry of the
+/// group's Cholesky block to the power `w2`, a negative entry gives NaN, and
+/// so does every score and the sandwich (`validation/tools/goldens_survey.R`).
+/// Their deviance, β and variance components are compared; their SEs are not.
+const SURVEY_NO_REFERENCE_SE: [&str; 2] = ["svy_bin_slope", "svy_poi_slope"];
+
+/// glmm's survey-weighted fit against WeMix 4.0.3 on the 17 cells of the
+/// survey tier, at two, three and four levels. The pseudo-deviance gates hard (equal or better within the
+/// DEVIANCE band; many units either way is a convention mismatch); β, the
+/// SEs, σ̂ and the variance components are sanity checks at their class
+/// bands, registry-backed as in [`goldens_agree_with_the_references`]. The
+/// variance SEs pair with WeMix's by name ([`wemix_name`]), never by position.
+#[test]
+fn survey_corpus() {
+    use oracle_support::divergence;
+    let cells = survey_cells();
+    assert_eq!(cells.len(), 17, "survey tier lost a cell");
+    let mut no_se = Vec::new();
+    for c in &cells {
+        let g = &c.golden;
+        let name = &g.name;
+        let factor_refs: Vec<&str> = c.factors.iter().map(String::as_str).collect();
+        let (f, cols, groups) = refit(g, &factor_refs);
+        assert!(f.converged(), "{name}: glmm did not converge");
+        if !g.converged {
+            eprintln!("WEMIX-NOT-CONVERGED {name}: WeMix stopped short of its optimum");
+        }
+        assert_loglik_not_worse(f.loglik(), c.lnl, &format!("{name}: deviance"));
+
+        let align = align_coefs(&cols, &g.coef_names, f.aliased(), name);
+        assert_coefs(
+            f.beta(),
+            Some(f.se()),
+            f.aliased(),
+            &align,
+            &g.estimates.beta,
+            SE_FRAC,
+            &format!("{name}: beta"),
+        );
+        if let Some(sigma) = g.estimates.sigma {
+            assert_rel(
+                f.dispersion().sqrt(),
+                sigma,
+                NO_SE_REL,
+                &format!("{name}: sigma"),
+            );
+        }
+        assert_eq!(
+            groups.len(),
+            c.factors.len(),
+            "{name}: one grouping per level above the rows"
+        );
+        for (gi, group) in groups.iter().enumerate() {
+            let block = g.estimates.block(group);
+            let (sds, corr) = f.stddev_corr(gi);
+            assert_eq!(block.stddev.len(), sds.len(), "{name}: {group} block width");
+            assert_eq!(
+                block.terms.len(),
+                sds.len(),
+                "{name}: {group} RE term count"
+            );
+            for (t, (&got, &want)) in sds.iter().zip(&block.stddev).enumerate() {
+                assert_rel(
+                    got,
+                    want,
+                    NO_SE_REL,
+                    &format!("{name}: stddev[{group}.{t}]"),
+                );
+            }
+            let want_corr = block.corr.as_ref().expect("WeMix writes corr");
+            for a in 0..sds.len() {
+                for b in (a + 1)..sds.len() {
+                    // A correlation with a member whose stddev is exactly 0
+                    // is undefined (glmm reports 0/0 = NaN), as in
+                    // `goldens_agree_with_the_references`.
+                    if sds[a] == 0.0 || sds[b] == 0.0 {
+                        continue;
+                    }
+                    assert_abs(
+                        corr[a][b],
+                        want_corr[a][b],
+                        NO_SE_REL,
+                        &format!("{name}: corr[{group}.{a}][{b}]"),
+                    );
+                }
+            }
+        }
+
+        // Each variance SE of glmm with WeMix's of the same name, before the
+        // no-SE skip, so every cell's names are paired.
+        let info = f
+            .survey()
+            .unwrap_or_else(|| panic!("{name}: no survey info"));
+        let k = info.names().len();
+        let gaussian = g.family == "gaussian";
+        let blocks: Vec<(&str, &[String])> = groups
+            .iter()
+            .map(|gr| (gr.as_str(), g.estimates.block(gr).terms.as_slice()))
+            .collect();
+        let pairs: Vec<(String, f64, Option<f64>)> = info
+            .names()
+            .iter()
+            .enumerate()
+            .filter_map(|(i, pname)| {
+                let wname = wemix_name(pname, &blocks, gaussian)?;
+                let want = *c.se_vars.get(&wname).unwrap_or_else(|| {
+                    panic!("{name}: glmm's {pname} is WeMix's {wname}, which the reference lacks")
+                });
+                Some((wname, info.vcov()[i * k + i].sqrt(), want))
+            })
+            .collect();
+        // WeMix's names of the parameters of a block with a stddev at 0.
+        let held: std::collections::BTreeSet<String> = info
+            .names()
+            .iter()
+            .filter(|pname| {
+                let g = pname
+                    .strip_prefix("cov[")
+                    .and_then(|s| s.split(']').next())
+                    .and_then(|g| g.parse::<usize>().ok());
+                g.is_some_and(|g| f.stddev_corr(g).0.contains(&0.0))
+            })
+            .filter_map(|pname| wemix_name(pname, &blocks, gaussian))
+            .collect();
+        let paired: std::collections::BTreeSet<&String> = pairs.iter().map(|p| &p.0).collect();
+        assert_eq!(
+            paired.len(),
+            c.se_vars.len(),
+            "{name}: reference variance SEs no glmm parameter pairs with: {:?}",
+            c.se_vars
+                .keys()
+                .filter(|n| !paired.contains(n))
+                .collect::<Vec<_>>()
+        );
+
+        // A cell has every reference SE or none.
+        let se = g.estimates.se.as_ref().expect("WeMix writes se");
+        let n_null = se.iter().filter(|s| s.is_none()).count()
+            + c.se_vars.values().filter(|s| s.is_none()).count();
+        if n_null > 0 {
+            assert_eq!(
+                n_null,
+                se.len() + c.se_vars.len(),
+                "{name}: some reference SEs are null, not all"
+            );
+            no_se.push(name.as_str());
+            eprintln!("SE-NA {name}: WeMix gives no SEs; deviance, beta, varcomp only");
+            continue;
+        }
+        assert_coefs(
+            f.se(),
+            None,
+            f.aliased(),
+            &align,
+            se,
+            NO_SE_REL,
+            &format!("{name}: se"),
+        );
+        for (wname, got, want) in &pairs {
+            // glmm holds a variance at 0 with its covariances and gives them
+            // no SE (NaN); WeMix stops on a small positive value.
+            if got.is_nan() && held.contains(wname) {
+                eprintln!(
+                    "SE-HELD {name}: {wname} is held at 0 by glmm (SE NaN); WeMix's SE {want:?}"
+                );
+                continue;
+            }
+            assert_rel(
+                *got,
+                want.expect("non-null"),
+                NO_SE_REL,
+                &format!("{name}: se_vars[{wname}]"),
+            );
+        }
+    }
+    assert_eq!(
+        no_se, SURVEY_NO_REFERENCE_SE,
+        "the cells without reference SEs changed"
+    );
+    // A registry entry for a survey cell that no longer fires is stale.
+    let reg = divergence::registry();
+    let fired = reg.fired();
+    for e in reg.scoped() {
+        if cells.iter().any(|c| c.golden.name == e.cell) {
+            assert!(fired.contains(&e.id), "{}: stale divergence entry", e.id);
+        }
+    }
 }
 
 /// The `unit_identity` gate of the weights tier: on a row whose manifest `gate`
@@ -691,17 +1000,25 @@ fn goldens_agree_with_the_references() {
             continue;
         }
 
-        let (beta_band, se_band, sd_band) = match shape {
-            Shape::VectorAgq => (
-                tol::AGQ_BETA_REL,
-                tol::AGQ_SE_HESSIAN_REL,
-                tol::AGQ_STDDEV_REL,
+        // β in units of glmm's own SE, except on the vector-AGQ rungs, whose
+        // named bands are relative.
+        let (beta_se, beta_band, se_band, sd_band, corr_band) = match shape {
+            Shape::VectorAgq => {
+                let [b, se, sd, corr] = tol::agq_bands(g.nagq);
+                (None, b, se, sd, corr)
+            }
+            _ => (
+                Some(f.se()),
+                SE_FRAC,
+                tol::SE_REL,
+                tol::STDDEV_REL,
+                NO_SE_REL,
             ),
-            _ => (tol::BETA_REL, tol::SE_REL, tol::STDDEV_REL),
         };
 
         assert_coefs(
             f.beta(),
+            beta_se,
             f.aliased(),
             &align,
             &g.estimates.beta,
@@ -715,6 +1032,7 @@ fn goldens_agree_with_the_references() {
         if let Some(se) = g.estimates.se.as_ref().filter(|_| !excused(&g, "se")) {
             assert_coefs(
                 f.se(),
+                None,
                 f.aliased(),
                 &align,
                 se,
@@ -724,12 +1042,13 @@ fn goldens_agree_with_the_references() {
         }
         if let Some(se) = &g.estimates.se_hessian {
             let band = if shape == Shape::VectorAgq {
-                tol::AGQ_SE_HESSIAN_REL
+                se_band
             } else {
                 tol::SE_HESSIAN_REL
             };
             assert_coefs(
                 f.se(),
+                None,
                 f.aliased(),
                 &align,
                 se,
@@ -745,6 +1064,7 @@ fn goldens_agree_with_the_references() {
             let (fx, _, _) = refit_with(&g, &factor_refs, WaldSe::Rx);
             assert_coefs(
                 fx.se(),
+                None,
                 fx.aliased(),
                 &align,
                 se_rx,
@@ -765,12 +1085,7 @@ fn goldens_agree_with_the_references() {
             );
         }
         if let Some(theta) = g.estimates.theta {
-            assert_rel(
-                f.dispersion(),
-                theta,
-                tol::BETA_REL,
-                &format!("{name}: theta"),
-            );
+            assert_rel(f.dispersion(), theta, NO_SE_REL, &format!("{name}: theta"));
         }
         if let Some(phi) = g
             .estimates
@@ -780,7 +1095,7 @@ fn goldens_agree_with_the_references() {
             assert_rel(
                 f.dispersion(),
                 phi,
-                tol::BETA_REL,
+                NO_SE_REL,
                 &format!("{name}: dispersion"),
             );
         }
@@ -792,9 +1107,8 @@ fn goldens_agree_with_the_references() {
         // fraction of a unit rather than tens of units (cbpp_agq_k7: corrected
         // dev 183.9667 vs the nAGQ=1 reference 184.0526, Δdev 0.086). That
         // residual clears the gate because the gate is one-sided — glmm landing
-        // BELOW the reference is free, and DEV_BIG is the two-sided guard the
-        // 0.086 is measured against. It is 430x DEV_EPS, which only bounds how
-        // much WORSE than the reference glmm may be. A golden with no `loglik` at
+        // BELOW the reference is free up to DEV_BIG, and the DEVIANCE band only
+        // bounds how much WORSE than the reference glmm may be. A golden with no `loglik` at
         // all (the six GLMMadaptive vector-RE-AGQ rungs, `Shape::VectorAgq`,
         // which never report one) has no deviance to gate — printed loudly
         // rather than silently skipped, and refused on any other shape, so the
@@ -817,16 +1131,7 @@ fn goldens_agree_with_the_references() {
                 eprintln!("DEV-NA {name}: golden carries no loglik — parameter sanity only")
             }
             (None, Some(dev_ref)) => {
-                let dev_g = -2.0 * f.loglik();
-                let d = dev_g - dev_ref;
-                assert!(
-                    d.abs() <= oracle_support::DEV_BIG,
-                    "{name}: |Δdev|={d:.3e} > DEV_BIG — suspected convention mismatch"
-                );
-                assert!(
-                    d <= oracle_support::DEV_EPS,
-                    "{name}: Δdev={d:.3e} > DEV_EPS — worse optimum than reference"
-                );
+                assert_loglik_not_worse(f.loglik(), -dev_ref / 2.0, &format!("{name}: deviance"));
             }
         }
 
@@ -860,7 +1165,7 @@ fn goldens_agree_with_the_references() {
                             assert_abs(
                                 corr[a][b],
                                 want_corr[a][b],
-                                tol::AGQ_CORR_ABS,
+                                corr_band,
                                 &format!("{name}: {gname} corr[{a}][{b}]"),
                             );
                         }
@@ -884,7 +1189,6 @@ fn goldens_agree_with_the_references() {
 fn assert_documented_divergences_all_fired() {
     use oracle_support::divergence;
     let reg = divergence::registry();
-    let fired = reg.fired();
     // Keyed on the golden's `name`, not its `data`: `Registry::covers` parses the
     // fixture out of the `"{name}: {quantity}"` assertion context, so an oracle-tier
     // entry's `cell` field holds a golden name. (`validation/grid/compare.R` reads that
@@ -892,6 +1196,16 @@ fn assert_documented_divergences_all_fired() {
     // where the two names coincide.)
     let in_corpus: std::collections::BTreeSet<String> =
         corpus().into_iter().map(|(g, _)| g.name).collect();
+    // The registry is shared by every test in this binary: only the entries
+    // of this corpus's goldens are this test's to account for.
+    let fired: std::collections::BTreeSet<String> = reg
+        .fired()
+        .into_iter()
+        .filter(|id| {
+            reg.scoped()
+                .any(|e| &e.id == id && in_corpus.contains(&e.cell))
+        })
+        .collect();
 
     let mut expected = std::collections::BTreeSet::new();
     for e in reg.scoped() {
@@ -903,7 +1217,7 @@ fn assert_documented_divergences_all_fired() {
         expected.insert(e.id.clone());
         if fired.contains(&e.id) {
             eprintln!(
-                "documented divergence: {} [{}] <= {:.1e}\n  {}\n  direction: {}",
+                "documented divergence: {} [{}] <= {:?}\n  {}\n  direction: {}",
                 e.cell,
                 e.quantities.join(","),
                 e.max_rel,

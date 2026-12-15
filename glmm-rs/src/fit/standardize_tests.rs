@@ -2,7 +2,10 @@
 //! every route (one table), the intercept found wherever it sits, a reused
 //! workspace, a carried θ̂, and a pinned block with a centered slope.
 
-use super::common_tests::{lcg, sim_clustered};
+use super::common_tests::{
+    assert_dev_close, assert_exact, assert_exact_on_scale, assert_no_se, assert_no_se_on_scale,
+    assert_within_se_own, lcg, sim_clustered,
+};
 use super::core::{build_workspace, fit_on};
 use super::*;
 use crate::test_support::{fit_cold, fit_warm_wo};
@@ -211,11 +214,6 @@ fn fit(c: &Case, x: &[f64]) -> Fit {
     )
 }
 
-/// Relative closeness with an absolute floor for values near zero.
-fn close(a: f64, b: f64, rel: f64) -> bool {
-    (a - b).abs() <= rel * (1.0 + b.abs())
-}
-
 /// `cases()` plus the routes and inputs only the unit-invariance table needs:
 /// Gamma GLMM (Laplace and scalar AGQ), the `Rx` Wald arm, a sparse GLMM on
 /// binomial trial weights, and precision weights (with an offset on the GLMM).
@@ -267,33 +265,11 @@ fn invariance_cases() -> Vec<Case> {
     v
 }
 
-/// Bands per route class on the parameters: β, vcov (relative to
-/// √(V_aa·V_bb)), varcorr, tau2, the criteria, dispersion and stddev_se.
-/// Measured 2026-10-01 on dell-fedora, debug and release alike, the worst
-/// relative deviation over the table's arms: OLS and GLM 2.8e-15 (β); the NB,
-/// LMM and GLMM routes at most 3.7e-8 (tau2 of the weighted GLMM with an
-/// offset); the two sparse routes 5.0e-5 (tau2). Each band is the worst
-/// ×10, rounded up to a power of ten, except the sparse one, held at the 1e-4
-/// it had (their wide θ blocks stop within BOBYQA's tolerance on a different
-/// path for each arm).
-const BAND_CLOSED: f64 = 1e-13; // OLS, GLM: no outer search
-const BAND_SEARCH: f64 = 1e-6; // LMM, GLMM, NB
-const BAND_SPARSE: f64 = 1e-4; // the sparse routes' wide θ blocks
-
-/// `(parameters, modes)` bands of a route. The conditional modes and the
-/// fitted values move further than the parameters: the modes inherit the
-/// search's stopping point amplified, and a fitted value on the shifted arm
-/// carries the round-off of `x + 1000` itself. Measured as above: 2.6e-13
-/// (OLS fitted), 4.3e-7 (ranef of the weighted GLMM with an offset), 5.3e-5
-/// (sparse LMM fitted). Same rule, with the sparse band held at 3e-4.
-fn band(c: &Case) -> (f64, f64) {
-    if c.name.ends_with("sparse") {
-        (BAND_SPARSE, 3e-4)
-    } else if c.model.re.is_none() && !matches!(c.model.family, Family::NegativeBinomial { .. }) {
-        (BAND_CLOSED, 1e-12)
-    } else {
-        (BAND_SEARCH, 1e-5)
-    }
+/// Whether the route has no outer search (OLS, GLM), so a reparameterized
+/// arm is the same math (EXACT). On the others each arm's search stops
+/// elsewhere inside its tolerance: twin fits, at the SEARCH bands.
+fn closed(c: &Case) -> bool {
+    c.model.re.is_none() && !matches!(c.model.family, Family::NegativeBinomial { .. })
 }
 
 /// The arm `x → s·x + a` on the acted-on column fits the same model, with
@@ -383,63 +359,164 @@ fn blocks(c: &Case) -> Vec<(usize, Option<usize>)> {
 /// 2·ln s and the REML loglik by −ln s.
 #[test]
 fn unit_invariance_on_every_route() {
-    for c in invariance_cases() {
-        let (band, modes) = band(&c);
+    // Entrywise on a stated scale, since entries can sit at or near 0:
+    // `scale`, or 1 + |want| where it is `None`. An entry with no value is NaN
+    // on both sides.
+    #[track_caller]
+    fn on_scale(
+        exact: bool,
+        arm: &str,
+        what: &str,
+        got: &[f64],
+        want: &[f64],
+        scale: Option<&[f64]>,
+    ) {
+        assert_eq!(got.len(), want.len(), "{arm}: {what} length");
+        if want.is_empty() {
+            return;
+        }
+        let scale: Vec<f64> = match scale {
+            Some(sc) => sc
+                .iter()
+                .map(|v| if v.is_finite() { *v } else { 1.0 })
+                .collect(),
+            None => want
+                .iter()
+                .map(|w| if w.is_nan() { 1.0 } else { 1.0 + w.abs() })
+                .collect(),
+        };
+        let what = format!("{arm}: {what}");
+        if exact {
+            assert_exact_on_scale(got, want, &scale, &what);
+        } else {
+            assert_no_se_on_scale(got, want, &scale, &what);
+        }
+    }
+    // Relative, for quantities that are strictly positive where they exist
+    // (SEs, dispersion): these shrink with the column's scale. Empty or all
+    // NaN on routes that do not report them.
+    #[track_caller]
+    fn relative(exact: bool, arm: &str, what: &str, got: &[f64], want: &[f64]) {
+        assert_eq!(got.len(), want.len(), "{arm}: {what} length");
+        if want.iter().all(|w| w.is_nan()) {
+            assert!(
+                got.iter().all(|g| g.is_nan()),
+                "{arm}: {what} is NaN on the base fit only: {got:?}"
+            );
+            return;
+        }
+        let what = format!("{arm}: {what}");
+        if exact {
+            assert_exact(got, want, 1.0, &what);
+        } else {
+            assert_no_se(got, want, &what);
+        }
+    }
+    // The SE of each fitted value on the response scale and of each
+    // conditional mode, from `predict` and `Fit::condvar`: the twin searches'
+    // fitted values and modes are held at SEARCH_SE_OWN in those units. None
+    // where a route forms no conditional variances or an SE is 0 (a pinned
+    // block), and those keep the no-SE band.
+    let fitted_se = |c: &Case, f: &Fit, x: &[f64]| -> Option<Vec<f64>> {
+        let mut d = crate::Design::new(x, c.n, c.p);
+        if c.model.re.is_some() {
+            d = d.ids(&c.ids);
+        }
+        if let Some(o) = &c.offset {
+            d = d.offset(o);
+        }
+        let popts = crate::PredictOptions {
+            se: true,
+            scale: crate::Scale::Response,
+            ..crate::PredictOptions::default()
+        };
+        let se = crate::predict(f, &c.model, &d, &popts).ok()?.se;
+        se.iter().all(|v| v.is_finite() && *v > 0.0).then_some(se)
+    };
+    let ranef_se = |f: &Fit, blocks: &[(usize, Option<usize>)]| -> Option<Vec<f64>> {
+        let mut se = Vec::new();
+        for (g, &(q, _)) in blocks.iter().enumerate() {
+            let cv = f.condvar(g);
+            if cv.is_empty() {
+                return None;
+            }
+            let w = q * (q + 1) / 2;
+            for level in cv.chunks_exact(w) {
+                // vech column k opens at k·q − k(k−1)/2, its diagonal first.
+                se.extend((0..q).map(|k| level[k * q - k * k.saturating_sub(1) / 2].sqrt()));
+            }
+        }
+        (!se.is_empty() && se.iter().all(|v| v.is_finite() && *v > 0.0)).then_some(se)
+    };
+    for mut c in invariance_cases() {
+        c.opts.condvar = true;
+        let exact = closed(&c);
         let base = fit(&c, &c.x);
         assert!(base.converged(), "{}: base", c.name);
         let blocks = blocks(&c);
         assert_eq!(base.varcorr.len(), blocks.len(), "{}: blocks", c.name);
-        let mut worst = (0.0f64, String::new());
         for (s, a) in [(1e3, 0.0), (1e-3, 0.0), (1.0, 1000.0)] {
-            let f = fit(&c, &with_column(&c, s, a));
+            let xa = with_column(&c, s, a);
+            let f = fit(&c, &xa);
             let arm = format!("{} x·{s:e}+{a}", c.name);
             assert!(f.converged(), "{arm}");
-            let mut check = |what: &str, got: &[f64], want: &[f64]| {
-                assert_eq!(got.len(), want.len(), "{arm}: {what} length");
-                for (i, (&g, &w)) in got.iter().zip(want).enumerate() {
-                    if g.is_nan() && w.is_nan() {
-                        continue;
-                    }
-                    let rel = (g - w).abs() / (1.0 + w.abs());
-                    if rel > worst.0 {
-                        worst = (rel, format!("{arm}: {what}[{i}]"));
-                    }
-                    let b = if matches!(what, "ranef" | "fitted") {
-                        modes
-                    } else {
-                        band
-                    };
-                    assert!(close(g, w, b), "{arm}: {what}[{i}] {g} vs {w}");
-                }
-            };
             let mut beta = base.beta.clone();
             reparam(&mut beta, c.col, s, a);
-            check("β", &f.beta, &beta);
             let v = congruent(&base.vcov_rows(), c.col, s, a);
             let se: Vec<f64> = (0..c.p).map(|k| v[k][k].sqrt()).collect();
-            check("se", &f.se, &se);
-            // vcov relative to √(V_aa·V_bb): an off-diagonal can be near zero.
-            let vcov_rel: Vec<f64> = (0..c.p * c.p)
-                .map(|i| (f.vcov()[i] - v[i / c.p][i % c.p]) / (se[i / c.p] * se[i % c.p]))
-                .collect();
-            check("vcov", &vcov_rel, &vec![0.0; c.p * c.p]);
-            let reml = if f.reml { s.ln() } else { 0.0 };
-            if base.deviance.is_finite() {
-                check("deviance", &[f.deviance], &[base.deviance + 2.0 * reml]);
+            if exact {
+                on_scale(exact, &arm, "β", &f.beta, &beta, None);
+            } else {
+                assert_within_se_own(&f.beta, &beta, &se, &format!("{arm}: β"));
             }
-            check("loglik", &[f.loglik], &[base.loglik - reml]);
-            check("dispersion", &[f.dispersion], &[base.dispersion]);
-            check("fitted", &f.fitted, &base.fitted);
+            relative(exact, &arm, "se", &f.se, &se);
+            // vcov on the scale √(V_aa·V_bb): an off-diagonal can be near zero.
+            let vcov: Vec<f64> = (0..c.p * c.p).map(|i| v[i / c.p][i % c.p]).collect();
+            let vcov_scale: Vec<f64> = (0..c.p * c.p).map(|i| se[i / c.p] * se[i % c.p]).collect();
+            on_scale(exact, &arm, "vcov", f.vcov(), &vcov, Some(&vcov_scale[..]));
+            let reml = if f.reml { s.ln() } else { 0.0 };
+            let criteria = [
+                ("deviance", f.deviance, base.deviance + 2.0 * reml),
+                ("loglik", -2.0 * f.loglik, -2.0 * (base.loglik - reml)),
+            ];
+            for (what, got, want) in criteria.into_iter().filter(|r| r.2.is_finite()) {
+                if exact {
+                    on_scale(exact, &arm, what, &[got], &[want], None);
+                } else {
+                    assert_dev_close(got, want, &format!("{arm}: {what}"));
+                }
+            }
+            relative(
+                exact,
+                &arm,
+                "dispersion",
+                &[f.dispersion],
+                &[base.dispersion],
+            );
+            match fitted_se(&c, &f, &xa).filter(|_| !exact) {
+                Some(se) => {
+                    assert_within_se_own(&f.fitted, &base.fitted, &se, &format!("{arm}: fitted"))
+                }
+                None => on_scale(exact, &arm, "fitted", &f.fitted, &base.fitted, None),
+            }
             let (mut t, mut r) = (0, 0);
             let (mut tau2, mut ranef, mut sd_se) = (vec![], vec![], vec![]);
+            let mut at_boundary = vec![];
             for (g, &(q, row)) in blocks.iter().enumerate() {
                 let d = unvech(&base.varcorr[g]);
                 let d = match row {
                     Some(k) => congruent(&d, k, s, a),
                     None => d,
                 };
-                check(&format!("varcorr[{g}]"), &f.varcorr[g], &vech(&d));
+                let what = format!("varcorr[{g}]");
+                on_scale(exact, &arm, &what, &f.varcorr[g], &vech(&d), None);
                 tau2.extend(chol_squared(&d));
+                // vech column c holds the squares of Λ's column c, which a
+                // pinned diagonal c zeroes.
+                for c in 0..q {
+                    let pinned = base.diagnostics.pinned[g][c] || f.diagnostics.pinned[g][c];
+                    at_boundary.extend(std::iter::repeat_n(pinned, q - c));
+                }
                 let levels = base.ranef_levels[g];
                 for b in base.ranef[r..r + levels * q].chunks_exact(q) {
                     let mut b = b.to_vec();
@@ -464,11 +541,58 @@ fn unit_invariance_on_every_route() {
                 }
                 t += len;
             }
-            check("tau2", &f.tau2, &tau2);
-            check("ranef", &f.ranef, &ranef);
-            check("stddev_se", &f.stddev_se, &sd_se);
+            // τ² relative, except where an entry sits at zero: either fit pinned
+            // its column, or either fit's τ² entry is below `RHO_END²·σ̂²` (θ
+            // below `RHO_END` on the caller's scale). There both sides are
+            // round-off about 0 or a search stop, which no relative check holds, so the scale is the
+            // fit's largest τ². τ² is θ²·σ̂² per entry, σ̂² ≡ 1 on a GLMM.
+            let theta_zero = |fit: &Fit, i: usize| {
+                let s2 = if matches!(c.model.family, Family::Gaussian) {
+                    fit.dispersion
+                } else {
+                    1.0
+                };
+                fit.tau2
+                    .get(i)
+                    .is_some_and(|t| *t < crate::lmm::RHO_END.powi(2) * s2)
+            };
+            for (i, b) in at_boundary.iter_mut().enumerate() {
+                *b |= theta_zero(&base, i) || theta_zero(&f, i);
+            }
+            let tau2_max = f.tau2.iter().fold(0.0f64, |m, v| m.max(*v));
+            let split = |boundary: bool, v: &[f64]| -> Vec<f64> {
+                v.iter()
+                    .zip(&at_boundary)
+                    .filter(|(_, &b)| b == boundary)
+                    .map(|(x, _)| *x)
+                    .collect()
+            };
+            if !f.tau2.is_empty() {
+                assert_eq!(at_boundary.len(), tau2.len(), "{arm}: tau2 layout");
+                relative(
+                    exact,
+                    &arm,
+                    "tau2",
+                    &split(false, &f.tau2),
+                    &split(false, &tau2),
+                );
+                let (got, want) = (split(true, &f.tau2), split(true, &tau2));
+                let scale = vec![tau2_max; want.len()];
+                on_scale(
+                    exact,
+                    &arm,
+                    "tau2 at the boundary",
+                    &got,
+                    &want,
+                    Some(&scale),
+                );
+            }
+            match ranef_se(&f, &blocks).filter(|_| !exact) {
+                Some(se) => assert_within_se_own(&f.ranef, &ranef, &se, &format!("{arm}: ranef")),
+                None => on_scale(exact, &arm, "ranef", &f.ranef, &ranef, None),
+            }
+            relative(exact, &arm, "stddev_se", &f.stddev_se, &sd_se);
         }
-        eprintln!("{}: worst {:.1e} at {}", c.name, worst.0, worst.1);
     }
 }
 
@@ -479,7 +603,6 @@ fn intercept_position_does_not_change_the_fit() {
     for c in cases().into_iter().filter(|c| {
         c.model.re.is_none() || matches!(c.name, "glmm_laplace" | "lmm_dense" | "lmm_sparse")
     }) {
-        let band = band(&c).0.max(BAND_SEARCH);
         // Move column 0 (the intercept) to the last position: new column
         // `new` holds old column `order[new]`.
         let p = c.p;
@@ -503,13 +626,14 @@ fn intercept_position_does_not_change_the_fit() {
             }
         }
         let (a, b) = (fit(&c, &c.x), fit(&c2, &c2.x));
-        for (new, &old) in order.iter().enumerate() {
-            assert!(
-                close(b.beta[new], a.beta[old], band),
-                "{}: β[{old}]",
-                c.name
-            );
-            assert!(close(b.se[new], a.se[old], band), "{}: se[{old}]", c.name);
+        let beta: Vec<f64> = (0..p).map(|old| b.beta[new_of(old)]).collect();
+        let se: Vec<f64> = (0..p).map(|old| b.se[new_of(old)]).collect();
+        if closed(&c) {
+            assert_exact(&beta, &a.beta, 1.0, &format!("{}: β", c.name));
+            assert_exact(&se, &a.se, 1.0, &format!("{}: se", c.name));
+        } else {
+            assert_within_se_own(&beta, &a.beta, &a.se, &format!("{}: β", c.name));
+            assert_no_se(&se, &a.se, &format!("{}: se", c.name));
         }
     }
 }
@@ -542,24 +666,22 @@ fn fit_on_reuse_recomputes_statistics_per_draw() {
             joint.push(view.joint_t_sq());
             let got = view.into_fit(&c.data(x), &c.model, &c.opts);
             let want = fit(&c, x);
-            for k in 0..c.p {
-                assert!(
-                    close(got.beta[k], want.beta[k], 1e-12),
-                    "{} draw {d}: β[{k}]",
-                    c.name
-                );
-            }
+            assert_exact(
+                &got.beta,
+                &want.beta,
+                1.0,
+                &format!("{} draw {d}: β", c.name),
+            );
         }
         // The joint Wald statistic over every coefficient is invariant under
         // the reparameterizations of draws 0 and 1 (NaN on OLS, which has none).
         for d in 0..2 {
-            assert!(
-                (joint[d].is_nan() && joint[2].is_nan()) || close(joint[d], joint[2], BAND_SEARCH),
-                "{} draw {d}: joint Wald {} vs {}",
-                c.name,
-                joint[d],
-                joint[2]
-            );
+            let what = format!("{} draw {d}: joint Wald", c.name);
+            if joint[2].is_nan() {
+                assert!(joint[d].is_nan(), "{what} {}", joint[d]);
+            } else {
+                assert_no_se(&[joint[d]], &[joint[2]], &what);
+            }
         }
     }
 }
@@ -601,12 +723,10 @@ fn warm_theta_carry_across_draws_matches_cold() {
                 .unwrap()
                 .into_fit(&c.data(&x1), &c.model, &c.opts)
         };
-        assert!(
-            close(warm.deviance, cold.deviance, 1e-7),
-            "{}: warm {} vs cold {}",
-            c.name,
+        assert_dev_close(
             warm.deviance,
-            cold.deviance
+            cold.deviance,
+            &format!("{}: warm vs cold", c.name),
         );
         // θ̂ of the draw x + 1000 carried into the same draw: mapped into the
         // standardized design it is the optimum the search starts at, where
@@ -628,10 +748,10 @@ fn warm_theta_carry_across_draws_matches_cold() {
         )
         .unwrap()
         .into_fit(&c.data(&x1), &c.model, &c.opts);
-        assert!(
-            close(again.deviance, cold.deviance, 1e-7),
-            "{}: carried into the same draw",
-            c.name
+        assert_dev_close(
+            again.deviance,
+            cold.deviance,
+            &format!("{}: carried into the same draw", c.name),
         );
         // On the GLMM route the search's length follows its start (measured
         // 2026-10-01: 22 evaluations from the carry, 39 cold). The LMM's does
@@ -822,7 +942,7 @@ fn glmm_view_dispersion_is_the_caller_intercept_variance() {
     let d = view.dispersion();
     let f = view.into_fit(&c.data(&x), &c.model, &c.opts);
     let v = f.varcorr[0][0];
-    assert!((d - v).abs() <= 1e-14 * v, "{d} vs {v}");
+    assert_exact(&[d], &[v], 1.0, "view dispersion vs varcorr");
 }
 
 /// A column that is a centered slope in one grouping and an uncorrelated
@@ -847,10 +967,11 @@ fn uncorrelated_slope_is_not_centered() {
     let mut kept = crate::standardize::ColumnScaling::with_re_slopes(p, [1, 1], [1]);
     kept.compute(&x, n, p, None, true);
     assert_eq!(kept.center(1), 0.0);
-    assert!(
-        (kept.scale(1) - rms).abs() <= 1e-12 * rms,
-        "{}",
-        kept.scale(1)
+    assert_exact(
+        &[kept.scale(1)],
+        &[rms],
+        1.0,
+        "uncentered slope scale vs RMS",
     );
     let mut centered = crate::standardize::ColumnScaling::with_re_slopes(p, [1, 1], []);
     centered.compute(&x, n, p, None, true);

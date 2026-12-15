@@ -67,7 +67,7 @@ Points worth knowing at this layer:
 - The formula follows R conventions: `*` desugars to main effects +
   interaction, `A/B` to nesting, `(1 + x | g)` is a correlated random
   intercept + slope, and additional `(… | g2)` terms add crossed/nested
-  grouping factors. Treatment contrasts (R's default) code the factors, based
+  grouping factors (see [Three-level models](formula.md#three-level-models)). Treatment contrasts (R's default) code the factors, based
   on the column's **first level** that has rows — a `pandas.Categorical` uses
   the first category you declare that occurs in the data; a plain string column declares no order and is sorted
   by code point, as R's `factor()` does in the C locale. R in another locale
@@ -106,11 +106,7 @@ fit = glmm.fit(data, "s ~ x1 + (1 | group)", "binomial", link="probit", nagq=7)
   binomial/poisson it would force a Pearson estimate — this *is*
   quasi-binomial/quasi-Poisson, GLM only. A float: hold φ fixed (still
   scales SE). Fix-vs-estimate, not a warm start.
-- `nagq` — adaptive Gauss–Hermite node count; `1` = Laplace (default). Must
-  be odd and ≤ 25. `>1` applies to binomial, Poisson, negative-binomial or
-  Gamma models with one grouping factor and ≤ 3 random effects per group
-  (intercept + slopes, temporary cap); any other shape warns and falls back
-  to Laplace.
+- `nagq` — adaptive Gauss–Hermite node count; `1` = Laplace. Must be odd and ≤ 25. The default `None` is automatic: 25 nodes on a binomial or Poisson survey fit with ≤ 3 random effects over all levels, and Laplace on every other fit. `nagq=0` (lme4's fast fit) raises `ValueError`. `>1` applies to binomial, Poisson, negative-binomial or Gamma models with one grouping factor and ≤ 3 random effects per group (intercept + slopes, temporary cap). With two or more grouping factors it raises `ValueError`; use `nagq=1`. With more random effects per group it warns and falls back to Laplace. For when to ask for 25 nodes, see [`troubleshooting.md`](troubleshooting.md#when-to-use-25-quadrature-nodes-on-an-ordinary-glmm).
 - `wald_se` — fixed-effect Wald-SE denominator: `"hessian"` (default) or
   `"rx"`.
 - `init_theta` — negative-binomial shape seed, named for
@@ -121,7 +117,7 @@ fit = glmm.fit(data, "s ~ x1 + (1 | group)", "binomial", link="probit", nagq=7)
   random-effect Cholesky start (§4): unrelated knobs that happen to share a
   Greek letter, which is why this one is not just called `theta`. Both may be
   passed in one call.
-- `weights` — per-row prior weights, lme4's `weights=`. On gaussian, gamma
+- `weights` — per-row prior weights, lme4's `weights=`: the name of a column of `data` (`weights="size"`) or a numeric array. Two or more names are an error that points to `survey_weights`. On gaussian, gamma
   and inverse-gaussian these are precision weights: row `i` gets dispersion
   `φ/wᵢ`, the same convention as `lm`, `summary(glm)` and lme4, not
   glmmTMB's, which multiplies each row's log-density by `wᵢ` instead (see
@@ -155,7 +151,7 @@ fit = glmm.fit(data, "s ~ x1 + (1 | group)", "binomial", link="probit", nagq=7)
   computed (satterthwaite=False)", `fit.confint()` gives normal intervals, and
   `fit.df_method` is `"disabled"`. OLS and the gamma and inverse-gaussian GLMs
   keep their residual df `n − p` whatever it says; no other family reads it.
-- `reml`: `None` (default) or `True` fits a Gaussian mixed model by REML,
+- `reml`: `None` (default) or `True` fits a Gaussian mixed model by REML, except a survey fit,
   `False` by maximum likelihood, as lme4's `REML = FALSE`. The summary of an
   ML fit is titled "Linear mixed model fit by maximum likelihood [glmm]",
   prints the `AIC BIC logLik deviance df.resid` row in place of the REML
@@ -178,6 +174,8 @@ fit = glmm.fit(data, "s ~ x1 + (1 | group)", "binomial", link="probit", nagq=7)
   rows; `"Wald"` never makes them. They cost one refit per reduced model, and
   under `"auto"` one more for the fit itself; the fit itself is the same under
   every value.
+
+**Survey weights.** `survey_weights=("w1", "w2")` names one column of `data` per level that holds its sampling weights, the level-1 (row) weight first and the top level last, as WeMix's `mix()` takes them: two columns for one grouping factor, three for students in classes in schools (`("w1", "w2", "w3")` with `(1 | school/class)`). They are not `weights`: `weights` are precision weights or trial counts and change how much each row's variance counts, while survey weights say how many units of the population a sampled row and a sampled group stand for. The fit maximizes the pseudo-likelihood of Rabe-Hesketh and Skrondal (2006) and reports sandwich standard errors with z tests; the two kinds of weights cannot be combined. `conditional_weights=True` says each column below the top holds weights conditional on the level above. `survey_scaling="size"` (or `"effective"`) rescales the row weights within each unit of the lowest grouping before the fit, as Stata's `pwscale()` does; the default `"none"` uses them as given, as WeMix does. A survey fit takes nested grouping factors, one per level above the rows, and a Gaussian (any number of levels), binomial (logit, 0/1 response) or Poisson (log) family at two or three levels; which grouping is which level comes from the data. A binomial or Poisson survey fit uses 25 quadrature nodes by default, and the Laplace approximation with an `AgqFallbackWarning` when the model has more than 3 random effects over all levels; pass `nagq=13` to match WeMix. There `nagq` above 1 takes at most 3 random effects over all levels. `fit.survey` holds the number of units of each grouping (`n_groups`, a dict), the grouping of each level (`levels`) and the covariance of all parameters; `fit.aic` and `fit.bic` are `nan`, and likelihood-ratio tests and `fit.simulate` do not apply. A survey fit is ML only: `reml=None` fits it by ML, and `reml=True` is an error on a Gaussian survey fit. `fit.loglik` is a pseudo-log-likelihood. `glmm.anova(fit)` gives Wald χ² rows on every family. `fit.r2()` and `fit.profile_confint()` are refused. `fit.icc()` gives only the adjusted ICC, and only on a Gaussian or binomial model with a random intercept and no random slope. See [`coming-from-wemix.md`](coming-from-wemix.md).
 
 **Error vs. warning.** An *invalid* value — unknown family, a link the family
 doesn't offer, even `nagq`, a non-dict `warm_start` — raises
@@ -214,10 +212,10 @@ them). It is returned by `fit`, never constructed by callers.
 | `n_eval` | optimizer objective evaluations (0 on the closed-form/IRLS paths) |
 | `n_grad`, `outer_stop`, `outer_decrement` | the gradient (BFGS) search, on the models `GradientSearchFallbackWarning` names: its gradient evaluations (not in `n_eval`), why it stopped (`"fdelta"`, `"pgrad"`, `"noise_floor"`, `"line_search"`, `"max_iter"`, `"grad_unavailable"`, `"non_finite"`), and its estimate of the deviance decrease left at the endpoint; `0` / `None` / `NaN` on every other fit |
 | `deviance` | minimized optimizer criterion — **not** comparable across models, and not an AIC input (see below) |
-| `loglik` | log-likelihood on `logLik()`'s scale (R/lme4); the REML criterion on a REML fit (see `reml`), the ordinary log-likelihood on every other fit; `NaN` wherever `deviance`'s failure modes apply |
+| `loglik` | log-likelihood on `logLik()`'s scale (R/lme4); the REML criterion on a REML fit (see `reml`), the pseudo-log-likelihood on a survey fit, the ordinary log-likelihood on every other fit; `NaN` wherever `deviance`'s failure modes apply |
 | `df` | parameters counted for AIC/BIC: retained fixed effects + RE parameters + 1 if the family estimates a dispersion/scale; `0` on degenerate NaN-fill paths |
 | `reml` | `True` iff `loglik` is a REML criterion rather than an ML log-likelihood: a Gaussian mixed model fitted with `reml=None` or `True`, or OLS fitted with `reml=True`. AIC/LRT comparisons across fits with different fixed effects are invalid when this is set |
-| `aic`, `bic` | properties, computed on every fit from `loglik`, `df` and `nobs`: `-2·loglik + 2·df` and `-2·loglik + df·ln(nobs)`. On a REML fit they compare only fits with the same fixed effects (see below) |
+| `aic`, `bic` | properties, computed on every fit except a survey fit (`nan` there) from `loglik`, `df` and `nobs`: `-2·loglik + 2·df` and `-2·loglik + df·ln(nobs)`. On a REML fit they compare only fits with the same fixed effects (see below) |
 | `fitted` | `(n,)` fitted means μ̂ per row; NaN on non-converged fits |
 | `ranef` | random-effect conditional modes b̂, one block per grouping in `varcorr`/`re_groups` order, level-major; NaN on non-converged fits — prefer `ranef_blocks` for the labelled form, and do not slice this array yourself |
 | `ranef_levels` | level count per grouping, for slicing `ranef`; filled on every fit with random effects, also one that did not converge |
@@ -267,7 +265,7 @@ negative-binomial fits. Those constants do not cancel between two different
 models, so differencing `deviance` across fits — or feeding it to an AIC — is a mistake.
 It is `NaN` for OLS/GLM and on numerical failure.
 
-**`aic` and `bic` of a REML fit.** They are computed on every fit, and on a
+**`aic` and `bic` of a REML fit.** They are computed on every fit except a survey fit, and on a
 REML fit they are built on the REML criterion, as lme4's `AIC()` of a REML
 fit is. The REML criterion depends on the fixed-effects design, so two REML
 fits compare by `aic` or `bic` only when their fixed effects are the same

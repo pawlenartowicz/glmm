@@ -1,0 +1,43 @@
+{
+  "dataset": "svy3_ss",
+  "engine": "WeMix",
+  "engine_version": "4.0.3",
+  "family": "gaussian",
+  "converged": true,
+  "coef_names": ["(Intercept)", "Days"],
+  "estimates": {
+    "beta": [251.461897808998, 10.4072635209235],
+    "se": [8.5573918447577, 0.46495021624837],
+    "varcomp": [
+      {
+        "group": "Subject",
+        "terms": ["(Intercept)"],
+        "stddev": [36.5798519565192],
+        "corr": [
+          [1]
+        ]
+      },
+      {
+        "group": "Group",
+        "terms": ["(Intercept)", "Days"],
+        "stddev": [3.08536035116383e-05, 2.08114297804203e-06],
+        "corr": [
+          [1, 0.366430209917565],
+          [0.366430209917565, 1]
+        ]
+      }
+    ],
+    "sigma": 31.634577669474
+  },
+  "lnl": -1048.34318418763,
+  "lnlf": -1048.34318418763,
+  "se_vars": {
+    "Subject.(Intercept)": 199.752293384645,
+    "Group.(Intercept)": 2.00200317911503e-09,
+    "Group.Days": 9.22269404540552e-12,
+    "Group.Days.(Intercept)": 4.93069009327525e-11,
+    "Residual": 116.095199281222
+  },
+  "nquad": null,
+  "lnl_constants": "full"
+}

@@ -22,7 +22,7 @@ term.
 | `*` | Desugars to main effects + interaction | `x1*x2` → `x1 + x2 + x1:x2` |
 | `( … )^k`, `k ≥ 2` | Every interaction of the terms inside, up to order `k`, as in R | `(a + b + c)^2` → `a + b + c + a:b + a:c + b:c` |
 | `( … )` in the fixed part | Groups terms, so `*` and `:` distribute over the sum inside, as in R | `a*(b + c)` → `a + b + c + a:b + a:c`; `a:(b + c)` → `a:b + a:c` |
-| `A/B` (random-effects grouping only, not the fixed part) | Nesting: random intercept for `A` + nested random intercept for `A:B` | `(1 \| a/b)` |
+| `A/B` (random-effects grouping only, not the fixed part) | Nesting, for any terms `t` and at any depth: `(t \| a/b)` is `(t \| a) + (t \| a:b)`, and `(t \| a/b/c)` is `(t \| a) + (t \| a:b) + (t \| a:b:c)` | `(1 \| a/b)`, `(x \| a/b)`, `(1 \| a/b/c)` |
 | `1` | The intercept, written out. It is always there unless removed, so `1 + x` and `x` are the same model | `1 + x` |
 | `- 1`, `0 +` | Drops the fixed-effect intercept | `x - 1`, `0 + x` |
 | `log(x)`, `sqrt(x)`, `exp(x)` | Transform of one bare column, used as its own design column | `log(x)` |
@@ -37,10 +37,7 @@ term.
 | several terms on one grouping | Independent terms: no correlation between two terms | `(1 + x1 \| g) + (0 + x2 \| g)` |
 | additional `(… \| g2)` terms | More grouping factors — crossed or nested | `(1 \| g) + (1 \| g2)` |
 
-`A/B` nesting on the random-effects side also works: `(1 \| A/B)` yields a
-random intercept for `A` and a nested random intercept for `A:B`. A grouping
-factor can also be the combination of two existing factor columns crossed
-together: `(1 \| A:B)`.
+`A/B` nesting on the random-effects side works for any terms and any depth: `(1 + x | A/B)` gives a correlated random intercept and slope for `A` and for `A:B`, and `(1 | A/B/C)` gives random intercepts for `A`, `A:B` and `A:B:C`. A grouping factor can also be the combination of two or more factor columns crossed together, `(1 | A:B)` or `(1 + x | A:B:C)`; one level of it is one combination of the columns seen in the data. See [Three-level models](#three-level-models).
 
 A random slope can be a transform too: `(1 + log(x) | g)` works the same way
 a bare-column slope does.
@@ -77,13 +74,7 @@ not a positive, finite number is a clear error naming the row.
 
 ### Uncorrelated and intercept-free random effects
 
-The terms on one grouping are independent of each other: `(1 | g) + (0 + x |
-g)` and `(x || g)` are the same model, with no correlation between the
-intercept and the slope. `(1 || g)` is `(1 | g)`. `||` and `zerocorr()` take
-one plain grouping factor; on a nested `A/B` or a crossed `A:B` grouping they
-are a syntax error, as a random slope there is. All random-effect columns of
-one grouping are reported as one block, intercept term first, then the other
-terms as written.
+The terms on one grouping are independent of each other: `(1 | g) + (0 + x | g)` and `(x || g)` are the same model, with no correlation between the intercept and the slope. `(1 || g)` is `(1 | g)`. On a nesting `||` and `zerocorr()` apply to each grouping: `(x || a/b)` is `(x || a) + (x || a:b)`. All random-effect columns of one grouping are reported as one block, intercept term first, then the other terms as written.
 
 On a numeric slope `||` and `zerocorr()` are the same. **On a factor slope
 they differ.** A factor `f` with levels `a`, `b`, `c` is coded with K − 1
@@ -108,14 +99,21 @@ A column in two terms on one grouping is an error, after factor coding:
 Write `(1 + x + f | g)` for one correlated block, or `(x + f || g)` for an
 uncorrelated slope beside the factor's block.
 
-A random slope without a random intercept costs one random effect per level
-more than its columns: the kernel keeps the intercept column at zero variance
-and hides it from every output. Adaptive quadrature (`nagq > 1`) takes at
-most 3 random effects in its one grouping, so it is reached one slope sooner:
-`(0 + x1 + x2 | g)` runs it, `(0 + x1 + x2 + x3 | g)` falls back to the
-Laplace approximation with the `agq_fallback` warning
-([`warnings.md`](warnings.md)). The same holds for the size limits that send a
-wide model to the sparse solver.
+A random slope without a random intercept costs one random effect per level more than its columns: the kernel keeps the intercept column at zero variance and hides it from every output. Adaptive quadrature (`nagq > 1`) takes at most 3 random effects in its one grouping, so it is reached one slope sooner: `(0 + x1 + x2 | g)` runs it, `(0 + x1 + x2 + x3 | g)` falls back to the Laplace approximation with the `agq_fallback` warning ([`warnings.md`](warnings.md)). The same holds for the size limits that send a wide model to the sparse solver. A survey fit is the exception: its quadrature grid skips the hidden column, so there `(0 + x1 + x2 + x3 | g)` counts 3 random effects.
+
+## Three-level models
+
+A three-level model has, for example, students in classes in schools: two grouping factors, one nested in the other. Below, `a` is the top level (school), `b` the middle level (class), and the rows are the bottom level (student).
+
+- These spellings are the same model: `(1 | a/b)`, `(1 | a) + (1 | a:b)`, and `(1 | a) + (1 | b)` when every label of `b` belongs to one level of `a` only. The order of the terms does not matter.
+- When the labels of `b` repeat across the levels of `a` (class `1` in every school), write `(1 | a/b)` or `(1 | a) + (1 | a:b)`, as in lme4. With such labels `(1 | a) + (1 | b)` fits `b` crossed with `a`, so all classes `1` are one class. glmm gives no note for this.
+- Four levels or more: `(1 | a/b/c)` is `(1 | a) + (1 | a:b) + (1 | a:b:c)`, and so on for any depth. The flat spelling `(1 | a) + (1 | b) + (1 | c)` also works when the labels of each level are unique in the data set. The groupings are named parent first, `a:b:c` (lme4 writes `c:(b:a)`). `:` binds before `/`, as in lme4: `(1 | a:b/c)` is `(1 | a:b) + (1 | a:b:c)`, and `(1 | a/b:c)` is `(1 | a) + (1 | a:b:c)`.
+- Random slopes: `(x | a/b)` puts a random slope at both levels, `(1 | a) + (x | a:b)` at the middle level only, and `(x | a) + (1 | a:b)` at the top level only. `||` and `zerocorr()` expand the same way: `(x || a/b)` is `(x || a) + (x || a:b)`.
+- Two groupings under one parent: write the parent once, `(x | a) + (x | a:b) + (x | a:c)`. `(x | a/b) + (x | a/c)` puts the terms of `a` in twice, which is an error.
+- Conditional variances: with a random slope at both levels, or with crossed groupings that have more than 500 levels together on a Gaussian model, the fit forms no conditional variances of the random effects. Then `predict` has no conditional standard errors, and R's `ranef` has no `postVar`. A slope at the middle level only keeps them; on a Gaussian model it keeps them while the top level has at most 500 levels. The layouts are listed in [`coming-from-lme4.md`](coming-from-lme4.md#predictions-simulation-and-conditional-variances).
+- Weights: a Gaussian REML fit with more than one grouping factor uses its weights as given. It does not estimate the weight power, which a fit with one grouping factor does. When the weights are not all equal, there are at least 20 rows and no `weight_power` is given, the fit says so with the `weight_power_not_estimated` note ([`warnings.md`](warnings.md), [`conventions.md`](conventions.md#weight-power-and-robust-standard-errors)).
+- Adaptive quadrature (`nagq > 1` in Python, `nAGQ > 1` in R) takes one grouping factor. On a binomial, Poisson, negative-binomial or Gamma model with two or more grouping factors it is an error; use `nagq=1` / `nAGQ = 1`, the Laplace approximation ([`warnings.md`](warnings.md#argument-and-data-errors)). A survey-weighted binomial or Poisson fit is the exception.
+- Survey weights at three levels and more are described in [`coming-from-wemix.md`](coming-from-wemix.md#three-levels-and-more).
 
 ## Not accepted (and the workaround)
 
@@ -124,10 +122,7 @@ wide model to the sparse solver.
 | `poly(x, 2)`, nested calls (`log(log(x))`), arithmetic inside a call (`log(x+1)`), two-argument calls | Clear parse error — the transform whitelist accepts exactly one bare column name inside `log()`/`sqrt()`/`exp()`/`I(x^k)`, nothing more | Compute the column yourself and pass it as a plain column, or as `I(x^k)`/`log(x)`/etc. if it fits that whitelist |
 | `1` together with `- 1` or `0 +` (e.g. `y ~ 1 + x - 1`, or `(1 + x - 1 \| g)` in a random-effect term) | Clear error — the formula both writes the intercept and removes it. R decides this by term order; this parser does not guess | Keep only the one you mean |
 | A column in two terms on one grouping (e.g. `(1 \| g) + (1 + x \| g)`, or `(1 + x \| g) + (0 + f \| g)` with a factor `f`) | Clear error naming the column and the grouping | Put each column in one term: `(1 + x + f \| g)` or `(x + f \|\| g)` |
-| `\|\|` or `zerocorr()` on a nested or crossed grouping (`(x \|\| a/b)`, `(x \|\| a:b)`) | Clear parse error | Not available: a random slope on `a/b` or `a:b` is not supported either; only a random intercept, `(1 \| a/b)` or `(1 \| a:b)` |
-| A random slope on an interaction or nested grouping (`(1 + x \| a:b)`, `(x \| a/b)`) | Clear parse error naming the term | Not available: only a random intercept, `(1 \| a:b)` or `(1 \| a/b)` |
 | An interaction as a random slope (`(x:z \| g)`, `(x*z \| g)`) | Clear parse error naming the term | Compute the product as a column (`xz = x * z`) and use `(xz \| g)` |
-| A grouping of three or more factors (`(1 \| a/b/c)`, `(1 \| a:b:c)`) | Clear parse error naming the term | Not available: a grouping takes at most two factors, `a:b` or `a/b` |
 | A random-effect term written right after a name (`foo(1 \| g)`, or `zerocor(1 + x \| g)` misspelling `zerocorr`) | Clear parse error naming the term | Put a `+` between the name and the term, or fix the spelling |
 | `zerocorr(0 + f \| g)` on a factor `f` | Clear error: the K − 1 coding cannot write it | `zerocorr(1 + f \| g)` |
 | `.` | Clear error — `.` (all other columns) is not a valid identifier | Spell out the predictors explicitly |

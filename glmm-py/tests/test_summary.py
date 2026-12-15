@@ -4,9 +4,10 @@ import warnings
 
 import numpy as np
 import pytest
+from bands import exact
 
 import glmm
-from glmm.summary import build_summary
+from glmm.summary import build_summary, fmt
 
 
 def make_fit(**kw):
@@ -71,12 +72,12 @@ def test_stddev_corr_q2_hand_math():
     f = make_fit(varcorr=[np.array([4.0, 1.0, 1.25])])
     sd, corr = f.stddev_corr(0)
     sd1 = math.sqrt(1.25)
-    assert abs(sd[0] - 2.0) < 1e-12
-    assert abs(sd[1] - sd1) < 1e-12
+    assert sd[0] == exact(2.0)
+    assert sd[1] == exact(sd1)
     rho = 1.0 / (2.0 * sd1)
     assert corr[0][0] == 1.0 and corr[1][1] == 1.0
-    assert abs(corr[0][1] - rho) < 1e-12
-    assert abs(corr[1][0] - rho) < 1e-12
+    assert corr[0][1] == exact(rho)
+    assert corr[1][0] == exact(rho)
 
 
 def test_stddev_corr_invalid_vech_raises():
@@ -140,26 +141,26 @@ def test_a_nan_correlation_prints_na():
 def test_summary_object_blocks_lmm():
     s = _mixed_fit().summary_object()
     assert s.method == "Linear mixed model fit by REML [glmm]"
-    assert s.criterion == {"REML criterion at convergence": pytest.approx(1743.6)}
+    assert s.criterion == {"REML criterion at convergence": exact(1743.6)}
     assert s.groups == [("Subject", 18)]
-    assert s.residual_variance == pytest.approx(654.94)
+    assert s.residual_variance == exact(654.94)
     re = s.random_effects[0]
     assert re["group"] == "Subject"
-    np.testing.assert_allclose(re["variance"], [4.0, 1.25])
-    np.testing.assert_allclose(re["stddev"], [2.0, math.sqrt(1.25)])
-    assert re["corr"][1, 0] == pytest.approx(1.0 / (2.0 * math.sqrt(1.25)))
+    assert re["variance"] == exact([4.0, 1.25])
+    assert re["stddev"] == exact([2.0, math.sqrt(1.25)])
+    assert re["corr"][1, 0] == exact(1.0 / (2.0 * math.sqrt(1.25)))
     # Scaled residuals: (y - fitted) / sqrt(dispersion), quantiles type 7.
     r = (np.array([1.0, 2.0, 3.0, 4.0]) - np.array([1.5, 1.5, 3.5, 3.5])) / math.sqrt(654.94)
-    np.testing.assert_allclose(s.scaled_residuals, np.quantile(r, [0, 0.25, 0.5, 0.75, 1]))
+    assert s.scaled_residuals == exact(np.quantile(r, [0, 0.25, 0.5, 0.75, 1]))
 
 
 def test_summary_object_criterion_row_ml():
     f = make_fit(family="poisson", link="log", loglik=-92.0, df=5, nobs=56, reml=False)
     c = f.summary_object().criterion
     assert list(c) == ["AIC", "BIC", "logLik", "deviance", "df.resid"]
-    assert c["AIC"] == pytest.approx(194.0)
-    assert c["BIC"] == pytest.approx(-2 * -92.0 + 5 * math.log(56))
-    assert c["deviance"] == pytest.approx(184.0)
+    assert c["AIC"] == exact(194.0)
+    assert c["BIC"] == exact(-2 * -92.0 + 5 * math.log(56))
+    assert c["deviance"] == exact(184.0)
     assert c["df.resid"] == 51
 
 
@@ -298,8 +299,8 @@ def test_residuals_response_and_pearson():
         y=np.array([1.0, 2.0, 3.0, 4.0]),
         fitted=np.array([1.0, 1.0, 4.0, 4.0]),
     )
-    np.testing.assert_allclose(f.residuals(), [0.0, 1.0, -1.0, 0.0])
-    np.testing.assert_allclose(f.residuals(type="pearson"), [0.0, 1.0, -0.5, 0.0])
+    assert f.residuals() == exact([0.0, 1.0, -1.0, 0.0])
+    assert f.residuals(type="pearson") == exact([0.0, 1.0, -0.5, 0.0])
     with pytest.raises(ValueError, match="response.*pearson"):
         f.residuals(type="deviance")
     with pytest.raises(ValueError, match="did not converge"):
@@ -316,7 +317,7 @@ def test_pearson_residuals_stay_finite_at_extreme_means():
         y=np.array([1.5e200, 1e-200]),
         fitted=np.array([1e200, 2e-200]),
     )
-    np.testing.assert_allclose(gamma.residuals(type="pearson"), [0.5**0.5, -(0.5**0.5)])
+    assert gamma.residuals(type="pearson") == exact([0.5**0.5, -(0.5**0.5)])
     ig = make_fit(
         family="inversegaussian",
         link="log",
@@ -324,7 +325,7 @@ def test_pearson_residuals_stay_finite_at_extreme_means():
         y=np.array([2e150, 2e-150]),
         fitted=np.array([1e150, 1e-150]),
     )
-    np.testing.assert_allclose(ig.residuals(type="pearson"), [2e-75, 2e75])
+    assert ig.residuals(type="pearson") == exact([2e-75, 2e75])
 
 
 _NUM = re.compile(r"-?\d+\.\d+(?:e[-+]?\d+)?")
@@ -558,17 +559,11 @@ def test_confint_is_a_p_by_2_array_in_names_order():
     # df 2: qt(0.975, 2) = 4.3026527297494619 in R.
     ci = _ols_fit().confint()
     assert ci.shape == (2, 2)
-    np.testing.assert_allclose(
-        ci[:, 0], [2.0 - 4.3026527297494619, -0.5 - 0.25 * 4.3026527297494619]
-    )
-    np.testing.assert_allclose(
-        ci[:, 1], [2.0 + 4.3026527297494619, -0.5 + 0.25 * 4.3026527297494619]
-    )
+    assert ci[:, 0] == exact([2.0 - 4.3026527297494619, -0.5 - 0.25 * 4.3026527297494619])
+    assert ci[:, 1] == exact([2.0 + 4.3026527297494619, -0.5 + 0.25 * 4.3026527297494619])
     # z rows (no df) take qnorm: qnorm(0.95) = 1.6448536269514715.
     ci90 = make_fit(family="poisson", link="log").confint(level=0.9)
-    np.testing.assert_allclose(
-        ci90[:, 1], [2.0 + 1.6448536269514715, -0.5 + 0.25 * 1.6448536269514715]
-    )
+    assert ci90[:, 1] == exact([2.0 + 1.6448536269514715, -0.5 + 0.25 * 1.6448536269514715])
 
 
 def test_confint_aliased_row_is_nan_and_bad_level_raises():
@@ -628,7 +623,7 @@ def test_lmm_fit_carries_coef_df_and_the_switch_turns_it_off():
     # The normal interval, on a fit with an interior θ̂: on _EMIXED se(x) is below
     # the spacing of doubles at β̂, so the ratio there is round-off.
     pairs = glmm.fit(_EPAIRS, "y ~ x + (1 | g)", satterthwaite=False)
-    np.testing.assert_allclose((pairs.confint()[:, 1] - pairs.beta) / pairs.se, 1.9599639845400534)
+    assert (pairs.confint()[:, 1] - pairs.beta) / pairs.se == exact(1.9599639845400534)
 
 
 def test_ols_and_glmm_fits_label_their_test():
@@ -637,7 +632,7 @@ def test_ols_and_glmm_fits_label_their_test():
     np.testing.assert_array_equal(ols.coef_df, [18.0, 18.0])
     assert 0.0 < ols.r_squared < 1.0 and ols.adj_r_squared < ols.r_squared
     # qt(0.975, 18) = 2.1009220402410382 in R.
-    np.testing.assert_allclose((ols.confint()[:, 1] - ols.beta) / ols.se, 2.1009220402410382)
+    assert (ols.confint()[:, 1] - ols.beta) / ols.se == exact(2.1009220402410382)
     y = [float(v > 0) for v in _EY]
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
@@ -728,7 +723,7 @@ def test_ols_fit_with_reml_true_prints_the_reml_criterion_block():
     assert s.criterion == {"REML criterion at convergence": -2.0 * m.loglik}
     text = s.text()
     line = next(ln for ln in text.splitlines() if ln.startswith("REML criterion at convergence: "))
-    assert float(line.split(": ", 1)[1]) == pytest.approx(-2.0 * m.loglik, rel=1e-4)
+    assert line == f"REML criterion at convergence: {fmt(-2.0 * m.loglik, 5)}"
     assert "AIC" not in text
 
 

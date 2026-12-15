@@ -20,7 +20,7 @@ import csv
 from pathlib import Path
 
 import glmm
-from _oracle import TOL_BETA_REL, TOL_LOGLIK_ABS_GLMM, TOL_SE_HESSIAN_REL, TOL_STDDEV_REL, check_abs, check_rel, load_golden
+from _oracle import TOL_SE_HESSIAN_REL, TOL_STDDEV_REL, check_loglik, check_rel, check_se, load_golden
 
 DATA_PATH = Path(__file__).resolve().parents[3] / "validation" / "data" / "empirical" / "cbpp.csv"
 
@@ -48,8 +48,8 @@ print("\noracle cross-check vs goldens/cbpp_agq_k1.json (manifest rung 5, nagq=1
 g = load_golden("cbpp_agq_k1")
 est = g["estimates"]
 for i, name in enumerate(g["coef_names"]):
-    check_rel(f"beta[{name}]", fit.beta[i], est["beta"][i], TOL_BETA_REL)
+    check_se(f"beta[{name}]", fit.beta[i], est["beta"][i], fit.se[i])
 for i, name in enumerate(g["coef_names"]):
     check_rel(f"se_hessian[{name}]", fit.se[i], est["se_hessian"][i], TOL_SE_HESSIAN_REL)
 check_rel("herd stddev", sd[0], est["varcomp"][0]["stddev"][0], TOL_STDDEV_REL)
-check_abs("loglik", fit.loglik, est["loglik"], TOL_LOGLIK_ABS_GLMM)
+check_loglik("loglik", fit.loglik, est["loglik"])

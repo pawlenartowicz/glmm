@@ -266,14 +266,36 @@ rel_max_by_coef <- function(x, a_names, y, b_names) {
   rel_max(x, y[perm])
 }
 
+# glmm's own SE of each coefficient: the Hessian SE where the record carries
+# one, else the Rx SE (an LMM records only se_rx).
+glmm_se <- function(g) if (length(g$se_hessian)) g$se_hessian else g$se_rx
+
+# The largest |x - y| over a coefficient-indexed pair in units of `se` (x's
+# SEs, in x's order), with `y` reordered into `x`'s coefficient order as
+# rel_max_by_coef does, and NA where that one is NA. A coefficient null on both
+# sides (an aliased column) is dropped; a kept one without a finite SE gives
+# NA. No near-zero floor: the SE is the scale.
+se_units_by_coef <- function(x, a_names, y, b_names, se) {
+  if (length(x) != length(a_names) || length(y) != length(b_names) ||
+      length(se) != length(x)) return(NA_real_)
+  perm <- coef_perm(a_names, b_names)
+  if (is.null(perm)) return(NA_real_)
+  y <- y[perm]
+  keep <- !(is.na(x) & is.na(y))
+  if (!any(keep)) return(NA_real_)
+  d <- abs(x[keep] - y[keep]) / as.numeric(se[keep])
+  if (any(!is.finite(d))) return(NA_real_)
+  max(d)
+}
+
 mark <- function(diff, tol) {
   if (is.na(diff)) return("FAIL(len)")
   if (diff <= tol) "ok" else "FAIL"
 }
 
 # Correlations are compared by the MAX ABSOLUTE difference, not by rel_max.
-# Their band was measured as an absolute number (agq_corr_abs = 4e-3 against
-# GLMMadaptive on the vector-RE AGQ rungs), and a relative test against an
+# Their band is absolute (agq_corr_abs, the class band plus both engines'
+# k-truncation), and a relative test against an
 # absolute band silently tightens as the correlation shrinks: two engines 2e-3
 # apart pass at rho = 0.8 and fail at rho = 0.05, having disagreed by the same
 # amount both times. Coordinates whose own magnitude (the larger of the two
@@ -308,22 +330,24 @@ engine_arm <- function(engine, cell) switch(engine,
   MixedModels = "laplace",          # Laplace only
   stop("no arm rule for engine ", engine))
 
-# The band for one quantity on one cell, ARM-DEPENDENT. The agq_* bands were
-# calibrated against GLMMadaptive on the vector-RE AGQ rungs and are the wrong
+# The band for one quantity on one cell, ARM-DEPENDENT. The agq_* bands carry
+# the k-truncation of a matched-k AGQ comparison and are the wrong
 # floor for a Laplace cell, which would silently borrow a band it never earned.
+# beta is in units of glmm's SE on a Laplace cell and relative on an AGQ one,
+# the unit nearest_oracle_diff reads it in.
 # se_rx has no AGQ variant because none was ever calibrated. The correlation band
 # is ABSOLUTE -- a relative question has no answer once both sides are near zero
-# -- and a Laplace cell uses near_zero_abs, the general floor.
+# -- and a Laplace cell uses corr_abs, the class band.
 # compare.R and summarize_accuracy.R both call this, so the two can never
 # disagree about which band a cell is read against.
 band_for <- function(cell, quantity) {
   agq <- identical(cell_arm(cell), "agq")
   key <- switch(quantity,
-    beta       = if (agq) "agq_beta_rel" else "beta_rel",
+    beta       = if (agq) "agq_beta_rel" else "beta_se",
     se_rx      = "se_rel",
     se_hessian = if (agq) "agq_se_hessian_rel" else "se_hessian_rel",
     stddev     = if (agq) "agq_stddev_rel" else "stddev_rel",
-    corr       = if (agq) "agq_corr_abs" else "near_zero_abs",
+    corr       = if (agq) "agq_corr_abs" else "corr_abs",
     stop("no band for quantity ", quantity))
   tol_for(cell[["cell"]], key)
 }
@@ -402,23 +426,24 @@ best_oracle_dev <- function(cell, oracle_recs, e_big) {
 # GLMMadaptive is read against glmm's point under GLMMadaptive's own rule. NA
 # when either side has no usable deviance. Gates 2 and 5 take a parameter
 # reference only at glmm's optimum, and the near-zero SD floor below needs the
-# two fits at the same optimum; both ask this.
+# two fits at the same optimum; both ask this. The gap carries `r`'s deviance as
+# its "dev" attribute, the scale dev_band reads.
 dev_gap <- function(g, r, who, cell) {
   gd <- if (identical(who, "GLMMadaptive") && ga_rule_cell(cell))
           suppressWarnings(ga_rule_dev(g, cell)) else aligned_dev(g, cell)
   rd <- aligned_dev(r, cell)
   if (length(gd) != 1L || length(rd) != 1L || is.na(gd) || is.na(rd)) return(NA_real_)
-  as.numeric(rd) - as.numeric(gd)
+  structure(as.numeric(rd) - as.numeric(gd), dev = as.numeric(rd))
 }
 
 # The near-zero floor of one stddev comparison. With the two fits at the same
-# optimum (deviances within dev_eps), an SD below TOL$sd_boundary_abs on both
+# optimum (deviances within dev_band), an SD below TOL$sd_boundary_abs on both
 # sides scores 0: the deviance is flat in a near-zero SD, so the data do not
 # determine it, and one engine's exact 0 against another's residue is not a
 # disagreement. Anywhere else the general near_zero_abs.
 sd_floor <- function(g, r, who, cell) {
   gap <- dev_gap(g, r, who, cell)
-  if (!is.na(gap) && abs(gap) <= tol_for(cell[["cell"]], "dev_eps"))
+  if (!is.na(gap) && abs(gap) <= dev_band(cell[["cell"]], attr(gap, "dev")))
     tol_for(cell[["cell"]], "sd_boundary_abs")
   else tol_for(cell[["cell"]], "near_zero_abs")
 }
@@ -473,7 +498,10 @@ nearest_oracle_diff <- function(g, oracle_recs, cell, quantity, sd_boundary = TR
     r <- oracle_recs[[o]]
     if (is.null(r) || !isTRUE(r$converged)) next
     d <- switch(quantity,
-      beta       = rel_max_by_coef(g$beta, g$coef_names, r$beta, r$coef_names),
+      beta       = if (identical(cell_arm(cell), "agq"))
+                     rel_max_by_coef(g$beta, g$coef_names, r$beta, r$coef_names)
+                   else se_units_by_coef(g$beta, g$coef_names, r$beta, r$coef_names,
+                                         glmm_se(g)),
       se_rx      = if (is.null(g$se_rx) || is.null(r$se_rx)) NA_real_
                    else rel_max_by_coef(g$se_rx, g$coef_names, r$se_rx, r$coef_names),
       se_hessian = if (is.null(g$se_hessian) || is.null(r$se_hessian)) NA_real_
@@ -632,8 +660,7 @@ truth_vector <- list(
 # -- and only dropping them on both sides compares like with like.
 uncorrelated_cell <- function(cell) isTRUE(grepl("||", cell[["r_formula"]], fixed = TRUE))
 
-# Ceil-to-one-significant-figure, the house rule every measured band in tol.R
-# follows.
+# Ceil to one significant figure.
 ceil1 <- function(x) {
   if (!is.finite(x) || x <= 0) return(x)
   e <- floor(log10(x)); ceiling(x / 10^e) * 10^e

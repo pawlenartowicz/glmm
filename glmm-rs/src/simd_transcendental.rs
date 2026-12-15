@@ -373,6 +373,35 @@ pub(crate) fn exp_fill(buf: &mut [f64]) {
     pulp::Arch::new().dispatch(ExpInplaceOp::<{ FUSED_DEFAULT }> { buf });
 }
 
+struct Log1pexpInplaceOp<'a, const FUSED: bool> {
+    buf: &'a mut [f64],
+}
+impl<const FUSED: bool> pulp::WithSimd for Log1pexpInplaceOp<'_, FUSED> {
+    type Output = ();
+    #[inline(always)]
+    fn with_simd<S: Simd>(self, simd: S) {
+        let (head, tail) = S::as_mut_simd_f64s(self.buf);
+        for x in head.iter_mut() {
+            // The `lp` lane of `simd_fused`, with its `η < 0` mask.
+            let (z, _) = simd_z_mask::<S, FUSED>(simd, *x);
+            let neg = simd.less_than_f64s(*x, simd.splat_f64s(0.0));
+            let l = simd_log1p_unit::<S, FUSED>(simd, z);
+            *x = simd.select_f64s(neg, l, simd.add_f64s(*x, l));
+        }
+        for x in tail.iter_mut() {
+            *x = scalar_log1pexp_generic::<FUSED>(*x);
+        }
+    }
+}
+
+/// In-place `buf[i] = log(1 + e^{buf[i]})`, the `lp` of `pw_and_log1pexp_sum`
+/// without `p` and `w`: the survey row terms (`survey::counts`). SIMD head +
+/// bit-identical scalar tail (`scalar_log1pexp`); a NaN stays NaN.
+#[inline]
+pub(crate) fn log1pexp_fill(buf: &mut [f64]) {
+    pulp::Arch::new().dispatch(Log1pexpInplaceOp::<{ FUSED_DEFAULT }> { buf });
+}
+
 // ln(x) on the whole positive normal range, for the NB deviance fold
 // (`family_pass`) and the AGQ `log1p` tiles: ln(x) = k·ln2 + log1p(m − 1)
 // with the fdlibm √2-normalization m ∈ [√2/2, √2). A plain m ∈ [1, 2) reduction cancels

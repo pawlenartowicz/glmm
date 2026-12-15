@@ -86,7 +86,8 @@ Points worth knowing at this layer:
   `cbind(s, f) ~ …` (with `family = binomial()`), and `(1 + x | g)` for a
   correlated random intercept + slope, `(x || g)` or `zerocorr(1 + x | g)`
   for an uncorrelated one, `(0 + x | g)` for a slope without a random
-  intercept, with extra `(… | g2)` terms adding crossed/nested groupings. Not
+  intercept, with extra `(… | g2)` terms adding crossed/nested groupings (see
+  [Three-level models](formula.md#three-level-models)). Not
   accepted — each a clear error with the fix: `poly()` and other general
   function calls (compute the column first), and `.`.
 - Contrasts are always treatment coding based on the **first factor level**; to
@@ -126,11 +127,10 @@ the same, `Gamma()` and `"gamma"` are not. Choose deliberately.
 
 The knobs:
 
-- `nAGQ` — adaptive Gauss–Hermite node count; `1` = Laplace (default). Must be an
-  **odd** integer `≤ 25`. `> 1` applies to binomial, Poisson, negative-binomial
+- `nAGQ` — adaptive Gauss–Hermite node count; `1` = Laplace. Must be an
+  **odd** integer `≤ 25`. The default `NULL` is automatic: 25 nodes on a binomial or Poisson survey fit with `≤ 3` random effects over all levels, and Laplace on every other fit. `nAGQ = 0` (lme4's fast fit) is an error. `> 1` applies to binomial, Poisson, negative-binomial
   or Gamma mixed models with a single grouping factor and `≤ 3` random effects
-  per group; **any other shape warns and falls back to Laplace** rather than
-  erroring the way `lme4::glmer` does — the fit you get is a Laplace fit, and the warning is the only notice.
+  per group. With two or more grouping factors it is an error; use `nAGQ = 1`. With more random effects per group it **warns and falls back to Laplace** rather than erroring the way `lme4::glmer` does — the fit you get is a Laplace fit, and the warning is the only notice. For when to ask for 25 nodes, see [`troubleshooting.md`](troubleshooting.md#when-to-use-25-quadrature-nodes-on-an-ordinary-glmm).
 - `dispersion` — Gamma dispersion directive: `NULL` (estimate φ̂ by maximum
   likelihood, the default, on both a GLM and a GLMM, to place `logLik` at
   its maximum — but the two routes report and scale the SE by different
@@ -139,7 +139,7 @@ The knobs:
   inverse-Gaussian, GLM only, it is the Pearson moment), `"estimate"`
   (same), or a single number to hold φ fixed.
 - `wald.se` — fixed-effect Wald-SE mode: `"hessian"` (default) or `"rx"`.
-- `weights` — per-row prior weights, `lme4::glmer`'s `weights=`. On gaussian,
+- `weights` — per-row prior weights, `lme4::glmer`'s `weights=`: a column of `data` (`weights = size` or `weights = "size"`) or a numeric vector. Two or more column names are an error that points to `survey_weights`. On gaussian,
   gamma and inverse-gaussian these are precision weights: row `i` gets
   dispersion `φ/wᵢ`, the same convention as `lm`, `summary(glm)` and lme4,
   not glmmTMB's, which multiplies each row's log-density by `wᵢ` instead
@@ -176,7 +176,7 @@ The knobs:
   intervals with the same message, and `fit$df_method` is `"disabled"`. OLS
   and the Gamma and inverse-Gaussian GLMs keep their residual df `n - p`
   whatever it says; no other family reads it.
-- `REML`: `NULL` (default) or `TRUE` fits a Gaussian mixed model by REML,
+- `REML`: `NULL` (default) or `TRUE` fits a Gaussian mixed model by REML, except a survey fit,
   `FALSE` by maximum likelihood, as `lmer(REML = FALSE)`. The summary of an ML
   fit is titled "Linear mixed model fit by maximum likelihood", prints the
   `AIC BIC logLik deviance df.resid` row in place of the REML criterion, and
@@ -205,6 +205,8 @@ The knobs:
   same slot as `start$dispersion` (give one of the two). **Distinct** from
   `start$theta` (the random-effect Cholesky start): unrelated knobs sharing a
   Greek letter.
+
+**Survey weights.** `survey_weights = c("w1", "w2")` names one column of `data` per level that holds its sampling weights, the level-1 (row) weight first and the top level last, as WeMix's `mix()` takes them: two columns for one grouping factor, three for students in classes in schools (`c("w1", "w2", "w3")` with `(1 | school/class)`). They are not `weights`: `weights` are precision weights or trial counts and change how much each row's variance counts, while survey weights say how many units of the population a sampled row and a sampled group stand for. The fit maximizes the pseudo-likelihood of Rabe-Hesketh and Skrondal (2006) and reports sandwich standard errors with z tests; the two kinds of weights cannot be combined. `cWeights = TRUE` says each column below the top holds weights conditional on the level above. `survey_scaling = "size"` (or `"effective"`) rescales the row weights within each unit of the lowest grouping before the fit, as Stata's `pwscale()` does; the default `"none"` uses them as given, as WeMix does. A survey fit takes nested grouping factors, one per level above the rows, and a Gaussian (any number of levels), binomial (logit, 0/1 response) or Poisson (log) family at two or three levels; which grouping is which level comes from the data. A binomial or Poisson survey fit uses 25 quadrature nodes by default, and the Laplace approximation with a warning (class `fastglmm_agq_fallback`) when the model has more than 3 random effects over all levels; pass `nAGQ = 13` to match WeMix. There `nAGQ` above 1 takes at most 3 random effects over all levels. `fit$survey` holds the number of units of each grouping (`n_groups`), the grouping of each level (`levels`) and the covariance of all parameters, and `AIC()`, `BIC()`, likelihood-ratio tests and `simulate()` do not apply. A survey fit is ML only: `REML = NULL` fits it by ML, and `REML = TRUE` is an error on a Gaussian survey fit. `logLik(fit)` is a pseudo-log-likelihood, printed `'pseudo log Lik.'`. `anova(fit)` gives Wald χ² rows on every family. `r2()` and `confint(fit, method = "profile")` are refused. `icc()` gives only the adjusted ICC, and only on a Gaussian or binomial model with a random intercept and no random slope. See [`coming-from-wemix.md`](coming-from-wemix.md).
 
 **Error vs. warning.** An *invalid* value — unknown family, a link the family
 doesn't offer, a non-odd or out-of-range `nAGQ`, a `start` that isn't a list —
@@ -247,7 +249,7 @@ shaped like lme4's. These **work**:
 | `fit$coef_df`, `fit$coef_p`, `fit$df_method` | per coefficient, the df of its t test (Satterthwaite on a Gaussian mixed model, `n - p` on OLS and the dispersion GLMs, `NaN` where the test is z and on an OLS or dispersion-GLM fit that did not converge) and that test's p-value; `df_method` says which (`"satterthwaite"`, `"residual"`, `"none"`, `"disabled"`, `"failed"`, and on a robust fit `"pustejovsky_tipton"` or `"bell_mccaffrey"`). |
 | `fit$weight_power`, `fit$estimated_weight_power`, `fit$se_type` | the power used on `weights` (the estimate on a fitted power, 1 on the weights as given, `NaN` without weights), whether the fit estimated it, and the standard error behind `se`, `vcov` and `coef_df` (`"model"` or `"robust"`); see [`conventions.md`](conventions.md#weight-power-and-robust-standard-errors). |
 | `fit$rss`, `fit$r_squared`, `fit$adj_r_squared` | OLS only: the weighted residual sum of squares and `summary.lm`'s multiple and adjusted R-squared (0 on an intercept-only model); `NaN` on every other fit, on a non-converged one, and when neither the response nor the fitted values vary beyond round-off. |
-| `logLik(fit)` | log-likelihood on `stats::logLik`'s scale; on a REML fit (a Gaussian mixed model with the default `REML`, or OLS with `REML = TRUE`) this is the REML criterion (`REML = TRUE` attribute), on every other fit the ML log-likelihood (`REML = FALSE`). |
+| `logLik(fit)` | log-likelihood on `stats::logLik`'s scale; on a REML fit (a Gaussian mixed model with the default `REML`, or OLS with `REML = TRUE`) this is the REML criterion (`REML = TRUE` attribute), on a survey fit the pseudo-log-likelihood (printed `'pseudo log Lik.'`), on every other fit the ML log-likelihood (`REML = FALSE`). |
 | `AIC(fit)`, `BIC(fit)` | `stats`'s values and tables, read from `logLik()`. Two comparisons stop with an error instead: a REML fit beside an ML fit (the error names which is which), and REML fits with different fixed effects, whose REML criteria are not comparable (the error points to `compare()` and to `REML = FALSE`). ML fits compare across fixed effects as in `stats`. See `?AIC.fastglmm` for the uses it cannot check. |
 | `anova(fit)` | the per-term tests, one row per fixed term, built when the model was fitted (likelihood-ratio rows on the first call that needs them): Type III by default, `type = "II"` on request; lmerTest's F with Satterthwaite df on a Gaussian mixed model, F on `n - p` on OLS and the Gamma and inverse-Gaussian GLMs with an estimated dispersion, likelihood-ratio chi-squared on a Poisson GLMM, Wald chi-squared elsewhere; `test = "Wald"` or `test = "LRT"` picks the test on a fit with chi-squared rows. See the end of this section. |
 | `anova(m0, m1)` | two fits compared as they are, with no refit; see the end of this section. |

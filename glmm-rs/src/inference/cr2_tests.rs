@@ -4,6 +4,7 @@
 // exact identities.
 
 use super::*;
+use crate::fit::common_tests::{assert_exact, assert_exact_on_scale};
 use crate::inference::rlrt_refs::csv_columns;
 use crate::inference::test_refs::{entries, load, Kind};
 use std::collections::BTreeMap;
@@ -79,13 +80,6 @@ fn se_df(pc: &Cr2Pieces) -> (Vec<f64>, Vec<f64>) {
     (se, df)
 }
 
-fn max_rel(a: &[f64], b: &[f64]) -> f64 {
-    a.iter()
-        .zip(b)
-        .map(|(x, y)| (x / y - 1.0).abs())
-        .fold(0.0, f64::max)
-}
-
 fn floats(v: &serde_json::Value) -> Vec<f64> {
     v.as_array()
         .expect("an array")
@@ -129,10 +123,10 @@ fn clusters(path: &str) -> Vec<Cl> {
         .collect()
 }
 
-/// Checks the frozen SE and df (and the vcov when the reference has one) of
-/// every `kind` entry `generator` wrote, to `tol` relative; returns the worst gap.
-fn golden_gap(kind: Kind, generator: &str, tol: f64) -> f64 {
-    let mut worst = 0.0f64;
+/// Checks the frozen SE and df (and the vcov when the reference has one, each
+/// entry on the scale of the largest) of every `kind` entry `generator` wrote.
+/// The references are the same arithmetic, in R's doubles or in high precision.
+fn golden_gap(kind: Kind, generator: &str) {
     let list: Vec<_> = entries(kind)
         .into_iter()
         .filter(|e| e.generator == generator)
@@ -149,40 +143,44 @@ fn golden_gap(kind: Kind, generator: &str, tol: f64) -> f64 {
         let (se_p, df_p) = se_df(&pole_pieces(&cl, &r));
         let any_size = cr2_pieces_with(&blocks(&cl), r.as_ref(), (usize::MAX, DENSE.1)).unwrap();
         let (se_d, df_d) = se_df(&any_size);
-        let routes = max_rel(&se_p, &se_d).max(max_rel(&df_p, &df_d));
-        assert!(routes <= 1e-12, "{}: routes differ by {routes:.2e}", e.name);
-        let mut gap =
-            max_rel(&se, &floats(&reference["se"])).max(max_rel(&df, &floats(&reference["df"])));
+        let what = |q: &str| format!("{} {q}", e.name);
+        assert_exact(
+            &[se_p, df_p].concat(),
+            &[se_d, df_d].concat(),
+            1.0,
+            &what("pole sum vs dense, SE and df"),
+        );
+        assert_exact(
+            &[se, df].concat(),
+            &[floats(&reference["se"]), floats(&reference["df"])].concat(),
+            1.0,
+            &what("SE and df"),
+        );
         if let Some(rows) = reference.get("vcov") {
             let v = pc.vcov();
-            let r: Vec<Vec<f64>> = rows.as_array().unwrap().iter().map(floats).collect();
-            let scale = r.iter().flatten().fold(0.0f64, |a, b| a.max(b.abs()));
-            for (i, row) in r.iter().enumerate() {
-                for (j, x) in row.iter().enumerate() {
-                    gap = gap.max((v[(i, j)] - x).abs() / scale);
-                }
-            }
+            let r: Vec<f64> = rows.as_array().unwrap().iter().flat_map(floats).collect();
+            let p = v.nrows();
+            assert_eq!(r.len(), p * p, "{}: vcov size", e.name);
+            let got: Vec<f64> = (0..p * p).map(|k| v[(k / p, k % p)]).collect();
+            let scale = r.iter().fold(0.0f64, |a, b| a.max(b.abs()));
+            assert_exact_on_scale(&got, &r, &vec![scale; r.len()], &what("vcov"));
         }
-        eprintln!("{}: worst relative gap {gap:.2e}", e.name);
-        assert!(gap <= tol, "{}: gap {gap:.2e} above {tol:.0e}", e.name);
-        worst = worst.max(gap);
     }
-    worst
 }
 
 #[test]
 fn g2_dense_references_at_spread_up_to_100() {
-    golden_gap(Kind::Cr2, "goldens_cr2.R", 1e-9);
+    golden_gap(Kind::Cr2, "goldens_cr2.R");
 }
 
 #[test]
 fn g3_high_precision_references_at_spread_up_to_1e6() {
-    golden_gap(Kind::Cr2Hp, "goldens_cr2_hp.py", 1e-9);
+    golden_gap(Kind::Cr2Hp, "goldens_cr2_hp.py");
 }
 
 #[test]
 fn g4_hc2_matches_club_sandwich() {
-    golden_gap(Kind::Cr2, "goldens_hc2.R", 1e-10);
+    golden_gap(Kind::Cr2, "goldens_hc2.R");
 }
 
 #[test]
@@ -252,8 +250,9 @@ fn cr2_df_match_50_digits_on_a_nearly_collinear_design() {
     let df: Vec<f64> = (0..4).map(|j| pc.df(&unit(4, j))).collect();
     let want = floats(&load(Kind::Cr2Df, &e.name)["df"]);
     assert_eq!((df.len(), want.len()), (4, 4));
-    let gap = max_rel(&df, &want);
-    assert!(gap <= 1e-8, "df {df:?} against {want:?}: {gap:.2e}");
+    // κ = cond(X) of the design (2.0e7, numpy on the data file), columns 1e-7 apart.
+    const KAPPA: f64 = 2e7;
+    assert_exact(&df, &want, KAPPA, "df vs the 50-digit values");
 }
 
 // ---- the two routes ----
@@ -269,11 +268,11 @@ fn dense_pieces(cl: &[Cl], r: &Mat<f64>) -> Cr2Pieces {
     cr2_pieces_with(&blocks(cl), r.as_ref(), (usize::MAX, f64::INFINITY)).unwrap()
 }
 
-/// Worst relative gap of SE and df over the unit contrasts, kernel vs dense.
-fn gap_to_dense(cl: &[Cl], r: &Mat<f64>) -> (f64, f64) {
+/// SE and df over the unit contrasts, kernel vs dense.
+fn assert_matches_dense(cl: &[Cl], r: &Mat<f64>, what: &str) {
     let (se_q, df_q) = se_df(&pole_pieces(cl, r));
     let (se_d, df_d) = se_df(&dense_pieces(cl, r));
-    (max_rel(&se_q, &se_d), max_rel(&df_q, &df_d))
+    assert_exact(&[se_q, df_q].concat(), &[se_d, df_d].concat(), 1.0, what);
 }
 
 // ---- seeded data ----
@@ -345,7 +344,6 @@ fn build(rng: &mut Rng, nks: &[usize], re: [[f64; 2]; 2], q: usize, slope: usize
 #[test]
 fn g7_rank_of_u_matches_dense() {
     let slope = [[1.0, 0.2], [0.2, 0.25]];
-    let mut worst = 0.0f64;
     for seed in 1..=3u64 {
         let mut rng = Rng(seed);
         let small: Vec<usize> = (0..200)
@@ -382,14 +380,9 @@ fn g7_rank_of_u_matches_dense() {
                 c.u = reduce_u(&c.lam, c.u.as_ref()).unwrap();
             }
             let (_, r) = gls(&mut cl);
-            let (se, df) = gap_to_dense(&cl, &r);
-            eprintln!("seed {seed} {name:28}: SE {se:.2e} df {df:.2e}");
-            worst = worst.max(se).max(df);
+            assert_matches_dense(&cl, &r, &format!("seed {seed} {name}"));
         }
     }
-    eprintln!("rank of U, worst gap to dense {worst:.2e}");
-    // wasm32 with simd128 gives 7.2e-13 on the seed-1 "zero RE variance" case.
-    assert!(worst <= 1e-12, "worst gap {worst:.2e}");
 }
 
 /// Six clusters of eight rows, random intercept; X = [1, x1, t] with t = 1 in
@@ -418,39 +411,43 @@ fn leverage_one(two: bool) -> Vec<Cl> {
         .collect()
 }
 
-/// Worst relative gap of the pieces (per piece and cluster, to the dense
-/// piece's largest entry) and of the within contrasts' SE and df.
-fn leverage_gap(cl: &[Cl], r: &Mat<f64>, d: usize) -> f64 {
+/// The pieces against dense (per piece and cluster, on the dense piece's
+/// largest entry) and the within contrasts' SE and df.
+fn assert_leverage_matches_dense(cl: &[Cl], r: &Mat<f64>, d: usize) {
     let p = r.nrows();
     let pc = pole_pieces(cl, r);
     assert_eq!(pc.null.len(), d);
     assert_eq!(dense_pieces(cl, r).null.len(), d);
     assert!(pc.null.iter().all(|(k, _)| *k == 0));
     let dn = dense_pieces(cl, r);
-    let mut gap = 0.0f64;
+    let entries = |m: &Mat<f64>| -> Vec<f64> {
+        (0..p)
+            .flat_map(|j| (0..p).map(move |i| m[(i, j)]))
+            .collect()
+    };
+    let largest = |v: &[f64]| v.iter().fold(0.0f64, |s, x| s.max(x.abs()));
     for ((f, epe), (fd, epd)) in pc.whole.iter().zip(&dn.whole) {
         for (a, b) in [(f, fd), (epe, epd)] {
-            let scale = (0..p)
-                .flat_map(|j| (0..p).map(move |i| (i, j)))
-                .fold(0.0f64, |s, (i, j)| s.max(b[(i, j)].abs()));
-            for j in 0..p {
-                for i in 0..p {
-                    gap = gap.max((a[(i, j)] - b[(i, j)]).abs() / scale);
-                }
-            }
+            let want = entries(b);
+            let scale = vec![largest(&want); want.len()];
+            assert_exact_on_scale(&entries(a), &want, &scale, &format!("{d} null: piece"));
         }
     }
     for k in 0..cl.len() {
-        let scale = (0..p).fold(0.0f64, |s, i| s.max(dn.er[(i, k)].abs()));
-        for i in 0..p {
-            gap = gap.max((pc.er[(i, k)] - dn.er[(i, k)]).abs() / scale);
-        }
+        let got: Vec<f64> = (0..p).map(|i| pc.er[(i, k)]).collect();
+        let want: Vec<f64> = (0..p).map(|i| dn.er[(i, k)]).collect();
+        let scale = vec![largest(&want); p];
+        assert_exact_on_scale(&got, &want, &scale, &format!("{d} null: er {k}"));
     }
     // the within contrasts (intercept, x1) keep their CR2 SE and df
     let (se, df) = se_df(&pc);
     let (sed, dfd) = se_df(&dn);
-    gap.max(max_rel(&se[..2], &sed[..2]))
-        .max(max_rel(&df[..2], &dfd[..2]))
+    assert_exact(
+        &[&se[..2], &df[..2]].concat(),
+        &[&sed[..2], &dfd[..2]].concat(),
+        1.0,
+        &format!("{d} null: within SE and df"),
+    );
 }
 
 #[test]
@@ -458,9 +455,7 @@ fn g7_leverage_one_clusters_match_dense() {
     for (two, d) in [(false, 1), (true, 2)] {
         let mut cl = leverage_one(two);
         let (_, r) = gls(&mut cl);
-        let gap = leverage_gap(&cl, &r, d);
-        eprintln!("leverage 1, {d} null direction(s): worst gap to dense {gap:.2e}");
-        assert!(gap <= 2e-13, "gap {gap:.2e}");
+        assert_leverage_matches_dense(&cl, &r, d);
     }
 }
 
@@ -498,10 +493,7 @@ fn g7_trace_q_is_the_gls_variance() {
                 .flat_map(|i| (0..3).map(move |j| (i, j)))
                 .map(|(i, j)| c[i] * m[(i, j)] * c[j])
                 .sum();
-            assert!(
-                (tr / cmc - 1.0).abs() <= 1e-12,
-                "{path}: tr Q {tr} vs {cmc}"
-            );
+            assert_exact(&[tr], &[cmc], 1.0, &format!("{path}: tr Q"));
         }
     }
 }
@@ -534,15 +526,19 @@ fn g7_y_and_w_scales_leave_the_df_and_scale_the_se() {
         // y · 1e-4: r · 1e-4, and σ² (so Φ and M in the caller's units) · 1e-8
         let (se_y, df_y) = scaled(&cl, &r, 1e-4, 1e-8);
         let se_y: Vec<f64> = se_y.iter().map(|s| s / 1e-4).collect();
-        assert!(
-            max_rel(&se_y, &se) <= 1e-12 && max_rel(&df_y, &df) <= 1e-12,
-            "{path}: y scale"
+        assert_exact(
+            &[se_y, df_y].concat(),
+            &[se.clone(), df.clone()].concat(),
+            1.0,
+            &format!("{path}: y scale"),
         );
         // w · 1e7: Φ and M in the kernel's units (σ² = 1) · 1e-7
         let (se_w, df_w) = scaled(&cl, &r, 1.0, 1e-7);
-        assert!(
-            max_rel(&se_w, &se) <= 1e-12 && max_rel(&df_w, &df) <= 1e-12,
-            "{path}: w scale"
+        assert_exact(
+            &[se_w, df_w].concat(),
+            &[se.clone(), df.clone()].concat(),
+            1.0,
+            &format!("{path}: w scale"),
         );
     }
 }
@@ -685,7 +681,8 @@ fn g6_aca_is_phi_at_100k_rows() {
         "A C A z = Φ z at n_k = 100,000: {gap:.2e} with {n} poles, {:.1} s",
         start.elapsed().as_secs_f64()
     );
-    assert!(gap <= 4e-13 * 10.0, "gap {gap:.2e}");
+    // `gap` is relative to |Φ z| already.
+    assert_exact_on_scale(&[gap], &[0.0], &[1.0], "A C A z vs Φ z");
 }
 
 /// A NaN λ (a NaN σ̂²) has no pieces, as a zero or an infinite one has none.

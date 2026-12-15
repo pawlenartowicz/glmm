@@ -32,6 +32,8 @@
 #' `weights=` together with a `cbind()` formula, and `offset=` together with
 #' an `offset()` formula term, both error naming "use one". Fixed and random
 #' effects support `+`, `:`, `*`, `A/B` nesting, and `(a + b)^k` crossing.
+#' Nesting takes any depth and any random-effect terms: `(x | a/b)` is
+#' `(x | a) + (x | a:b)`, and `(1 | a/b/c)` adds `(1 | a:b:c)`.
 #' Random-effect terms may be correlated `(1 + x | g)`, uncorrelated
 #' `(x || g)` or `zerocorr(1 + x | g)`, intercept-free `(0 + x | g)`, or
 #' several terms on one grouping such as `(1 | g) + (0 + x | g)`; a column in
@@ -61,11 +63,15 @@
 #'
 #' **`nAGQ` fallback (louder than lme4):** `nAGQ > 1` is honored on binomial,
 #' Poisson, negative-binomial and Gamma mixed models with a single grouping
-#' factor and at most 3 random
-#' effects per group. Any other shape **warns and falls back to Laplace**
-#' (`nAGQ = 1`) instead of erroring the way `lme4::glmer` does - the fit you
-#' get is a Laplace fit, and the warning is the only notice. This mirrors the
-#' Python port so the two ports agree.
+#' factor and at most 3 random effects per group. With two or more grouping
+#' factors, nested or crossed, it is an error that says to use `nAGQ = 1`, as
+#' in `lme4::glmer`. With more random effects per group it **warns and falls
+#' back to Laplace** (`nAGQ = 1`) instead of erroring the way `lme4::glmer`
+#' does - the fit you get is a Laplace fit, and the warning is the only
+#' notice. This mirrors the Python port so the two ports agree. A binomial or
+#' Poisson survey fit
+#' (`survey_weights`) takes `nAGQ > 1` at three levels too, with at most 3
+#' random effects over all levels; more is an error.
 #'
 #' **Diagnostic warnings carry a condition class.** Each solver note is raised
 #' as a warning of class `"fastglmm_diagnostic"` with the per-kind subclass
@@ -84,8 +90,10 @@
 #' `"fastglmm_nb_shape_at_limit"`,
 #' `"fastglmm_weight_power_at_bound"`, `"fastglmm_weight_power_search_failures"`,
 #' `"fastglmm_weight_power_outside_unit"`, `"fastglmm_weight_power_implausible"`,
+#' `"fastglmm_weight_power_not_estimated"`,
 #' `"fastglmm_robust_with_random_slope"`, `"fastglmm_robust_se_unidentified"`,
-#' `"fastglmm_robust_df_small"`, and so on for every note kind;
+#' `"fastglmm_robust_df_small"`, `"fastglmm_sandwich_information_not_pd"`,
+#' and so on for every note kind;
 #' [contrast_test()], [pairwise()] and [predict()][predict.fastglmm] on a
 #' robust fit add `"fastglmm_model_based_joint_test"` and
 #' `"fastglmm_predict_se_model_based"`),
@@ -108,14 +116,17 @@
 #'   (log/inverse), `inverse.gaussian` (log/`1/mu^2`), `"negativebinomial"`
 #'   (log; the shape `theta` is estimated).
 #' @param weights optional per-row prior weights - `lme4::glmer`'s
-#'   `weights=`. On a family with an estimated dispersion (gaussian, gamma,
+#'   `weights=`: an expression evaluated in `data`, such as a bare column
+#'   name, or one column name as a string. Two or more names are an error:
+#'   WeMix's `weights` are `survey_weights` here. On a family with an estimated dispersion (gaussian, gamma,
 #'   inverse-Gaussian) these are PRECISION weights, the same convention as
 #'   `lm`, `glm` and lme4: row `i` has dispersion `phi / weights[i]`, so
 #'   multiplying every weight by the same constant leaves the fit unchanged.
 #'   For an aggregated binomial, pass the success **proportion** as the
 #'   response and the trial count here, or equivalently write
 #'   `cbind(successes, failures)` as the formula's left-hand side; combining
-#'   both is an error.
+#'   both is an error. Survey weights are a separate argument,
+#'   `survey_weights`, and cannot be combined with `weights`.
 #' @param subset optional row filter, evaluated in `data` like `lm`'s
 #'   `subset=`. Applied before fitting - row filtering, not parsing.
 #' @param na.action how to handle `NA`s in the model columns (default
@@ -131,8 +142,12 @@
 #'   Equivalent to an `offset()` term in the formula; combining both is an
 #'   error.
 #' @param nAGQ adaptive Gauss-Hermite node count: an odd integer in
-#'   `1..=25` (`1` = Laplace, the default). More permissive than lme4 in range
-#'   but see the fallback note in Details.
+#'   `1..=25` (`1` = Laplace), or `NULL` (the default) for automatic: 25 on a
+#'   binomial or Poisson survey fit with at most 3 random effects over all
+#'   levels, Laplace with a warning (class `fastglmm_agq_fallback`) on one
+#'   with more, and Laplace on every other fit. `nAGQ = 0` (lme4's fast fit)
+#'   is an error. More permissive than lme4 in range; an error with two or
+#'   more grouping factors, and see the fallback note in Details.
 #' @param start optional warm start, lme4's name and shape:
 #'   `list(beta =, theta =)` with `theta` the random-effect Cholesky vector,
 #'   plus an optional `dispersion =`: the estimated dispersion as a previous
@@ -142,7 +157,8 @@
 #'   `start$dispersion` is ignored with a warning. Any element may be left
 #'   out to cold-start that part.
 #'   `theta` is distinct from `init.theta`, which is the negative-binomial
-#'   shape (the same slot as `start$dispersion` there).
+#'   shape (the same slot as `start$dispersion` there). A survey fit
+#'   (`survey_weights`) takes no start: giving one is an error.
 #' @param wald.se Wald standard-error mode: `"hessian"` (default) or `"rx"`.
 #' @param dispersion Gamma/inverse-Gaussian dispersion directive: `NULL`
 #'   (estimate it, the default: the Pearson moment on a Gamma GLM, maximum
@@ -181,6 +197,8 @@
 #'   differ; `weight_power = "estimate"` with `FALSE` estimates the power by
 #'   ML. Every other family is fitted by maximum likelihood, and
 #'   `TRUE` there is ignored with a `"fastglmm_argument_ignored"` warning.
+#'   A Gaussian survey fit (`survey_weights`) is fitted by maximum likelihood
+#'   under `NULL` and `FALSE`, and `TRUE` is an error.
 #' @param anova_test when the likelihood-ratio tables of
 #'   [anova()][anova.fastglmm] are made. Every fit stores its Wald chi-squared
 #'   (or F) tables, with no refit. `"auto"` (the default) makes the
@@ -191,7 +209,8 @@
 #'   `"Wald"` never makes them, and `anova()` then refuses a test that needs
 #'   them. The tables refit the model under each term's hypothesis, and under
 #'   `"auto"` once more for the fit itself. The fit itself is the same under
-#'   every value.
+#'   every value. A survey fit (`survey_weights`) has no likelihood-ratio
+#'   tables: under every value, `anova()` refuses a test that needs them.
 #' @param weight_power `NULL`, `"estimate"` or a finite number: the power on
 #'   `weights`, so row `i` has variance `sigma^2 * weights[i]^-weight_power`.
 #'   `"estimate"` fits the power by REML (by ML with `REML = FALSE`) and refits
@@ -204,6 +223,7 @@
 #'   simulation evidence behind it. A number other than 1 needs a Gaussian model
 #'   when there are weights; without weights it changes nothing and warns.
 #'   `fit$weight_power` reports the value used, the estimate on a fitted power.
+#'   On a survey fit (`survey_weights`) any value but `NULL` is an error.
 #' @param se_type `NULL`, `"model"` or `"robust"`, the standard error the fit
 #'   reports. `NULL` is `"robust"` on a REML fit that estimates the weight power
 #'   with one grouping factor and no random slope (CR2, Pustejovsky-Tipton df)
@@ -211,7 +231,48 @@
 #'   `"robust"` works on any Gaussian model with at most one grouping factor,
 #'   by REML when it has one or estimates the weight power, and warns on a
 #'   random slope (`"fastglmm_robust_with_random_slope"`). `fit$se_type`
-#'   reports the value used, and `fit$df_method` the df.
+#'   reports the value used, and `fit$df_method` the df. On a survey fit
+#'   (`survey_weights`) `NULL` gives `"robust"`, the CR1 sandwich, and
+#'   `"model"` is an error.
+#' @param survey_weights `NULL`, or two or more column names of `data`, one
+#'   per level, level 1 first: sampling weights at each level, as WeMix's
+#'   `mix(weights = )` takes them. The level-1 column holds each row's
+#'   weight, each column above it the weight of a unit at its level, the
+#'   same on every row of the unit. The model needs one grouping factor per
+#'   level above the rows, nested (`(1 | school/class)` for three levels);
+#'   which grouping is which level comes from the data, the one with more
+#'   groups being the lower level. The fit maximizes the pseudo-likelihood
+#'   of Rabe-Hesketh and Skrondal (2006): each row's log-density times its
+#'   weight divided by its unit's weight, and each unit's log-likelihood term
+#'   times its own weight divided by the weight of the unit above it (at the
+#'   top level, times its weight). These are not `weights`, which are
+#'   precision weights or trial counts; the two cannot be combined. A survey
+#'   fit needs maximum likelihood and a `gaussian` (identity), `binomial`
+#'   (logit, 0/1 response) or `poisson` (log) family. A Gaussian fit takes
+#'   any number of levels; a binomial or Poisson fit takes three levels at
+#'   most. Its standard errors are the
+#'   sandwich (CR1) over every parameter, tested with z; `fit$survey` holds
+#'   the covariance of all parameters, `AIC()` and `BIC()` are `NA`, and the
+#'   likelihood-ratio tests and [simulate()][simulate.fastglmm] refuse it.
+#'   `subset` and `na.action` drop rows from every column with the rest of
+#'   the row. A binomial or Poisson survey fit runs 25 quadrature nodes by
+#'   default; pass `nAGQ = 13` to match WeMix. There `nAGQ` above 1 takes at
+#'   most 3 random effects over all levels.
+#' @param cWeights `FALSE` (the default): every column holds unconditional
+#'   weights. `TRUE`: each column below the top holds the weights conditional
+#'   on the unit above, and the fit multiplies them from the top: at three
+#'   levels `w2 = w2|3 * w3` first, then `w1 = w1|2 * w2`, and the same way
+#'   down from the top at more levels. Any number of levels on a Gaussian
+#'   model, three at most on binomial and Poisson. WeMix's name.
+#' @param survey_scaling how the fit rescales the level-1 weights within each
+#'   unit of the lowest grouping (each class) before it fits. `"none"` (the
+#'   default): the weights as given, as WeMix takes them. `"size"`: the row
+#'   weights of each unit sum to its number of rows. `"effective"`: they sum
+#'   to the unit's effective sample size `sum(a)^2 / sum(a^2)`, where `a` is
+#'   a row's weight divided by its unit's weight. Only the level-1 weights
+#'   are scaled; the weights of level 2 and above are used as given. Stata's
+#'   `mixed` calls these `pwscale(size)` and `pwscale(effective)`. Any value
+#'   but `"none"` needs `survey_weights`.
 #' @param ... intercepted, never silently swallowed. The known lme4 arguments
 #'   (`control`, `verbose`, `contrasts`) raise errors saying why they cannot
 #'   be honored; unknown names error as unused arguments.
@@ -241,14 +302,27 @@
 #'   power, 1 on the weights as given, `NaN` without weights),
 #'   `estimated_weight_power` (`TRUE` when the fit estimated it), `se_type`
 #'   (`"model"` or `"robust"`, the standard error behind `se`, `vcov` and
-#'   `coef_df`), `model_vcov` (on a robust fit, the model-based covariance
-#'   that [predict()][predict.fastglmm] and the Type II hypotheses read;
-#'   `NULL` otherwise), `robust` (on a robust fit, the CR2 or HC2 pieces its
-#'   tests read; `NULL` otherwise),
+#'   `coef_df`), `model_vcov` (on a CR2 or HC2 robust fit, the model-based
+#'   covariance that [predict()][predict.fastglmm] and the Type II hypotheses
+#'   read; `NULL` otherwise), `robust` (on a CR2 or HC2 robust fit, the pieces
+#'   its tests read; `NULL` otherwise, also on a survey fit, which has
+#'   `survey` instead),
 #'   `rss`, `r_squared` and `adj_r_squared` (OLS fits only, `NaN` otherwise;
 #'   both R-squared also `NaN` when neither the response nor the fitted
 #'   values vary beyond round-off),
 #'   `offset` (the offset fitted with, `NULL` without one),
+#'   `survey` (on a survey fit, `list(n_groups, levels, sum_weights, scaling, vcov,
+#'   estimate, variance, weights, conditional)`: the number of groups of each grouping factor, a
+#'   named integer vector, the grouping factor of each level above the rows,
+#'   lowest level first, the sum of the level-1 weights (scaled under
+#'   `survey_scaling`), `survey_scaling`, the sandwich covariance of every parameter, its rows and
+#'   columns named by the coefficients, each variance `<grouping>.<term>`,
+#'   each covariance `<grouping>.<term>.<term>` and the residual variance
+#'   `Residual` (WeMix's `cov_mat` and `var_theta` together), each
+#'   parameter's estimate (variances and covariances on the variance scale),
+#'   and whether each parameter is a variance, both named as `vcov`'s rows,
+#'   the `survey_weights` column names and `cWeights`;
+#'   [contrast_test()] tests these parameters; `NULL` on every other fit),
 #'   `satterthwaite_record` (what [contrast_test()] and [pairwise()] read on
 #'   a fit whose `df_method` is `"satterthwaite"`, `NULL` on every other fit),
 #'   plus [anova()][anova.fastglmm] (the per-term tests, or a comparison of
@@ -261,7 +335,8 @@
 #'   `fitted()`, `residuals()`, [predict()][predict.fastglmm],
 #'   [simulate()][simulate.fastglmm], [logLik()][logLik.fastglmm], and
 #'   [AIC()][AIC.fastglmm] and `BIC()` (which refuse a REML fit beside an ML
-#'   one, and REML fits with different fixed effects). The blocked accessors
+#'   one, and REML fits with different fixed effects; see `survey_weights`
+#'   for `simulate()`, `AIC()` and `BIC()` on a survey fit). The blocked accessors
 #'   (`coef`, `terms`) error with the reason.
 #'
 #' @examples
@@ -281,7 +356,7 @@ fastglmm <- function(formula, data, family = gaussian(),
                      weights = NULL, subset = NULL,
                      na.action = getOption("na.action"),
                      offset = NULL,
-                     nAGQ = 1L,
+                     nAGQ = NULL,
                      start = NULL,
                      wald.se = "hessian",
                      dispersion = NULL,
@@ -292,9 +367,19 @@ fastglmm <- function(formula, data, family = gaussian(),
                      anova_test = c("auto", "Wald", "LRT"),
                      weight_power = NULL,
                      se_type = NULL,
+                     survey_weights = NULL,
+                     cWeights = FALSE,
+                     survey_scaling = "none",
                      ...) {
   .check_dots(...)
   anova_test <- .choice(anova_test, c("auto", "Wald", "LRT"))
+  if (!is.logical(cWeights) || length(cWeights) != 1L || is.na(cWeights)) {
+    stop(sprintf("cWeights must be TRUE or FALSE, got %s", .arg_repr(cWeights)), call. = FALSE)
+  }
+  # Mirrors the Python port's conditional_weights check - change together.
+  if (cWeights && is.null(survey_weights)) {
+    stop("cWeights = TRUE needs survey_weights", call. = FALSE)
+  }
   # Captured before `data` is touched: the header's `Data:` line, as lme4
   # deparses it.
   data_name <- paste(deparse(substitute(data), width.cutoff = 500L), collapse = " ")
@@ -315,13 +400,14 @@ fastglmm <- function(formula, data, family = gaussian(),
   # data.frame, before marshalling - data prep, not parsing. ---
   cols <- .formula_columns(f_str, data)
   vars <- cols$used
-  data <- .as_data_frame(data, vars)
+  data <- .as_data_frame(data, c(vars, if (is.character(survey_weights)) survey_weights))
   frame <- .data_columns(data, cols)
   .check_contrasts(formula, frame)
   e <- substitute(weights)
-  if (!is.null(e)) frame <- .add_weights(frame, eval(e, data, parent.frame()), nrow(data))
+  if (!is.null(e)) frame <- .add_weights(frame, eval(e, data, parent.frame()), data)
   e <- substitute(offset)
   if (!is.null(e)) frame <- .add_offset(frame, eval(e, data, parent.frame()), nrow(data))
+  frame <- .add_survey(frame, data, survey_weights)
 
   # Each row's 1-based position in `data`, carried through subset= and
   # na.action as a column, so an error from the engine names the caller's row
@@ -351,27 +437,37 @@ fastglmm <- function(formula, data, family = gaussian(),
            "the data", call. = FALSE)
     }
   }
+  where <- if (is.null(survey_weights)) "a column the formula uses" else
+    "a column the formula uses or a survey weight"
   if (nrow(frame) == 0L && n_before_na > 0L) {
     # Mirrors the Python port's fit(), which raises the same text when its own
     # missing-value row drop empties the data - change together
     # (glmm-py/glmm/__init__.py, the na_mask block). Data with no rows, or a
     # subset= that keeps none, reaches the native code, which says so.
-    stop("every row has a missing value in a column the formula uses; no rows left to fit",
-         call. = FALSE)
+    stop("every row has a missing value in ", where, "; no rows left to fit", call. = FALSE)
   }
   if (nrow(frame) < n_before_na) {
     # Mirrors the Python port's fit(), which does its own row-drop bookkeeping
     # since it has no model.frame/na.action to do this for free - change
     # together (glmm-py/glmm/__init__.py, the na_mask block).
     .warn_keep(store, "rows_dropped_na", sprintf(
-      "Dropped %d of %d row(s): a column the formula uses had a missing value there.",
-      n_before_na - nrow(frame), n_before_na),
+      "Dropped %d of %d row(s): %s had a missing value there.",
+      n_before_na - nrow(frame), n_before_na, where),
       c("fastglmm_rows_dropped_na", "fastglmm_diagnostic"))
   }
   row_index <- frame[["(row)"]]
   frame[["(row)"]] <- NULL
   w <- frame[["(weights)"]]
   o <- frame[["(offset)"]]
+  # The frame keeps the unconditional weights, which every stored-fit call
+  # sends again (.training_columns). They are multiplied from the top, as
+  # the Python port's conditional_weights does - change together.
+  if (isTRUE(cWeights) && !is.null(survey_weights)) {
+    for (l in rev(seq_len(length(survey_weights) - 1L))) {
+      frame[[sprintf("(survey%d)", l)]] <-
+        frame[[sprintf("(survey%d)", l)]] * frame[[sprintf("(survey%d)", l + 1L)]]
+    }
+  }
 
   cols <- .marshal(frame, vars, cols$numeric_only)
 
@@ -383,11 +479,16 @@ fastglmm <- function(formula, data, family = gaussian(),
     condvar = condvar, reml = REML,
     anova_test = if (identical(anova_test, "auto")) "Wald" else anova_test,
     weight_power = weight_power, se_type = se_type,
+    survey_levels = .survey_levels(frame), survey_scaling = survey_scaling,
     row_index = row_index, row_base = 1L
   ))
 
   fit <- .fit_object(r, store, fam$object, f_str, frame, cols$factors, row_index, match.call(),
                      data_name)
+  if (!is.null(fit$survey)) {
+    fit$survey$weights <- survey_weights
+    fit$survey$conditional <- cWeights
+  }
   if (identical(anova_test, "auto")) {
     # An environment, so the tables `.lrt_tables` makes stay with every copy
     # of the fit.
@@ -620,6 +721,26 @@ fastglmm <- function(formula, data, family = gaussian(),
     # without one: anova(m0, m1) checks that two fits share it. Mirrors the
     # Python port's Fit.offset - change together.
     offset = r$offset,
+    # On a survey fit, list(n_groups, levels, sum_weights, scaling, vcov,
+    # estimate, variance), to which fastglmm() adds the survey_weights column names
+    # (weights) and cWeights (conditional): n_groups the group count of each grouping, named by it,
+    # levels the grouping of each level above the rows, lowest first, vcov
+    # the sandwich covariance of every parameter with named rows and
+    # columns, estimate each parameter's estimate and variance whether it is
+    # a variance, both named as vcov's rows; NULL on every other fit. Mirrors
+    # the Python port's Fit.survey - change together.
+    survey = if (!is.null(r$survey)) {
+      k <- length(r$survey$names)
+      list(n_groups = stats::setNames(as.integer(unlist(r$survey$n_groups)),
+                                      unlist(r$re_group_names)),
+           levels = as.character(unlist(r$survey$levels)),
+           sum_weights = r$survey$sum_weights,
+           scaling = r$survey$scaling,
+           vcov = matrix(as.double(unlist(r$survey$vcov)), k, k, byrow = TRUE,
+                         dimnames = list(r$survey$names, r$survey$names)),
+           estimate = stats::setNames(as.double(unlist(r$survey$estimate)), r$survey$names),
+           variance = stats::setNames(as.logical(unlist(r$survey$variance)), r$survey$names))
+    },
     # What the fit maximised, as the crate labels it ("least_squares",
     # "maximum_likelihood", "reml", "laplace", "agq") with its quadrature
     # node count (1 on "laplace", the count on "agq", 0 elsewhere).
@@ -738,11 +859,22 @@ fastglmm <- function(formula, data, family = gaussian(),
 }
 
 # `frame` with the evaluated weights= argument `w` parked as "(weights)", or
-# unchanged when `w` is NULL; `n` is the row count of the data. With
+# unchanged when `w` is NULL; a single string names a column of `data`. With
 # `missing_ok` (compare()), an NA entry is kept for the row mask to drop.
-.add_weights <- function(frame, w, n, missing_ok = FALSE) {
+# Mirrors the Python port's weights checks in _prepare_columns - change
+# together.
+.add_weights <- function(frame, w, data, missing_ok = FALSE) {
   if (is.null(w)) return(frame)
-  if (!is.numeric(w) || length(w) != n) {
+  if (is.character(w) && length(w) >= 2L && length(w) != nrow(data)) {
+    stop("weights takes one column: precision weights or binomial trial counts, as in lme4. ",
+         "For sampling weights at each level (WeMix's `weights`), use ",
+         'survey_weights = c("w1", "w2")', call. = FALSE)
+  }
+  if (is.character(w) && length(w) == 1L && !is.na(w)) {
+    if (!w %in% names(data)) stop("column(s) not found in data: ", w, call. = FALSE)
+    w <- data[[w]]
+  }
+  if (!is.numeric(w) || length(w) != nrow(data)) {
     stop("weights must be a numeric array with one entry per row of data",
          call. = FALSE)
   }
@@ -759,6 +891,43 @@ fastglmm <- function(formula, data, family = gaussian(),
   }
   frame[["(weights)"]] <- as.double(w)
   frame
+}
+
+# `frame` with the columns of `data` that `survey_weights` names, one per
+# level, parked as "(survey1)" to "(survey<L>)", so subset= and na.action drop their entries
+# with the rows. A missing entry is left for na.action; every other value is
+# checked by the kernel, which names the row. Mirrors the Python
+# port's _survey_columns and its survey checks in _prepare_columns - change
+# together.
+.add_survey <- function(frame, data, survey_weights) {
+  if (is.null(survey_weights)) return(frame)
+  if (!is.character(survey_weights) || length(survey_weights) < 2L || anyNA(survey_weights)) {
+    stop(sprintf("survey_weights must be two or more column names of data, level 1 first; got %s",
+                 .arg_repr(survey_weights)), call. = FALSE)
+  }
+  missing <- setdiff(survey_weights, names(data))
+  if (length(missing)) {
+    stop("survey_weights column(s) not found in data: ", paste(missing, collapse = ", "),
+         call. = FALSE)
+  }
+  for (i in seq_along(survey_weights)) {
+    w <- data[[survey_weights[i]]]
+    if (!is.numeric(w) || length(w) != nrow(frame)) {
+      stop("survey_weights must be a numeric array with one entry per row of data",
+           call. = FALSE)
+    }
+    frame[[sprintf("(survey%d)", i)]] <- as.double(w)
+  }
+  frame
+}
+
+# The survey weights parked in `frame` by .add_survey, as the native
+# `survey_levels` takes them: a list of one vector per level, lowest first,
+# or NULL on a fit without them.
+.survey_levels <- function(frame) {
+  cols <- grep("^\\(survey[0-9]+\\)$", names(frame), value = TRUE)
+  if (!length(cols)) return(NULL)
+  lapply(sprintf("(survey%d)", seq_along(cols)), function(k) as.double(frame[[k]]))
 }
 
 # `frame` with the evaluated offset= argument `o` parked as "(offset)". An
@@ -862,9 +1031,23 @@ fastglmm <- function(formula, data, family = gaussian(),
                        "parser is treatment-coded with base = first level ",
                        "and offers no hook; relevel() the factor to change ",
                        "the base level", call. = FALSE),
-      stop("unused argument", if (nzchar(nm)) paste0(" '", nm, "'") else "",
-           " - fastglmm() intercepts rather than swallows unknown arguments",
-           call. = FALSE)
+      {
+        # WeMix's argument names get a hint at what to use instead.
+        hint <- switch(nm,
+          nQuad = "use nAGQ",
+          center_group = ,
+          center_grand = "center the column before the call (coming-from-wemix, Centering)",
+          max_iteration = ,
+          acc0 = ,
+          keepAdapting = ,
+          fast = ,
+          run = "a WeMix setting with no fastglmm counterpart; remove it",
+          NULL
+        )
+        stop("unused argument", if (nzchar(nm)) paste0(" '", nm, "'") else "",
+             " - fastglmm() intercepts rather than swallows unknown arguments",
+             if (!is.null(hint)) paste0("; ", hint), call. = FALSE)
+      }
     )
   }
   invisible()

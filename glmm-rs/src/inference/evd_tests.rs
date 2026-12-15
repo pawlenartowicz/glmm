@@ -3,6 +3,7 @@
 //! Moore-Penrose conditions. No second solver is used as a reference.
 
 use super::{psd_pseudo_inverse, sym_eigen, EvdError};
+use crate::fit::common_tests::{assert_exact, assert_exact_on_scale};
 use faer::{Mat, MatRef};
 
 fn diag(d: &[f64]) -> Mat<f64> {
@@ -37,15 +38,18 @@ fn max_abs(a: MatRef<'_, f64>) -> f64 {
     m
 }
 
-fn max_abs_diff(a: MatRef<'_, f64>, b: MatRef<'_, f64>) -> f64 {
-    assert_eq!((a.nrows(), a.ncols()), (b.nrows(), b.ncols()));
-    let mut m = 0.0f64;
-    for j in 0..a.ncols() {
-        for i in 0..a.nrows() {
-            m = m.max((a[(i, j)] - b[(i, j)]).abs());
-        }
-    }
-    m
+/// `got` against `want` entrywise, EXACT on the scale `scale` (written at the
+/// call with its source): the entries of a matrix are read against its size,
+/// so an entry at 0 is checked too.
+fn assert_mat_on_scale(got: MatRef<'_, f64>, want: MatRef<'_, f64>, scale: f64, what: &str) {
+    assert_eq!((got.nrows(), got.ncols()), (want.nrows(), want.ncols()));
+    let entries = |m: MatRef<'_, f64>| -> Vec<f64> {
+        (0..m.ncols())
+            .flat_map(|j| (0..m.nrows()).map(move |i| m[(i, j)]))
+            .collect()
+    };
+    let want = entries(want);
+    assert_exact_on_scale(&entries(got), &want, &vec![scale; want.len()], what);
 }
 
 #[test]
@@ -54,14 +58,10 @@ fn toeplitz_spectrum_matches_closed_form() {
         let e = sym_eigen(toeplitz(n).as_ref(), false).unwrap();
         assert!(e.vectors.is_none());
         assert_eq!(e.values.len(), n);
-        for (idx, &got) in e.values.iter().enumerate() {
-            let k = (idx + 1) as f64;
-            let want = 2.0 - 2.0 * (k * std::f64::consts::PI / (n as f64 + 1.0)).cos();
-            assert!(
-                (got - want).abs() <= 1e-13,
-                "n = {n}, k = {k}: {got} vs {want}"
-            );
-        }
+        let want: Vec<f64> = (1..=n)
+            .map(|k| 2.0 - 2.0 * (k as f64 * std::f64::consts::PI / (n as f64 + 1.0)).cos())
+            .collect();
+        assert_exact(&e.values, &want, 1.0, &format!("n = {n}"));
     }
 }
 
@@ -77,20 +77,24 @@ fn householder_conjugate_gives_its_basis_and_reconstructs() {
 
     let mut order: Vec<usize> = (0..d.len()).collect();
     order.sort_by(|&i, &j| d[i].total_cmp(&d[j]));
+    let sorted: Vec<f64> = order.iter().map(|&col| d[col]).collect();
+    assert_exact(&e.values, &sorted, 1.0, "eigenvalues");
     for (k, &col) in order.iter().enumerate() {
-        assert!((e.values[k] - d[col]).abs() <= 1e-12, "{:?}", e.values);
         let dot: f64 = (0..d.len()).map(|i| v[(i, k)] * q[(i, col)]).sum();
         let sign = dot.signum();
-        for i in 0..d.len() {
-            assert!(
-                (v[(i, k)] - sign * q[(i, col)]).abs() <= 1e-12,
-                "vector {k}, entry {i}"
-            );
-        }
+        let got: Vec<f64> = (0..d.len()).map(|i| v[(i, k)]).collect();
+        let want: Vec<f64> = (0..d.len()).map(|i| sign * q[(i, col)]).collect();
+        // A unit vector's entries are read against its norm, 1.
+        assert_exact_on_scale(&got, &want, &[1.0; 5], &format!("vector {k}"));
     }
 
     let rebuilt = v * diag(&e.values) * v.transpose();
-    assert!(max_abs_diff(rebuilt.as_ref(), a.as_ref()) <= 1e-12 * max_abs(a.as_ref()));
+    assert_mat_on_scale(
+        rebuilt.as_ref(),
+        a.as_ref(),
+        max_abs(a.as_ref()),
+        "V D Vᵀ vs A",
+    );
 }
 
 #[test]
@@ -115,10 +119,12 @@ fn rank_two_psd_satisfies_moore_penrose() {
     }
     let ax = &a * x;
     let xa = x * &a;
-    assert!(max_abs_diff((&ax * &a).as_ref(), a.as_ref()) <= 1e-12);
-    assert!(max_abs_diff((&xa * x).as_ref(), x.as_ref()) <= 1e-12);
-    assert!(max_abs_diff(ax.transpose(), ax.as_ref()) <= 1e-12);
-    assert!(max_abs_diff(xa.transpose(), xa.as_ref()) <= 1e-12);
+    // A X and X A are orthogonal projectors, of norm 1.
+    let (sa, sx) = (max_abs(a.as_ref()), max_abs(x.as_ref()));
+    assert_mat_on_scale((&ax * &a).as_ref(), a.as_ref(), sa, "A X A = A");
+    assert_mat_on_scale((&xa * x).as_ref(), x.as_ref(), sx, "X A X = X");
+    assert_mat_on_scale(ax.transpose(), ax.as_ref(), 1.0, "A X symmetric");
+    assert_mat_on_scale(xa.transpose(), xa.as_ref(), 1.0, "X A symmetric");
 }
 
 #[test]
@@ -126,7 +132,7 @@ fn clear_negative_eigenvalue_is_counted_negative() {
     let p = psd_pseudo_inverse(diag(&[4.0, 1.0, -2.0]).as_ref(), 1e-8).unwrap();
     assert_eq!((p.rank, p.dropped, p.negative), (2, 0, 1));
     // The negative direction is not inverted: no −1/2 in `inv`.
-    assert!(max_abs_diff(p.inv.as_ref(), diag(&[0.25, 1.0, 0.0]).as_ref()) <= 1e-15);
+    assert_mat_on_scale(p.inv.as_ref(), diag(&[0.25, 1.0, 0.0]).as_ref(), 1.0, "inv");
     assert_eq!(p.inv[(2, 2)], 0.0);
 }
 
@@ -135,7 +141,7 @@ fn round_off_negative_is_counted_dropped() {
     let p = psd_pseudo_inverse(diag(&[2.0, 1.0, -1e-17 * 2.0]).as_ref(), 1e-8).unwrap();
     assert_eq!((p.rank, p.dropped, p.negative), (2, 1, 0));
     // The dropped direction is not inverted: no −5e16 in `inv`.
-    assert!(max_abs_diff(p.inv.as_ref(), diag(&[0.5, 1.0, 0.0]).as_ref()) <= 1e-15);
+    assert_mat_on_scale(p.inv.as_ref(), diag(&[0.5, 1.0, 0.0]).as_ref(), 1.0, "inv");
     assert_eq!(p.inv[(2, 2)], 0.0);
 }
 
@@ -145,7 +151,12 @@ fn eigenvalue_exactly_at_threshold_is_dropped() {
     // boundary and neither is kept nor counted negative.
     let p = psd_pseudo_inverse(diag(&[4.0, 1.0, -1.0]).as_ref(), 0.25).unwrap();
     assert_eq!((p.rank, p.dropped, p.negative), (1, 2, 0));
-    assert!(max_abs_diff(p.inv.as_ref(), diag(&[0.25, 0.0, 0.0]).as_ref()) <= 1e-15);
+    assert_mat_on_scale(
+        p.inv.as_ref(),
+        diag(&[0.25, 0.0, 0.0]).as_ref(),
+        0.25,
+        "inv",
+    );
     assert_eq!((p.inv[(1, 1)], p.inv[(2, 2)]), (0.0, 0.0));
 }
 
@@ -179,7 +190,7 @@ fn one_by_one() {
 
     let p = psd_pseudo_inverse(a.as_ref(), 1e-8).unwrap();
     assert_eq!((p.rank, p.dropped, p.negative), (1, 0, 0));
-    assert!((p.inv[(0, 0)] - 0.2).abs() <= 1e-15);
+    assert_exact(&[p.inv[(0, 0)]], &[0.2], 1.0, "inv");
 }
 
 #[test]

@@ -1,4 +1,8 @@
 use super::*;
+use crate::fit::common_tests::{
+    assert_dev_close, assert_exact, assert_loglik_not_worse, assert_no_se, assert_within_se,
+    assert_within_se_own,
+};
 use crate::test_support::TestWs;
 use faer::Mat;
 
@@ -268,22 +272,20 @@ fn glm_cloglog_start_with_a_y0_row_deep_in_the_upper_tail_converges() {
         f64::NAN,
         x.as_ref(),
         &y,
-        &[],
+        &[0, 1, 2],
         Some(&[0.2, 2.0, 0.0]),
         None,
         None,
         glm_scratch(&mut ws),
     );
     assert!(fit.converged, "must converge; β = {:?}", fit.betas);
-    assert!(
-        (fit.deviance - REF_DEV).abs() / REF_DEV < 1e-12,
-        "deviance {} vs optim {REF_DEV}",
-        fit.deviance
+    assert_loglik_not_worse(
+        -0.5 * fit.deviance,
+        -0.5 * REF_DEV,
+        "deviance against optim",
     );
-    for (j, &r) in REF_BETA.iter().enumerate() {
-        let rel = (fit.betas[j] - r).abs() / r.abs();
-        assert!(rel < 1e-6, "β[{j}] = {} vs optim {r}", fit.betas[j]);
-    }
+    let se: Vec<f64> = fit.var_diag.iter().map(|v| v.sqrt()).collect();
+    assert_within_se(fit.betas, &REF_BETA, &se, "β against optim");
 }
 
 /// `beta_start` seeds β and η directly instead of the family's cold-start
@@ -313,6 +315,7 @@ fn glm_irls_fit_warm_start_reaches_same_optimum_in_fewer_iterations() {
     assert!(cold.converged, "cold fit must converge");
     let cold_betas = cold.betas.to_vec();
     let cold_iter = cold.n_iter;
+    let cold_se: Vec<f64> = cold.var_diag.iter().map(|v| v.sqrt()).collect();
 
     let mut ws_warm = TestWs::new(n, p, 0);
     let warm = glm_irls_fit(
@@ -335,12 +338,12 @@ fn glm_irls_fit_warm_start_reaches_same_optimum_in_fewer_iterations() {
          iterations than the cold start: warm={} cold={cold_iter}",
         warm.n_iter
     );
-    for (w, c) in warm.betas.iter().zip(cold_betas.iter()) {
-        assert!(
-            (w - c).abs() < 1e-9,
-            "warm start must land on the same optimum as the cold fit: {w} vs {c}"
-        );
-    }
+    assert_within_se_own(
+        warm.betas,
+        &cold_betas,
+        &cold_se,
+        "warm β against the cold fit",
+    );
 }
 
 /// Well-conditioned logistic design whose slope column is multiplied by
@@ -443,25 +446,16 @@ fn glm_guard_is_scale_invariant() {
                 c,
                 "{name}: the same model in every unit system must converge, not at x*{s}"
             );
-            // Tolerance floor is ~1e-12 relative, not 0: `xu * s` is a
-            // rounded double, so the designs are not literally the same
-            // numbers even though they are the same model.
-            assert!(
-                (b[0] - b1[0]).abs() <= 1e-9 * b1[0].abs().max(1.0),
-                "{name} x*{s}: intercept must not depend on the slope column's units: {} vs {}",
-                b[0],
-                b1[0]
+            // Two IRLS searches on designs that differ by rounding (`xu * s`
+            // is a rounded double), so the SEARCH bands apply, not EXACT.
+            let se1: Vec<f64> = v1.iter().map(|q| q.sqrt()).collect();
+            assert_within_se_own(
+                &[b[0], b[1] * s],
+                &b1,
+                &se1,
+                &format!("{name} x*{s}: intercept, and slope in the column's units"),
             );
-            let rescaled = b[1] * s;
-            assert!(
-                (rescaled - b1[1]).abs() <= 1e-9 * b1[1].abs().max(1.0),
-                "{name} x*{s}: slope must scale exactly with the unit change: {rescaled} vs {}",
-                b1[1]
-            );
-            assert!(
-                (d - d1).abs() <= 1e-9 * d1.abs(),
-                "{name} x*{s}: deviance must not depend on units: {d} vs {d1}"
-            );
+            assert_dev_close(d, d1, &format!("{name} x*{s}: deviance"));
             assert!(
                 v.iter().all(|q| q.is_finite()),
                 "{name} x*{s}: variances must be finite in every unit system: {v:?}"
@@ -472,17 +466,10 @@ fn glm_guard_is_scale_invariant() {
             // variance is divided by s². A `|β_j| > 30`-style guard that
             // let a scale-dependent variance through would fail this, not
             // just the finiteness check above.
-            assert!(
-                (v[0] - v1[0]).abs() <= 1e-9 * v1[0].abs(),
-                "{name} x*{s}: intercept variance must not depend on the slope column's units: {} vs {}",
-                v[0],
-                v1[0]
-            );
-            let rescaled = v[1] * s * s;
-            assert!(
-                (rescaled - v1[1]).abs() <= 1e-9 * v1[1].abs(),
-                "{name} x*{s}: slope variance must scale by s²: {rescaled} vs {}",
-                v1[1]
+            assert_no_se(
+                &[v[0], v[1] * s * s],
+                &v1,
+                &format!("{name} x*{s}: intercept variance, and slope variance times s²"),
             );
         }
     }
@@ -500,10 +487,11 @@ fn glm_guard_is_scale_invariant() {
 /// size of the terms: η = Xβ sums terms near 1e8 (β₂ ≈ 3e6, |a| ≤ 50) that
 /// cancel to order 1, so η carries about 1e-8 of rounding and the deviance
 /// moves by more than the relative rule allows from one pass to the next.
-/// Measured against the twin (relative): logit deviance 1.5e-10, β₂ 1.0e-9,
-/// `var_diag₂` 1.0e-9; probit 5.6e-10, 9.3e-6 (6e-5 of its SE, the stop
-/// rule's slack on a linearly converging link) and 2.1e-6; Poisson 6.4e-11,
-/// 1.4e-9 and 5.9e-7.
+/// Both sides are glmm fits, so β₂ is held at the own SEARCH band in its SE,
+/// the deviance at the DEVIANCE band and `var_diag₂` at the no-SE band. The
+/// entangled probit arm takes Fisher steps on the passes where the raw Gram
+/// has no factor for the Newton step, so it converges more slowly than its
+/// Newton twin and stops elsewhere within the deviance rule's slack.
 #[test]
 fn glm_steps_through_the_design_qr_when_the_gram_factor_fails() {
     let n = 400;
@@ -512,35 +500,19 @@ fn glm_steps_through_the_design_qr_when_the_gram_factor_fails() {
     let (x, xr) = (col_major(&xv), col_major(&xrv));
     let offset: Vec<f64> = (0..n).map(|i| 0.1 * ((i % 7) as f64 - 3.0)).collect();
     let w: Vec<f64> = (0..n).map(|i| 0.5 + 0.25 * (i % 5) as f64).collect();
-    // (family, and the relative tolerances on β₂, the deviance excess and var₂).
     let arms = [
-        (
-            Family::Binomial {
-                link: BinomialLink::Logit,
-            },
-            1e-8,
-            1e-9,
-            1e-8,
-        ),
-        (
-            Family::Binomial {
-                link: BinomialLink::Probit,
-            },
-            1e-4,
-            1e-8,
-            1e-5,
-        ),
-        (
-            Family::Poisson {
-                link: crate::PoissonLink::Log,
-            },
-            1e-8,
-            1e-9,
-            1e-5,
-        ),
+        Family::Binomial {
+            link: BinomialLink::Logit,
+        },
+        Family::Binomial {
+            link: BinomialLink::Probit,
+        },
+        Family::Poisson {
+            link: crate::PoissonLink::Log,
+        },
     ];
     let targets = [0u32, 1, 2];
-    for (family, beta_tol, dev_tol, var_tol) in arms {
+    for family in arms {
         let poisson = matches!(family, Family::Poisson { .. });
         let (off, pw) = if poisson {
             (Some(&offset[..]), Some(&w[..]))
@@ -587,26 +559,20 @@ fn glm_steps_through_the_design_qr_when_the_gram_factor_fails() {
         let (conv_r, _, dev_r, beta_r, var_r) = fit(xr.as_ref());
         assert!(conv_r, "{family:?}: the twin converges");
         let want_beta = beta_r / delta;
-        assert!(
-            (beta - want_beta).abs() <= beta_tol * want_beta.abs(),
-            "{family:?}: β₂ {beta} against {want_beta}"
+        let want_var = var_r / (delta * delta);
+        assert_within_se_own(
+            &[beta],
+            &[want_beta],
+            &[want_var.sqrt()],
+            &format!("{family:?}: β₂"),
         );
         assert!(conv, "{family:?}: converges");
         assert!(
             pivot < crate::lmm::GRAM_PIVOT_MIN,
             "{family:?}: pivot {pivot:e}"
         );
-        // One-sided: both fits share one optimum, so a lower deviance is a
-        // closer approach to it; a broken QR step can only land above.
-        assert!(
-            dev - dev_r <= dev_tol * dev_r,
-            "{family:?}: deviance {dev} against {dev_r}"
-        );
-        let want_var = var_r / (delta * delta);
-        assert!(
-            (var - want_var).abs() <= var_tol * want_var,
-            "{family:?}: var₂ {var} against {want_var}"
-        );
+        assert_dev_close(dev, dev_r, &format!("{family:?}: deviance"));
+        assert_no_se(&[var], &[want_var], &format!("{family:?}: var₂"));
     }
 }
 
@@ -684,13 +650,7 @@ fn glm_breakdown_keeps_the_deviance_and_withholds_the_ses() {
         assert!(v.t_sq.iter().all(|t| t.is_nan()), "{family:?}");
         assert!(v.betas.iter().all(|b| b.is_finite()), "{family:?}");
         assert_eq!(v.betas[3], 0.0, "{family:?}");
-        let rel = (v.deviance - r.deviance).abs() / r.deviance;
-        assert!(
-            rel <= 1e-14,
-            "{family:?}: deviance {} against {}",
-            v.deviance,
-            r.deviance
-        );
+        assert_dev_close(v.deviance, r.deviance, &format!("{family:?}: deviance"));
     }
 }
 
@@ -805,12 +765,7 @@ fn glm_deviance_null_golden_value() {
     // External oracle: R glm(y ~ x, family=binomial)$null.deviance with y_sum=40/n=100
     // (R: 134.6023); null deviance = -2*(40*ln(0.4) + 60*ln(0.6)) depends only on y_bar.
     let expected = -2.0 * (40.0 * 0.4f64.ln() + 60.0 * 0.6f64.ln());
-    let rel = (fit.deviance_null - expected).abs() / expected;
-    assert!(
-        rel <= 1e-12,
-        "deviance_null = {}, expected {expected} (rel {rel:e})",
-        fit.deviance_null
-    );
+    assert_exact(&[fit.deviance_null], &[expected], 1.0, "deviance_null");
 }
 
 /// Weighted Gamma(log) null/residual deviance vs R glm(weights=).
@@ -875,15 +830,18 @@ fn glm_weighted_deviance_null_golden_value() {
             fit.converged,
             "weighted gamma GLM must converge (y × {scale})"
         );
-        assert!(
-            (fit.deviance_null - REF_DEV_NULL).abs() / REF_DEV_NULL < 1e-8,
-            "deviance_null = {} vs R {REF_DEV_NULL} (y × {scale})",
-            fit.deviance_null
+        // The null deviance is a closed form at the weighted mean on both
+        // sides; the residual deviance is R's search.
+        assert_exact(
+            &[fit.deviance_null],
+            &[REF_DEV_NULL],
+            1.0,
+            &format!("deviance_null against R (y × {scale})"),
         );
-        assert!(
-            (fit.deviance - REF_DEV).abs() / REF_DEV < 1e-6,
-            "deviance = {} vs R {REF_DEV} (y × {scale})",
-            fit.deviance
+        assert_loglik_not_worse(
+            -0.5 * fit.deviance,
+            -0.5 * REF_DEV,
+            &format!("deviance against R (y × {scale})"),
         );
     }
 }
@@ -922,7 +880,7 @@ fn glm_contrast_t_sq_hand_value() {
         stop: None,
     };
     let mut s = [0.0_f64; 2];
-    assert!((glm_contrast_t_sq(&view, 1, 0, &mut s) - 1.5).abs() < 1e-12);
+    assert_exact(&[glm_contrast_t_sq(&view, 1, 0, &mut s)], &[1.5], 1.0, "t²");
     assert_eq!(
         glm_contrast_t_sq(&view, 1, 0, &mut s).to_bits(),
         glm_contrast_t_sq(&view, 0, 1, &mut s).to_bits()

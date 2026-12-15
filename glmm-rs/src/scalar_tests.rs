@@ -6,16 +6,16 @@
 ///
 /// Unweighted logit and probit go through different owned kernels by
 /// design (`scalar_sigmoid_owned`/`scalar_erfc_blend` in the SIMD path vs
-/// `sigmoid_stable`/`phi_hp` here), so they are banded, citing the same
-/// gap the existing `erfc_blend_accuracy_and_head_tail_identity` pins (≤5
-/// ULP on Φ). Poisson-log and Gamma-log call the identical scalar chain
-/// (`link_inv`/`variance`/`dev_resid`) in both routes, but the SIMD path's
-/// `exp` is a vector `exp` (via `pulp`) and the generic default's `exp`
-/// binds to `f64::exp` — measured 2026-08-31 on this grid: 1 ULP apart on
-/// `μ` at one of eight points (`η=-0.1`), so both families are banded on
-/// an absolute tolerance rather than asserted `==`.
+/// `sigmoid_stable`/`phi_hp` here), a few ULP apart on Φ
+/// (`erfc_blend_accuracy_and_head_tail_identity`). Poisson-log and Gamma-log
+/// call the identical scalar chain (`link_inv`/`variance`/`dev_resid`) in
+/// both routes, but the SIMD path's `exp` is a vector `exp` (via `pulp`) and
+/// the generic default's `exp` binds to `f64::exp`, which can differ in the
+/// last bit of `μ`. So the deviances and probabilities meet the EXACT band,
+/// and the log-link `μ` stays within 2 ULP.
 #[test]
 fn generic_default_agrees_with_simd_family_pass() {
+    use crate::fit::common_tests::assert_exact;
     use crate::spec::{BinomialLink, Family, GammaLink, PoissonLink};
 
     type PassResult = (f64, bool, Vec<f64>, Vec<f64>, Vec<f64>);
@@ -73,7 +73,7 @@ fn generic_default_agrees_with_simd_family_pass() {
     let ys: Vec<f64> = vec![0.0, 0.0, 1.0, 1.0, 0.0, 1.0, 1.0, 1.0];
 
     // Unweighted Bernoulli logit — fused fast path on both sides, but
-    // through different owned sigmoid/log1pexp kernels: banded.
+    // through different owned sigmoid/log1pexp kernels.
     let (a, b) = run(
         Family::Binomial {
             link: BinomialLink::Logit,
@@ -82,19 +82,11 @@ fn generic_default_agrees_with_simd_family_pass() {
         &ys,
         false,
     );
-    assert!(
-        (a.0 - b.0).abs() < 1e-9,
-        "logit deviance drifted: {a:?} vs {b:?}"
-    );
-    for (pa, pb) in a.3.iter().zip(&b.3) {
-        assert!((pa - pb).abs() < 1e-12, "logit prob drifted");
-    }
+    assert_exact(&[a.0], &[b.0], 1.0, "logit deviance");
+    assert_exact(&a.3, &b.3, 1.0, "logit prob");
 
     // Probit — general branch on both sides, but `probit_cdf` binds to
-    // `phi_hp` here vs `scalar_erfc_blend` in the SIMD kernel: banded at
-    // the same ≤5 ULP gap `erfc_blend_accuracy_and_head_tail_identity`
-    // pins on Φ itself, which loosens to a small absolute band once it
-    // propagates through the weight and deviance folds.
+    // `phi_hp` here vs `scalar_erfc_blend` in the SIMD kernel.
     let (a, b) = run(
         Family::Binomial {
             link: BinomialLink::Probit,
@@ -103,16 +95,11 @@ fn generic_default_agrees_with_simd_family_pass() {
         &ys,
         false,
     );
-    assert!(
-        (a.0 - b.0).abs() < 1e-9,
-        "probit deviance drifted: {a:?} vs {b:?}"
-    );
-    for (pa, pb) in a.3.iter().zip(&b.3) {
-        assert!((pa - pb).abs() < 1e-12, "probit prob drifted");
-    }
+    assert_exact(&[a.0], &[b.0], 1.0, "probit deviance");
+    assert_exact(&a.3, &b.3, 1.0, "probit prob");
 
     // Poisson-log — same scalar chain on both routes; ~1 ULP from the
-    // SIMD exp — banded.
+    // SIMD exp.
     let (a, b) = run(
         Family::Poisson {
             link: PoissonLink::Log,
@@ -121,16 +108,11 @@ fn generic_default_agrees_with_simd_family_pass() {
         &[0.0, 1.0, 2.0, 0.0, 3.0, 1.0, 5.0, 4.0],
         false,
     );
-    assert!((a.0 - b.0).abs() < 1e-12, "poisson-log deviance drifted");
-    for (pa, pb) in a.3.iter().zip(&b.3) {
-        assert!(
-            (pa - pb).abs() <= 2.0 * f64::EPSILON * pa.abs().max(1.0),
-            "poisson-log mu drifted beyond 2 ULP"
-        );
-    }
+    assert_exact(&[a.0], &[b.0], 1.0, "poisson-log deviance");
+    assert_exact(&a.3, &b.3, 1.0, "poisson-log mu");
 
     // Gamma-log — same scalar chain on both routes; ~1 ULP from the
-    // SIMD exp — banded.
+    // SIMD exp.
     let (a, b) = run(
         Family::Gamma {
             link: GammaLink::Log,
@@ -139,11 +121,6 @@ fn generic_default_agrees_with_simd_family_pass() {
         &[0.5, 1.2, 2.0, 0.3, 4.0, 1.0, 6.0, 2.5],
         false,
     );
-    assert!((a.0 - b.0).abs() < 1e-12, "gamma-log deviance drifted");
-    for (pa, pb) in a.3.iter().zip(&b.3) {
-        assert!(
-            (pa - pb).abs() <= 2.0 * f64::EPSILON * pa.abs().max(1.0),
-            "gamma-log mu drifted beyond 2 ULP"
-        );
-    }
+    assert_exact(&[a.0], &[b.0], 1.0, "gamma-log deviance");
+    assert_exact(&a.3, &b.3, 1.0, "gamma-log mu");
 }

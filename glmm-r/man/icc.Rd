@@ -29,6 +29,14 @@ inverse-Gaussian model and a fit that did not converge give \code{NaN}. A fit
 saved by a fastglmm version that did not keep its training data is an
 error: refit it.
 
+On a survey-weighted fit (\code{survey_weights}) \code{icc()} gives the adjusted ICC
+only for a Gaussian or binomial model with a random intercept and no
+random slope, and the unadjusted ICC is \code{NaN}: its divisor holds the
+fixed-effect variance, which counts every sampled row once. With random
+slopes, or on a Poisson model, it is an error: there the values would
+count every sampled row once, or read a refit of the null model made
+without the survey weights.
+
 \code{icc()} is not a method of \code{performance::icc}: whichever package is
 attached last masks the other's \code{icc()}. Call \code{fastglmm::icc()} to be sure.
 The name is provisional until 1.0.0.

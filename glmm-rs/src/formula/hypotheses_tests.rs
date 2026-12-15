@@ -11,15 +11,11 @@ use super::hypotheses::{
     type3_unrounded, untouched_columns, ReducedDesignError, TermHypothesis,
 };
 use super::{lower, Column, Lowered, Table};
+use crate::fit::common_tests::assert_exact_on_scale;
 use crate::inference::test_refs::{self, Entry, Kind};
 use crate::spec::remap_slopes;
 use crate::test_support::csv_table;
 use crate::{ColumnId, Family};
-
-/// Entry-by-entry band on the frozen matrices: lmerTest rounds them with
-/// `zapsmall` (7 significant digits of the largest entry), which this port
-/// does not reproduce bit for bit.
-const L_ABS: f64 = 1e-6;
 
 /// The per-term (anova) entries of kind `lmertest`, selected by their
 /// `proposal_dependent` flag.
@@ -93,8 +89,9 @@ fn retained(lo: &Lowered, json: &Value, name: &str) -> Vec<usize> {
 }
 
 /// `got` against the frozen `hypotheses` of one table: the same terms in
-/// order, the same row count per term, each entry within [`L_ABS`] on the
-/// retained columns and exactly zero on the others.
+/// order, the same row count per term, each entry [`assert_exact_on_scale`]
+/// on scale 1 (every row has a unit pivot, its largest entry) on the retained
+/// columns and exactly zero on the others.
 fn assert_hypotheses(
     name: &str,
     table: &str,
@@ -115,13 +112,10 @@ fn assert_hypotheses(
         for (i, row) in rows.iter().enumerate() {
             let row = row.as_array().unwrap();
             assert_eq!(row.len(), retained.len(), "{ctx}: frozen row width");
-            for (j, &c) in retained.iter().enumerate() {
-                let (g, w) = (h.l[(i, c)], row[j].as_f64().unwrap());
-                assert!(
-                    (g - w).abs() <= L_ABS,
-                    "{ctx}: L[{i}, {c}] = {g}, lmerTest {w}"
-                );
-            }
+            let got: Vec<f64> = retained.iter().map(|&c| h.l[(i, c)]).collect();
+            let want: Vec<f64> = row.iter().map(|w| w.as_f64().unwrap()).collect();
+            let unit = vec![1.0; want.len()];
+            assert_exact_on_scale(&got, &want, &unit, &format!("{ctx}: L row {i}"));
             for c in (0..p).filter(|c| !retained.contains(c)) {
                 assert_eq!(h.l[(i, c)], 0.0, "{ctx}: aliased column {c}, row {i}");
             }
@@ -202,18 +196,13 @@ fn type3_matches_lmertest_hypotheses() {
         );
         if e.name == "lmertest_anova_sim_factorial" {
             // `type3` rounds with `zapsmall` as lmerTest does, so its rows
-            // span lmerTest's rounded ones within [`PROJ_ABS`].
+            // span lmerTest's rounded ones.
             let cols = strings(&json["assign_names"]);
             let want = json["type3"]["hypotheses"].as_array().unwrap();
             for (h, w) in got.iter().zip(want) {
                 let l = frozen_l(&w["L"], &cols, &lo);
-                let d = max_abs_diff(&projector(&h.l), &projector(&l));
-                assert!(
-                    d <= PROJ_ABS,
-                    "{} {}: projector off by {d:e}",
-                    e.name,
-                    h.term
-                );
+                let what = format!("{} {}: projector", e.name, h.term);
+                assert_unit_scale(&projector(&h.l), &projector(&l), &what);
             }
         }
     }
@@ -270,8 +259,8 @@ fn type2_xtx_does_not_depend_on_units() {
     let all: Vec<usize> = (0..lo.p).collect();
     for (want, got) in type2_xtx(&lo, &all).iter().zip(type2_xtx(&small, &all)) {
         let back = Mat::from_fn(got.l.nrows(), lo.p, |i, c| got.l[(i, c)] / ratio[c]);
-        let d = max_abs_diff(&projector(&want.l), &projector(&back));
-        assert!(d <= PROJ_ABS, "{}: projector off by {d:e}", want.term);
+        let what = format!("{}: projector", want.term);
+        assert_unit_scale(&projector(&want.l), &projector(&back), &what);
     }
 }
 
@@ -319,17 +308,10 @@ fn nonmarginal_terms_contain_nothing() {
                     "{formula} {table} {}",
                     h.term
                 );
-                for i in 0..h.l.nrows() {
-                    for j in 0..lo.p {
-                        let want = f64::from(u8::from(j == term.columns.start + i));
-                        assert!(
-                            (h.l[(i, j)] - want).abs() <= L_ABS,
-                            "{formula} {table} {}: L[{i}, {j}] = {}, lmerTest {want}",
-                            h.term,
-                            h.l[(i, j)]
-                        );
-                    }
-                }
+                let units = Mat::from_fn(h.l.nrows(), lo.p, |i, j| {
+                    f64::from(u8::from(j == term.columns.start + i))
+                });
+                assert_unit_scale(&h.l, &units, &format!("{formula} {table} {}", h.term));
             }
         }
     }
@@ -342,9 +324,6 @@ const CAR_BERN: [&str; 2] = [
     "anova_car_glm_sim_factorial_bern",
     "anova_car_glmm_sim_factorial_bern",
 ];
-
-/// Projector band of gate 2: equal row spaces.
-const PROJ_ABS: f64 = 1e-10;
 
 fn anova_entry(name: &str) -> Entry {
     test_refs::entries(Kind::Anova)
@@ -394,14 +373,22 @@ fn projector(l: &Mat<f64>) -> Mat<f64> {
     l.transpose() * x
 }
 
-fn max_abs_diff(a: &Mat<f64>, b: &Mat<f64>) -> f64 {
-    let mut d = 0.0_f64;
-    for j in 0..a.ncols() {
-        for i in 0..a.nrows() {
-            d = d.max((a[(i, j)] - b[(i, j)]).abs());
-        }
-    }
-    d
+/// [`assert_exact_on_scale`] entrywise on scale 1, for matrices whose entries
+/// lie in [−1, 1]: orthogonal projectors, `NᵀN`, unit rows.
+#[track_caller]
+fn assert_unit_scale(got: &Mat<f64>, want: &Mat<f64>, what: &str) {
+    assert_eq!(
+        (got.nrows(), got.ncols()),
+        (want.nrows(), want.ncols()),
+        "{what}: shape"
+    );
+    let flat = |m: &Mat<f64>| {
+        m.col_iter()
+            .flat_map(|c| c.iter().copied())
+            .collect::<Vec<_>>()
+    };
+    let want = flat(want);
+    assert_exact_on_scale(&flat(got), &want, &vec![1.0; want.len()], what);
 }
 
 /// Gate 2, car's Type II: `type2_vcov` fed the frozen treatment-fit `vcov`
@@ -428,14 +415,11 @@ fn type2_vcov_spans_car_type2_rows() {
         for (h, w) in got.iter().zip(want) {
             let l = frozen_l(&w["L"], &strings(&w["col_names"]), &lo);
             assert_eq!(h.l.nrows(), l.nrows(), "{name} {}: rows", h.term);
-            let d = max_abs_diff(&projector(&h.l), &projector(&l));
-            assert!(d <= PROJ_ABS, "{name} {}: projector off by {d:e}", h.term);
+            let what = format!("{name} {}: projector", h.term);
+            assert_unit_scale(&projector(&h.l), &projector(&l), &what);
         }
     }
 }
-
-/// Relative band of `V`-orthogonality, on `Σ_j |L[i, j]·V[j][c]|`.
-const ORTH_REL: f64 = 1e-12;
 
 fn column(lo: &Lowered, name: &str) -> usize {
     lo.col_names
@@ -461,11 +445,10 @@ fn assert_v_orthogonal(
                 .iter()
                 .map(|&j| h.l[(i, j)] * vcov[j][c])
                 .fold((0.0, 0.0), |(d, s), t: f64| (d + t, s + t.abs()));
-            assert!(
-                dot.abs() <= ORTH_REL * scale,
-                "{}: row {i}·V·e({name}) = {dot:e} on a scale of {scale:e}",
-                h.term
-            );
+            // The round-off of the dot product scales with its terms'
+            // magnitudes, `Σ_j |L[i, j]·V[j][c]|`.
+            let what = format!("{}: row {i}·V·e({name})", h.term);
+            assert_exact_on_scale(&[dot], &[0.0], &[scale], &what);
         }
     }
 }
@@ -624,8 +607,8 @@ fn frobenius(m: &Mat<f64>) -> f64 {
 
 /// Gate 1, Type III: on `y ~ g * h + x` (the `sim_factorial_bern` design, all
 /// columns retained) each term's `N` is an orthonormal basis of the null
-/// space of its unrounded `L` ([`type3_unrounded`]): `‖L·N‖ ≤ 1e-12·‖L‖`,
-/// `NᵀN = I`, the columns the rounded `L` ([`type3`]) does not touch lead `N`
+/// space of its unrounded `L` ([`type3_unrounded`]): `‖L·N‖ = 0` on the scale
+/// `‖L‖`, `NᵀN = I`, the columns the rounded `L` ([`type3`]) does not touch lead `N`
 /// as unit columns, and `N` has `p − r` columns (`r` = 2, 1, 1, 2 for `g`,
 /// `h`, `x`, `g:h`). A row that is the sum of `L`'s rows adds no rank. `x`'s
 /// `L` touches `x` alone, so its `N` is the column drop.
@@ -658,15 +641,11 @@ fn type3_null_basis_spans_the_null_space() {
                 .unwrap_or_else(|e| panic!("{ctx}: {e:?}"));
             assert_eq!(n.ncols(), p - r, "{ctx}: p − r columns");
             let ln = el * &n;
-            assert!(
-                frobenius(&ln) <= 1e-12 * frobenius(el),
-                "{ctx}: ‖L·N‖ = {:e}, ‖L‖ = {:e}",
-                frobenius(&ln),
-                frobenius(el)
-            );
+            let what = format!("{ctx}: ‖L·N‖");
+            assert_exact_on_scale(&[frobenius(&ln)], &[0.0], &[frobenius(el)], &what);
             let gram = n.transpose() * &n;
-            let d = max_abs_diff(&gram, &Mat::identity(p - r, p - r));
-            assert!(d <= 1e-12, "{ctx}: NᵀN off the identity by {d:e}");
+            let what = format!("{ctx}: NᵀN");
+            assert_unit_scale(&gram, &Mat::identity(p - r, p - r), &what);
             let kept = untouched_columns(l.as_ref());
             assert!(kept.contains(&0), "{ctx}: the intercept is untouched");
             for (j, &c) in kept.iter().enumerate() {
@@ -685,8 +664,8 @@ fn type3_null_basis_spans_the_null_space() {
 /// Gate 1, Type III against afex's column drop (fit-free): on an unbalanced
 /// `y ~ a * b + z` (`a` 2 levels, `b` 3, `z` numeric, cells of 1 to 4 rows),
 /// each term's `X·N` spans the same columns as the sum-coded design without
-/// the term's columns, the reduced design afex fits under `contr.sum`, at
-/// [`PROJ_ABS`] on every term: the null basis comes from the unrounded
+/// the term's columns, the reduced design afex fits under `contr.sum`, on
+/// every term: the null basis comes from the unrounded
 /// hypothesis ([`type3_unrounded`]). From `type3`'s, which rounds `L` with
 /// `zapsmall` as lmerTest does (`a`'s weights 1/3 become 0.3333333), `a`'s
 /// span would move by about 5e-8.
@@ -749,11 +728,11 @@ fn type3_reduced_design_spans_the_sum_coded_drop() {
             .collect();
         let xs = Mat::from_fn(n, rows[0].len(), |i, j| rows[i][j]);
         assert_eq!(xs.ncols(), xn.ncols(), "{}: widths", h.term);
-        let d = max_abs_diff(
+        assert_unit_scale(
             &projector(&xn.transpose().to_owned()),
             &projector(&xs.transpose().to_owned()),
+            &format!("{}: column spaces", h.term),
         );
-        assert!(d <= PROJ_ABS, "{}: column spaces differ by {d:e}", h.term);
     }
 }
 

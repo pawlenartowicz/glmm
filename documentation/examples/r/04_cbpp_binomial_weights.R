@@ -42,10 +42,10 @@ cat("\noracle cross-check vs goldens/cbpp_agq_k1.json (manifest rung 5, nAGQ=1):
 g <- load_golden("cbpp_agq_k1")
 est <- g$estimates
 for (i in seq_along(g$coef_names)) {
-  check_rel(sprintf("beta[%s]", g$coef_names[i]), unname(fixef(fit)[i]), est$beta[i], TOL_BETA_REL)
+  check_se(sprintf("beta[%s]", g$coef_names[i]), unname(fixef(fit)[i]), est$beta[i], fit$se[[i]])
 }
 for (i in seq_along(g$coef_names)) {
   check_rel(sprintf("se_hessian[%s]", g$coef_names[i]), unname(fit$se[i]), est$se_hessian[i], TOL_SE_HESSIAN_REL)
 }
 check_rel("herd stddev", attr(vc$herd, "stddev")[1], est$varcomp$stddev[[1]][1], TOL_STDDEV_REL)
-check_abs("loglik", fit$loglik, est$loglik, TOL_LOGLIK_ABS_GLMM)
+check_loglik("loglik", fit$loglik, est$loglik)

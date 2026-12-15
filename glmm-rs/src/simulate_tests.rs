@@ -2,6 +2,7 @@
 //! lowered weights, and the refused inputs.
 
 use super::*;
+use crate::fit::common_tests::assert_exact;
 use crate::formula::Column;
 use crate::predict::predict_tests::{binomial, doubled_days_fits, lowered_fit, BERN, SLEEP};
 use crate::test_support::csv_table;
@@ -152,9 +153,7 @@ fn a_rescaled_slope_predictor_draws_the_same_response() {
         let yc = Simulator::from_parts(&parts, lo.spec(), &design)
             .unwrap()
             .simulate(0, 0);
-        for (a, b) in yc.iter().zip(&y) {
-            assert!((a - b).abs() <= 1e-5 * b.abs(), "c = {c}: {a} vs {b}");
-        }
+        assert_exact(&yc, &y, 1.0, &format!("c = {c}"));
     }
 }
 
@@ -348,14 +347,12 @@ mod montecarlo {
     use super::*;
     use crate::consts::{GH_NODES, GH_OFFSETS, GH_WEIGHTS};
     use crate::family::variance;
+    use crate::fit::common_tests::MC_SE_K;
     use crate::{GammaLink, InverseGaussianLink, NegBinomialLink};
     use std::f64::consts::{PI, SQRT_2};
 
     /// Draws per model.
     const DRAWS: u64 = 4000;
-    /// Standard errors a mean may sit from its model value: the Monte Carlo
-    /// band, as `rlrt_refs::bands::RLRT_LEVEL_SE`. Set a priori.
-    const MC_SE: f64 = 3.0;
 
     /// Per row of the design, the model's mean and variance of the response:
     /// over `η ~ N(xβ̂ + o, zᵀD̂z)`, `D̂` each grouping's `varcorr` block,
@@ -517,7 +514,7 @@ mod montecarlo {
     /// is on a per-draw sum, with the standard error of its mean over the
     /// independent draws: `S_d = Σ_i (y_di − m_i)`, mean 0, and
     /// `T_d = Σ_i (y_di − m_i)²`, mean `Σ_i v_i`; each mean within
-    /// [`MC_SE`] standard errors. A simulator that drew no random effects
+    /// [`MC_SE_K`] standard errors. A simulator that drew no random effects
     /// would leave `T_d` short by `Σ_i zᵢᵀD̂zᵢ` on every mixed model.
     #[test]
     fn simulated_moments_match_the_fitted_model() {
@@ -548,8 +545,8 @@ mod montecarlo {
             let z_var = (t1 / r - v_sum) / se(t1, t2);
             let model = format!("{formula}, {:?}", lo.spec().family);
             println!("{model}: mean z {z_mean:.3}, variance z {z_var:.3}");
-            assert!(z_mean.abs() <= MC_SE, "{model}: mean z {z_mean}");
-            assert!(z_var.abs() <= MC_SE, "{model}: variance z {z_var}");
+            assert!(z_mean.abs() <= MC_SE_K, "{model}: mean z {z_mean}");
+            assert!(z_var.abs() <= MC_SE_K, "{model}: variance z {z_var}");
             ran += 1;
         }
         assert_eq!(ran, 10);

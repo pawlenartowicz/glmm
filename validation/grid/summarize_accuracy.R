@@ -5,9 +5,11 @@
 # vocabulary -- change together).
 #
 # Three views, always printed:
-#   1. accuracy vs EACH oracle: per cell x oracle, the max relative diff on
-#      beta, on SE by method (Rx and Hessian separately) and on stddev. glmm
-#      sits on the left of every comparison: no oracle is "the" reference here.
+#   1. accuracy vs EACH oracle: per cell x oracle, the max diff on beta (in
+#      units of glmm's SE on a Laplace cell, relative on an AGQ cell) and the
+#      max relative diff on SE by method (Rx and Hessian separately) and on
+#      stddev. glmm sits on the left of every comparison: no oracle is "the"
+#      reference here.
 #   2. SE by method: per cell, the SE estimates laid out so like method meets
 #      like -- Rx SE from the engines that compute it conditional on
 #      theta-hat (glmm, lme4, MixedModels), Hessian SE from the engines that
@@ -105,7 +107,7 @@ main <- function() {
   }), ORACLES)
 
   # ── view 1: accuracy vs each oracle ────────────────────────────────────────
-  cat("== view 1: accuracy vs each oracle (max relative diff; the gate is in compare.R) ==\n")
+  cat("== view 1: accuracy vs each oracle (beta: max diff in glmm SEs on Laplace, relative on AGQ; SEs and stddev: max relative diff; the gate is in compare.R) ==\n")
   if (is.null(glmm_run)) {
     cat("  no glmm run present\n")
   } else if (!length(ord)) {

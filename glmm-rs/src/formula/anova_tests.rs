@@ -6,6 +6,7 @@
 //! comparison checks and per-term tests that need a side or a fit changed by
 //! hand, which no fitted `formula::Model` carries.
 
+use crate::fit::common_tests::{assert_exact, assert_exact_on_scale, assert_lr_close};
 use crate::test_support::fit_warm_wo;
 use crate::FitOptions;
 use std::collections::BTreeSet;
@@ -371,6 +372,7 @@ fn every_refusal() -> Vec<CompareError> {
         CompareError::WeightPowerMismatch(WeightPowerMismatch::EstimatedVsFixed),
         CompareError::WeightPowerMismatch(WeightPowerMismatch::DifferentFixed { m0: 0.5, m1: 1.0 }),
         CompareError::WeightPowerMismatch(WeightPowerMismatch::DeltaRandomPartOnly),
+        CompareError::SurveyFit,
     ];
     let kind = |e: &CompareError| match e {
         CompareError::NotConverged { .. } => 0,
@@ -391,9 +393,10 @@ fn every_refusal() -> Vec<CompareError> {
         CompareError::WeightPowerMismatch(WeightPowerMismatch::EstimatedVsFixed) => 15,
         CompareError::WeightPowerMismatch(WeightPowerMismatch::DifferentFixed { .. }) => 16,
         CompareError::WeightPowerMismatch(WeightPowerMismatch::DeltaRandomPartOnly) => 17,
+        CompareError::SurveyFit => 18,
     };
     let kinds: BTreeSet<usize> = every.iter().map(kind).collect();
-    assert_eq!(kinds, (0..18).collect(), "one refusal of each kind");
+    assert_eq!(kinds, (0..19).collect(), "one refusal of each kind");
     every
 }
 
@@ -428,6 +431,7 @@ fn every_note_text() -> Vec<String> {
     let reasons = every_no_df_reason();
     let mut linear = vec![
         LinearNote::AliasedColumn { column: 2 },
+        LinearNote::HeldParameter { column: 2 },
         LinearNote::RankDeficientL { rank: 1, rows: 2 },
         LinearNote::ReducedNotConverged,
         LinearNote::NegativeStatistic,
@@ -448,9 +452,10 @@ fn every_note_text() -> Vec<String> {
         LinearNote::RobustUnidentified => 6,
         LinearNote::RobustDfSmall => 7,
         LinearNote::ModelBasedJointTest => 8,
+        LinearNote::HeldParameter { .. } => 9,
     };
     let kinds: BTreeSet<usize> = linear.iter().map(linear_kind).collect();
-    assert_eq!(kinds, (0..9).collect(), "one row note of each kind");
+    assert_eq!(kinds, (0..10).collect(), "one row note of each kind");
 
     let refusals = [
         RlrtRefusal::NoResidualDf,
@@ -547,13 +552,17 @@ fn every_note_text() -> Vec<String> {
         }
     }
     term.push(TermTestError::RefitNodeCount { fit: 5, refits: 1 });
+    term.push(TermTestError::SurveyFit);
+    term.push(TermTestError::SurveyType2);
     let term_kind = |e: &TermTestError| match e {
         TermTestError::NotMarginal(_) => 0,
         TermTestError::FTable { .. } => 1,
         TermTestError::RefitNodeCount { .. } => 2,
+        TermTestError::SurveyFit => 3,
+        TermTestError::SurveyType2 => 4,
     };
     let kinds: BTreeSet<usize> = term.iter().map(term_kind).collect();
-    assert_eq!(kinds, (0..3).collect(), "one per-term refusal of each kind");
+    assert_eq!(kinds, (0..5).collect(), "one per-term refusal of each kind");
 
     let mut texts: Vec<String> = linear
         .into_iter()
@@ -746,7 +755,7 @@ fn flat_l(h: &TermHypothesis) -> (Vec<f64>, usize) {
 /// `contrast_f` gives, model-based with its note: Type III on a random
 /// intercept (CR2), and Type II on WLS (HC2), whose hypotheses are built from
 /// the model covariance, equal to the same fit's with
-/// `se_type = Model` to 1e-12, where the robust covariance gives others. A
+/// `se_type = Model` to round-off, where the robust covariance gives others. A
 /// one-df row names the robust df's source, a joint row the model's.
 #[test]
 fn per_term_rows_of_a_robust_fit() {
@@ -820,11 +829,11 @@ fn per_term_rows_of_a_robust_fit() {
                 one += 1;
             } else {
                 let c = fit.contrast_f(&l, rows).unwrap();
-                let close = |a: f64, b: f64| (a / b - 1.0).abs() < 1e-12;
-                assert!(
-                    close(t.statistic, c.f) && close(t.p_value, c.p_value),
-                    "{}",
-                    row.label
+                assert_exact(
+                    &[t.statistic, t.p_value],
+                    &[c.f, c.p_value],
+                    1.0,
+                    &row.label,
                 );
                 assert_eq!(t.notes, vec![LinearNote::ModelBasedJointTest]);
                 assert_eq!(c.notes, vec![ContrastNote::ModelBasedJointTest]);
@@ -1451,21 +1460,10 @@ fn theta_start_packs_each_block_cholesky_factor_column_major() {
     // L = [[2, 0, 0], [0.5, 1.5, 0], [-1, 0.3, 0.8]], D = L Lᵀ.
     fit.varcorr = vec![vec![4.0, 1.0, -2.0, 2.5, -0.05, 1.73], vec![0.0, 0.0, 4.0]];
     let want = [2.0, 0.5, -1.0, 1.5, 0.3, 0.8, 0.0, 0.0, 2.0];
-    let got = theta_start(&fit);
-    assert_eq!(got.len(), want.len());
-    for (g, w) in got.iter().zip(want) {
-        assert!((g - w).abs() <= 1e-12, "{got:?}");
-    }
+    // Entries of order 1, and the zero-variance column is 0: scale 1.
+    let unit = vec![1.0; want.len()];
+    assert_exact_on_scale(&theta_start(&fit), &want, &unit, "theta_start");
 }
-
-/// The absolute part of the band of a likelihood-ratio row against `compare`
-/// on its formula pair (gate 2): `TOL_INFERENCE$lt_compare_abs` in
-/// `validation/grid/tol.R`, where the measurement is. Change together.
-const LT_COMPARE_ABS: f64 = 2e-11;
-
-/// The relative part of that band: `TOL_INFERENCE$lt_compare_rel`. Change
-/// together.
-const LT_COMPARE_REL: f64 = 4e-12;
 
 /// A numeric column of `table`.
 fn numeric(table: &Table, name: &str) -> Vec<f64> {
@@ -1660,9 +1658,10 @@ fn lrt_cases() -> Vec<LrtCase> {
 
 /// Gate 2: every Type II likelihood-ratio row equals `compare` on the two
 /// formula fits it stands for, and every Type III row whose reduced design is
-/// a column drop equals `compare` on that pair, the statistic within
-/// `LT_COMPARE_ABS + LT_COMPARE_REL·|T|` (`compare`'s fits start cold, the
-/// rows' refits warm from the full fit), the df and the reference exactly.
+/// a column drop equals `compare` on that pair, the statistic within the
+/// sum of the two deviances' bands in either direction (`compare`'s fits
+/// start cold, the rows' refits warm from the full fit), the df and the
+/// reference exactly.
 /// On a binomial GLM, binomial GLMMs by Laplace, by AGQ and with a random
 /// slope (whose column the refits keep and move), a weighted negative
 /// binomial GLM and a negative binomial GLMM (each refit re-estimates θ, as
@@ -1722,22 +1721,7 @@ fn likelihood_ratio_rows_equal_compare_on_their_formula_pairs() {
                     lr_p_value(row.statistic, &row.reference).to_bits(),
                     "{at}"
                 );
-                let gap = (row.statistic - want.statistic).abs();
-                let band = LT_COMPARE_ABS + LT_COMPARE_REL * want.statistic.abs();
-                eprintln!(
-                    "likelihood-ratio gate 2 {at}: row {:.12e} compare {:.12e} gap {gap:.3e} rel {:.3e} \
-                     band {band:.3e} bits {:016x}",
-                    row.statistic,
-                    want.statistic,
-                    gap / want.statistic.abs(),
-                    row.statistic.to_bits()
-                );
-                assert!(
-                    gap <= band,
-                    "{at}: {} against {}",
-                    row.statistic,
-                    want.statistic
-                );
+                assert_lr_close(row.statistic, want.statistic, &at);
             }
         }
     }
@@ -1866,12 +1850,11 @@ fn compare_and_the_lrt_row_agree_on_a_factor_slope_term() {
     assert_eq!(row.kind, LinearKind::LikelihoodRatio);
     assert!(row.notes.is_empty(), "{row:?}");
     assert_eq!(row.num_df, t.df as f64);
-    let gap = (row.statistic - t.statistic).abs();
-    eprintln!(
-        "factor slope: lrt row {:e}, compare {:e}",
-        row.statistic, t.statistic
+    assert_lr_close(
+        row.statistic,
+        t.statistic,
+        "factor slope: lrt row against compare",
     );
-    assert!(gap <= LRT_ABS, "{row:?} off compare {t:?} by {gap:e}");
 }
 
 /// A refit that did not converge, the smaller or (a Type II set) the larger,
@@ -1970,7 +1953,8 @@ fn type_ii_lrt_rows_do_not_read_the_covariance() {
 
 /// Type III likelihood-ratio rows against afex's `mixed(type = 3, method =
 /// "LRT")` on the same model, frozen per row: the statistic within the
-/// registry's `lrt` band, the df exactly. On the binomial GLMM of
+/// sum of the two deviances' bands in either direction (a statistic has no
+/// better side), the df exactly. On the binomial GLMM of
 /// `sim_factorial_bern` with `(1 | subj)`, the rows whose reduced design
 /// mixes columns (`g` and `h`, whose `L` reaches into `g:h`) and the column
 /// drops (`x`, `g:h`); on `y ~ x + (1 + x | g)`, binomial logit on
@@ -2026,8 +2010,8 @@ fn type_iii_lrt_rows_match_afex() {
                 assert!(row.test.notes.is_empty(), "{at}: {:?}", row.test);
             }
             assert_eq!(row.test.num_df, want["df"].as_f64().unwrap(), "{at}");
-            let gap = (row.test.statistic - want["statistic"].as_f64().unwrap()).abs();
-            assert!(gap <= LRT_ABS, "{at}: {:?} off afex by {gap:e}", row.test);
+            let want = want["statistic"].as_f64().unwrap();
+            assert_lr_close(row.test.statistic, want, &format!("{at} against afex"));
         }
     }
 }
@@ -2080,10 +2064,12 @@ fn type_iii_lrt_h_row_refits_on_the_unrounded_null_basis() {
     eprintln!(
         "type III h: table {got:e}, unrounded basis {g_exact:e}, rounded basis {g_rounded:e}"
     );
-    assert!(
-        (got - g_exact).abs() <= 1e-10,
-        "the h row {got} is not the unrounded basis's refit {g_exact} (the rounded basis gives \
-         {g_rounded})"
+    // A statistic can sit near 0: the scale is max(1, T).
+    assert_exact_on_scale(
+        &[got],
+        &[g_exact],
+        &[g_exact.abs().max(1.0)],
+        &format!("the h row against the unrounded basis's refit (the rounded gives {g_rounded})"),
     );
     assert!(
         (g_rounded - g_exact).abs() >= 1e-8,
@@ -2093,8 +2079,9 @@ fn type_iii_lrt_h_row_refits_on_the_unrounded_null_basis() {
 
 /// `anova_ml_pair_sleepstudy_fixed`: `Reaction ~ 1 + (Days | Subject)`,
 /// whose slope variable is in no fixed term, against `Reaction ~ Days +
-/// (Days | Subject)`, both ML. The statistic within the registry's `lrt`
-/// band of the one from the frozen logLiks, the df exactly.
+/// (Days | Subject)`, both ML. The statistic within the sum of the two
+/// deviances' bands, in either direction, of the one from the frozen
+/// logLiks, the df exactly.
 #[test]
 fn the_sleepstudy_ml_pair_matches_its_frozen_reference() {
     let json = crate::inference::test_refs::load(
@@ -2116,14 +2103,8 @@ fn the_sleepstudy_ml_pair_matches_its_frozen_reference() {
     let ll = |i: usize| json["members"][i]["logLik"].as_f64().unwrap();
     let want = 2.0 * (ll(1) - ll(0));
     assert_eq!(t.df, 1);
-    let gap = (t.statistic - want).abs();
-    assert!(gap <= LRT_ABS, "{:?} off lme4 by {gap:e}", t);
+    assert_lr_close(t.statistic, want, "the ML pair against lme4's logLiks");
 }
-
-/// The band of a likelihood-ratio statistic against a frozen reference,
-/// absolute: `TOL_INFERENCE$lrt_abs` in `validation/grid/tol.R` (also
-/// copied in `tests/oracle_support/mod.rs`). Change together.
-const LRT_ABS: f64 = 4e-4;
 
 // The comparison checks and rules below run on sides changed by hand (a
 // variance, a log-likelihood, a field a refusal reads) and the per-term tests

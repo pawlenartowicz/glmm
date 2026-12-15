@@ -19,7 +19,7 @@ import csv
 from pathlib import Path
 
 import glmm
-from _oracle import TOL_BETA_REL, TOL_LOGLIK_ABS_GLMM, TOL_SE_REL, check_abs, check_rel, load_golden
+from _oracle import TOL_SE_REL, TOL_STDDEV_REL, check_loglik, check_rel, check_se, load_golden
 
 DATA_PATH = Path(__file__).resolve().parents[3] / "validation" / "data" / "simulated" / "sim_nb.csv"
 
@@ -43,8 +43,8 @@ print("\noracle cross-check vs goldens/sim_nb_glm.json (GLM, no random effects):
 g = load_golden("sim_nb_glm")
 est = g["estimates"]
 for i, name in enumerate(g["coef_names"]):
-    check_rel(f"beta[{name}]", fit.beta[i], est["beta"][i], TOL_BETA_REL)
+    check_se(f"beta[{name}]", fit.beta[i], est["beta"][i], fit.se[i])
 for i, name in enumerate(g["coef_names"]):
     check_rel(f"se[{name}]", fit.se[i], est["se"][i], TOL_SE_REL)
-check_rel("theta", fit.dispersion, est["theta"], TOL_BETA_REL)
-check_abs("loglik", fit.loglik, est["loglik"], TOL_LOGLIK_ABS_GLMM)
+check_rel("theta", fit.dispersion, est["theta"], TOL_STDDEV_REL)
+check_loglik("loglik", fit.loglik, est["loglik"])

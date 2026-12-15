@@ -4,7 +4,9 @@
 
 use std::collections::HashMap;
 
-use faer::Mat;
+use faer::dyn_stack::{MemBuffer, MemStack};
+use faer::linalg::svd::{svd, svd_scratch, ComputeSvdVectors};
+use faer::{Col, Mat, Par};
 
 use crate::fit::CondvarCross;
 use crate::formula::anova::{
@@ -13,10 +15,10 @@ use crate::formula::anova::{
 use crate::formula::pairwise::pairwise_of;
 use crate::formula::{Adjust, By, Lowered, Pairwise, PairwiseIntervals, PairwiseRow, RatioKind};
 use crate::inference::contrast::{
-    contrast_f_of, robust_f_of, ContrastError, DfSource, NoDfReason, RobustInputs,
+    contrast_f_of, robust_f_of, unit_rows, ContrastError, DfSource, NoDfReason, RobustInputs,
 };
 use crate::inference::cr2::Cr2Pieces;
-use crate::inference::effect_size::{variance_parts, VarianceParts};
+use crate::inference::effect_size::{survey_icc_refusal, variance_parts, VarianceParts};
 use crate::inference::profile::{
     better_optimum_message, profile_on, profile_params, weight_power_refusal,
 };
@@ -30,7 +32,7 @@ use crate::predict::FitParts;
 use crate::{Family, FitError, FitOptions};
 
 use super::design::table_of;
-use super::fit::{lower_with, DfMethod};
+use super::fit::{lower_with, DfMethod, SurveyRecord};
 use super::predict::relower;
 use super::{adjust_tag, ratio_tag};
 
@@ -411,9 +413,17 @@ fn stored_df_state(
     })
 }
 
-/// One Wald test of `Lβ = 0` on the fields a port stored of one fit, with no
+/// One Wald test of `Lβ = h` on the fields a port stored of one fit, with no
 /// refit: `l` is the `rows × p` matrix `L`, row-major over all `p`
-/// coefficients, aliased ones included. The test follows `df_method`
+/// coefficients, aliased ones included, and `rhs` is `h`, one value per row
+/// (`None` is `h = 0`). A non-zero `h` is tested as lmerTest's `contestMD`
+/// tests it: every route below runs on `β̂ − L⁺h` in place of `β̂`, so the
+/// statistic is built on `Lβ̂ − h` and the df do not move. `L⁺` is
+/// `MASS::ginv`'s, which counts a direction of `L` whose singular value is at
+/// or below `√ε` of the largest as dependent; `h` must follow the
+/// dependence, with `L L⁺h` within `√ε` of the largest |entry| of `h`, both
+/// on rows scaled to a largest |entry| in `[1, 2)`. Otherwise the hypothesis
+/// contradicts itself and is refused. The test follows `df_method`
 /// ([`FitResult::df_method`](super::FitResult::df_method)):
 ///
 /// - `"satterthwaite"` (a Gaussian LMM) and `"residual"` (OLS, a Gamma or
@@ -429,6 +439,19 @@ fn stored_df_state(
 ///   `vcov` and `model_vcov`, more rows model-based, from `record` and
 ///   `model_vcov` as the first two routes read them.
 ///
+/// On a survey fit (`survey`, the fit's [`SurveyRecord`]), `l` may instead
+/// have one column per survey parameter, `ψ = (β, vech Σ, σ²)` in the order
+/// of [`SurveyRecord::names`]: the row is then the Wald χ² of `Lψ = h` on the
+/// sandwich [`SurveyRecord::vcov`] at [`SurveyRecord::estimate`], on the rank
+/// of `L V Lᵀ`, with the survey parameters' names as its `coef_names`. A row
+/// with a non-zero entry on a parameter the fit held fixed (its sandwich
+/// variance NaN) gives the NaN row with [`LinearNote::HeldParameter`]. A
+/// hypothesis that puts a variance at or below 0 is refused: a variance the
+/// rows of `L` fix whose value under the hypothesis is at or below 0, or a row
+/// that weighs only variances, all with one sign, against a value at or below
+/// 0 once divided by that sign. On any other fit (`survey` `None`) `L` has
+/// `p` columns.
+///
 /// The result is a one-row [`TermTable`] labelled `contrast`, with `Sum Sq`
 /// and `Mean Sq` from `dispersion` on an F row, and `names`, the fit's
 /// coefficient names, as its `coef_names`. A contrast has no SS type, so
@@ -438,7 +461,12 @@ fn stored_df_state(
 /// # Errors
 ///
 /// `L` with no row, with a length other than `rows·p` or with a value that is
-/// not finite; a `"satterthwaite"` fit with no `record`, or a malformed one;
+/// not finite; `rhs` with a length other than `rows` or a value that is not
+/// finite, or one that contradicts itself; a malformed `survey` (its
+/// `vcov`, `estimate` and `variance` not all of `names`' length); on the
+/// survey parameters, a hypothesis that puts a variance at or below 0, the
+/// boundary where the χ² reference does not hold; a
+/// `"satterthwaite"` fit with no `record`, or a malformed one;
 /// a malformed `robust` or `model_vcov`.
 #[allow(clippy::too_many_arguments)]
 pub fn contrast_test(
@@ -454,20 +482,70 @@ pub fn contrast_test(
     names: &[String],
     l: &[f64],
     rows: usize,
+    rhs: Option<&[f64]>,
+    survey: Option<&SurveyRecord>,
 ) -> Result<TermTable, String> {
     let p = beta.len();
     if rows == 0 {
         return Err("L must have at least one row".to_string());
     }
-    if l.len() != rows * p {
+    if let Some(s) = survey {
+        let k = s.names.len();
+        let square = s.vcov.len() == k && s.vcov.iter().all(|r| r.len() == k);
+        if !square || s.estimate.len() != k || s.variance.len() != k {
+            return Err("the fit's survey record is malformed: refit the model".to_string());
+        }
+    }
+    // A survey fit has more parameters than coefficients, so the width of
+    // `L` says which it tests.
+    let on_survey = survey.filter(|s| s.names.len() != p && l.len() == rows * s.names.len());
+    if on_survey.is_none() && l.len() != rows * p {
+        let or_survey = survey.map_or(String::new(), |s| {
+            format!(", or {}, one per survey parameter", s.names.len())
+        });
         return Err(format!(
-            "L must have {p} columns, one per coefficient, aliased ones included; got {} \
-             values in {rows} row(s)",
+            "L must have {p} columns, one per coefficient, aliased ones included{or_survey}; \
+             got {} values in {rows} row(s)",
             l.len()
         ));
     }
     if let Some(v) = l.iter().find(|v| !v.is_finite()) {
         return Err(format!("L must be finite numbers, got {v}"));
+    }
+    if let Some(h) = rhs {
+        if h.len() != rows {
+            return Err(format!(
+                "rhs must have one value per row of L, {rows}; got {}",
+                h.len()
+            ));
+        }
+        if let Some(v) = h.iter().find(|v| !v.is_finite()) {
+            return Err(format!("rhs must be finite numbers, got {v}"));
+        }
+    }
+    // An all-zero `h` skips the shift, so it is the test of `Lβ = 0` bit for
+    // bit.
+    let shift = rhs.filter(|h| h.iter().any(|&v| v != 0.0));
+    let beta = on_survey.map_or(beta, |s| &s.estimate[..]);
+    let space = match (shift, on_survey) {
+        (None, None) => None,
+        _ => Some(RowSpace::new(l, rows, beta.len())?),
+    };
+    let shifted;
+    let beta = match (shift, &space) {
+        (Some(h), Some(space)) => {
+            let beta0 = space.solve(h)?;
+            shifted = beta
+                .iter()
+                .zip(&beta0)
+                .map(|(b, b0)| b - b0)
+                .collect::<Vec<_>>();
+            &shifted
+        }
+        _ => beta,
+    };
+    if let (Some(s), Some(space)) = (on_survey, &space) {
+        return survey_test(s, beta, l, rows, rhs, space);
     }
     let test = (|| -> Result<LinearTest, String> {
         let den_df = if df_method.residual_df() {
@@ -512,6 +590,175 @@ pub fn contrast_test(
         notes: Vec::new(),
         coef_names: names.to_vec(),
     })
+}
+
+/// [`contrast_test`] of an `L` over the survey parameters `s`, whose
+/// estimates `psi` are already shifted by `rhs`, `space` the row space of
+/// `L`: the Wald χ² on the sandwich covariance, with a coordinate whose
+/// sandwich variance is NaN while another's is finite read as held
+/// ([`LinearNote::HeldParameter`]). When every one is NaN (the information
+/// was not positive definite, or the fit has no endpoint) the row is NaN with
+/// no note, as for a NaN `vcov`.
+///
+/// # Errors
+///
+/// A hypothesis that puts a variance at or below 0, the boundary where the
+/// χ² reference does not hold: a variance in the row space of `L` whose value
+/// under the hypothesis (from `L⁺h`) is at or below 0, or a row whose
+/// non-zero entries are all on variances, all of one sign, against a value
+/// at or below 0 once divided by that sign.
+fn survey_test(
+    s: &SurveyRecord,
+    psi: &[f64],
+    l: &[f64],
+    rows: usize,
+    rhs: Option<&[f64]>,
+    space: &RowSpace,
+) -> Result<TermTable, String> {
+    let k = s.names.len();
+    let edge = "a variance of 0 is on the edge of its range, where the chi-squared test does \
+                not hold";
+    let h = rhs.map_or(vec![0.0; rows], <[f64]>::to_vec);
+    let implied = space.solve(&h)?;
+    for a in (0..k).filter(|&a| s.variance[a] && space.spans(a)) {
+        // `+ 0.0` prints a value of -0 as 0.
+        let value = implied[a] + 0.0;
+        if value <= 0.0 {
+            return Err(format!(
+                "the hypothesis sets the variance {} to {value}, which is not above 0: {edge}; \
+                 test it against a positive value",
+                s.names[a]
+            ));
+        }
+    }
+    for (row, &hi) in l.chunks(k).zip(&h) {
+        let on: Vec<usize> = (0..k).filter(|&a| row[a] != 0.0).collect();
+        let sign = on.first().map_or(0.0, |&a| row[a].signum());
+        let one_sign = on.iter().all(|&a| s.variance[a] && row[a].signum() == sign);
+        if !on.is_empty() && one_sign && hi * sign <= 0.0 {
+            let names: Vec<&str> = on.iter().map(|&a| s.names[a].as_str()).collect();
+            return Err(format!(
+                "a row of L adds up the variances {} with weights of one sign and tests the sum \
+                 against {}, which is not above 0: {edge}",
+                names.join(", "),
+                hi * sign + 0.0
+            ));
+        }
+    }
+    let diag = |a: usize| s.vcov[a][a];
+    let any_finite = (0..k).any(|a| diag(a).is_finite());
+    let held: Vec<bool> = (0..k).map(|a| any_finite && diag(a).is_nan()).collect();
+    let mut test = wald_chisq(psi, &s.vcov, &held, l, rows);
+    for note in &mut test.notes {
+        if let LinearNote::AliasedColumn { column } = *note {
+            *note = LinearNote::HeldParameter { column };
+        }
+    }
+    Ok(TermTable {
+        ss_type: SsType::Type3,
+        choice: TestChoice {
+            test: test.kind,
+            reason: ChoiceReason::Requested,
+        },
+        fixed: vec![fixed_row("contrast".to_string(), test, f64::NAN)],
+        notes: Vec::new(),
+        coef_names: s.names.clone(),
+    })
+}
+
+/// The row space of `L` (`rows × k`, row-major) and its pseudo-inverse `L⁺`
+/// (`k × rows`), both on the rows of `L` scaled by `unit_rows`, which leaves
+/// `L⁺h` and the row space unchanged and keeps every entry in range. `L⁺` is
+/// `MASS::ginv`'s: from a thin SVD of `L`, keeping the singular values above
+/// `√ε` of the largest. An SVD of `L` itself, not an eigendecomposition of
+/// `LLᵀ`, so both that cut and the rounding see `κ(L)`, not its square.
+struct RowSpace {
+    k: usize,
+    /// `L` with its rows scaled.
+    ls: Vec<f64>,
+    /// Each row's factor.
+    scale: Vec<f64>,
+    /// `L⁺` of the scaled rows.
+    pinv: Mat<f64>,
+}
+
+impl RowSpace {
+    fn new(l: &[f64], rows: usize, k: usize) -> Result<RowSpace, String> {
+        let (ls, scale) = unit_rows(l, k);
+        let lm = Mat::from_fn(rows, k, |i, j| ls[i * k + j]);
+        // faer's thin SVD at `Par::Seq`, not its `Mat` entry point, for the
+        // reason `inference::evd` gives for its own decompositions.
+        let size = rows.min(k);
+        let mut buf = MemBuffer::new(svd_scratch::<f64>(
+            rows,
+            k,
+            ComputeSvdVectors::Thin,
+            ComputeSvdVectors::Thin,
+            Par::Seq,
+            Default::default(),
+        ));
+        let (mut s, mut u, mut v) = (
+            Col::<f64>::zeros(size),
+            Mat::zeros(rows, size),
+            Mat::zeros(k, size),
+        );
+        svd(
+            lm.as_ref(),
+            s.as_mut().as_diagonal_mut(),
+            Some(u.as_mut()),
+            Some(v.as_mut()),
+            Par::Seq,
+            MemStack::new(&mut buf),
+            Default::default(),
+        )
+        .map_err(|e| format!("internal error: L has no singular value decomposition ({e:?})"))?;
+        // Largest first.
+        let sigma: Vec<f64> = s.iter().copied().collect();
+        let cut = f64::EPSILON.sqrt() * sigma.first().copied().unwrap_or(0.0);
+        let kept: Vec<usize> = (0..sigma.len()).filter(|&m| sigma[m] > cut).collect();
+        let pinv = Mat::from_fn(k, rows, |j, i| {
+            kept.iter().map(|&m| v[(j, m)] * u[(i, m)] / sigma[m]).sum()
+        });
+        Ok(RowSpace { k, ls, scale, pinv })
+    }
+
+    /// `L⁺h`, the shortest `x` with `Lx = h`.
+    ///
+    /// # Errors
+    ///
+    /// `L L⁺h` off `h` by more than `√ε` of its largest |entry|, both on the
+    /// scaled rows: the rows of `L` are linearly dependent and `h` does not
+    /// follow the same dependence.
+    fn solve(&self, h: &[f64]) -> Result<Vec<f64>, String> {
+        let (k, rows) = (self.k, self.scale.len());
+        let h: Vec<f64> = h.iter().zip(&self.scale).map(|(v, s)| v * s).collect();
+        let x: Vec<f64> = (0..k)
+            .map(|j| (0..rows).map(|i| self.pinv[(j, i)] * h[i]).sum())
+            .collect();
+        let hmax = h.iter().fold(0.0f64, |m, v| m.max(v.abs()));
+        let off = (0..rows)
+            .map(|i| ((0..k).map(|j| self.ls[i * k + j] * x[j]).sum::<f64>() - h[i]).abs())
+            .fold(0.0f64, f64::max);
+        if off > f64::EPSILON.sqrt() * hmax {
+            return Err(
+                "the rows of L are linearly dependent and rhs does not follow the same \
+                 dependence, so the hypothesis contradicts itself"
+                    .to_string(),
+            );
+        }
+        Ok(x)
+    }
+
+    /// Whether the unit vector `e_a` lies in the row space of `L`, so that the
+    /// hypothesis fixes coordinate `a`: `(L⁺L)_aa`, the squared length of its
+    /// projection on that space, is 1 to `√ε`.
+    fn spans(&self, a: usize) -> bool {
+        let rows = self.scale.len();
+        let paa: f64 = (0..rows)
+            .map(|i| self.pinv[(a, i)] * self.ls[i * self.k + a])
+            .sum();
+        1.0 - paa <= f64::EPSILON.sqrt()
+    }
 }
 
 /// The ports' `pairwise`: [`crate::formula::pairwise()`] of a stored fit, with
@@ -789,6 +1036,12 @@ impl StoredParts {
 /// A model `Fit::r2` refuses (no random effects, a family and link it does
 /// not cover) gets NaN values, as does a fit that did not converge.
 ///
+/// On a survey fit (`survey`) R² is `Err` with the refusal of
+/// [`crate::Fit::r2`], and the ICC is `Err` with the refusal of
+/// [`crate::Fit::icc`] where that refuses it: so a port's `r2()` and `icc()`
+/// raise the message and its `summary()` leaves the values out. A survey
+/// ICC that is given has `unadjusted` NaN, as `Fit::icc` gives it.
+///
 /// On a converged Poisson or negative binomial model with random effects the
 /// values need a refit of the null model. `null_refit = false` returns
 /// `Ok(None)` there instead of refitting, so a port's `summary()` shows the
@@ -812,8 +1065,9 @@ pub fn effect_sizes(
     aliased: &[bool],
     converged: bool,
     objective: Objective,
+    survey: bool,
     null_refit: bool,
-) -> Result<Option<(R2, Icc)>, String> {
+) -> Result<Option<EffectSizes>, String> {
     let lowered = relower(
         formula,
         numeric_columns,
@@ -822,6 +1076,11 @@ pub fn effect_sizes(
         weights,
         offset,
     )?;
+    let r2_refusal = survey.then_some(crate::survey::R2_REFUSED);
+    let icc_refusal = survey.then(|| survey_icc_refusal(lowered.spec())).flatten();
+    if let (Some(r2), Some(icc)) = (r2_refusal, icc_refusal) {
+        return Ok(Some((Err(r2), Err(icc))));
+    }
     // The families whose residual variance reads the null model's mean in
     // `variance_parts` (its `null_mu`) - change together.
     let refits = converged
@@ -848,8 +1107,15 @@ pub fn effect_sizes(
         Err(FitError::Unsupported(_)) => VarianceParts::NAN,
         Err(e) => return Err(e.to_string()),
     };
-    Ok(Some((parts.r2(), parts.icc())))
+    Ok(Some((
+        r2_refusal.map_or(Ok(parts.r2()), Err),
+        icc_refusal.map_or(Ok(parts.icc_of(survey)), Err),
+    )))
 }
+
+/// [`effect_sizes`]' R² and ICC, each `Err` with the refusal on a survey fit
+/// that does not give it.
+pub type EffectSizes = (Result<R2, &'static str>, Result<Icc, &'static str>);
 
 /// [`profile_intervals`]' rows, each a parameter named by [`profile_names`].
 #[derive(Debug)]
@@ -873,7 +1139,7 @@ pub struct ProfileResult {
 /// The profile-likelihood intervals at `level` of the Gaussian mixed model a
 /// port fitted, [`crate::Fit::profile_intervals`]' rows, on the port's stored
 /// training columns as [`effect_sizes`] reads them. The model is lowered with
-/// the fit's `weights=`, `offset=` and `reml`, then refitted once, by ML, for
+/// the fit's `weights=`, `offset=`, survey weights and `reml`, then refitted once, by ML, for
 /// the profiles; no fit with `reml` is made. `weight_power` and
 /// `weight_power_estimated` are the fit's ([`FitResult::weight_power`](super::FitResult::weight_power)): a
 /// power that was estimated or is not 1 is refused, as
@@ -890,7 +1156,7 @@ pub struct ProfileResult {
 /// ones), the lowering errors of the columns, and every
 /// [`crate::inference::ProfileError`] as its message: a model without random
 /// effects or of another family than Gaussian, an aliased column, a `level`
-/// outside `(0, 1)`.
+/// outside `(0, 1)`, a survey fit.
 #[allow(clippy::too_many_arguments)]
 pub fn profile_intervals(
     formula: &str,
@@ -899,6 +1165,7 @@ pub fn profile_intervals(
     family: Family,
     weights: Option<Vec<f64>>,
     offset: Option<Vec<f64>>,
+    survey: Option<Vec<Vec<f64>>>,
     reml: bool,
     weight_power: f64,
     weight_power_estimated: bool,
@@ -912,7 +1179,7 @@ pub fn profile_intervals(
         reml: Some(reml),
         ..FitOptions::default()
     };
-    let lowered = lower_with(formula, &table, family, opts, weights, offset)?.lowered;
+    let lowered = lower_with(formula, &table, family, opts, weights, offset, survey)?.lowered;
     let which = match parm {
         None => None,
         Some(parm) => Some(profile_params_named(&lowered, &parm)?),

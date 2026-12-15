@@ -14,7 +14,7 @@ use super::rlrt::{
     RlrtDesign, RlrtRefusal, RlrtResult, LAMBDA_GRID, MU_ZERO_REL,
 };
 use super::rlrt_refs::{bands, csv};
-use crate::fit::common_tests::lcg;
+use crate::fit::common_tests::{assert_exact, assert_exact_on_scale, lcg, EXACT_REL};
 use crate::test_support::intercept_only_spec;
 use crate::test_support::{fit_cold, fit_warm_wo};
 use crate::{Family, Fit, FitOptions, GroupIds, ModelSpec};
@@ -108,10 +108,10 @@ fn check_against_dense(tag: &str, fit: &Fit, x: &[f64], p: usize, ids: &[u32]) {
 }
 
 /// `d`, from a summary of `k_levels` levels, against the dense spectrum: the
-/// same nonzero count and zero count, every normalized `μ` within
-/// `100·ε·κ(X)` (the two routes differ by about `ε·κ(X)`), and `n − p_eff`
-/// and the tail df from the raw design, which checks `n = Σ counts`. Prints
-/// `κ(X)` beside the measured gap.
+/// same nonzero count and zero count, every normalized `μ` EXACT on the scale
+/// of `μ_max` (the two routes differ by about `ε·κ(X)`, and `10·ε·κ(X)` must
+/// stay below the EXACT band), and `n − p_eff` and the tail df from the raw
+/// design, which checks `n = Σ counts`.
 fn compare_with_dense(
     tag: &str,
     d: &RlrtDesign,
@@ -123,17 +123,11 @@ fn compare_with_dense(
     let (want, zeros, kappa) = dense_spectrum(x, p, ids);
     assert_eq!(d.mu.len(), want.len(), "{tag}: nonzero count");
     assert_eq!(k_levels - d.mu.len(), zeros, "{tag}: zero count");
-    let band = 100.0 * f64::EPSILON * kappa;
-    let worst =
-        d.mu.iter()
-            .zip(&want)
-            .map(|(a, b)| (a - b).abs())
-            .fold(0.0f64, f64::max);
-    eprintln!(
-        "{tag}: kappa(X) = {kappa:.3e}, k = {}, max |dmu| = {worst:.3e}, band {band:.3e}",
-        d.mu.len()
+    assert!(
+        10.0 * f64::EPSILON * kappa <= EXACT_REL,
+        "{tag}: κ(X) = {kappa:e} needs an EXACT × κ band"
     );
-    assert!(worst <= band, "{tag}: max |dmu| {worst:e} > {band:e}");
+    assert_exact_on_scale(&d.mu, &want, &vec![1.0; want.len()], &format!("{tag}: μ"));
     let n = ids.len();
     assert_eq!(d.n_minus_p, n - p, "{tag}: n - p_eff");
     assert_eq!(d.tail_df, n - p - d.mu.len(), "{tag}: tail df");
@@ -519,8 +513,8 @@ fn profile_at_zero_is_exactly_zero() {
 /// tail 3, `n − p = 7`. At `λ = 1/2`, `fN = (1/3, 1/9)`, `fD = (2/3, 8/9)`,
 /// so `N = 13/18`, `D = 43/9`, `N/D = 13/86`, and `SL = log1p(1/2) +
 /// log1p(1/8)`. At `λ = 4`, `fN = (4/5, 1/2)`, `fD = (1/5, 1/2)`, so
-/// `N = 1.85`, `D = 3.65`, and `SL = log1p(4) + log1p(1)`. Within a few ulps
-/// of the `(n − p)·log1p` term.
+/// `N = 1.85`, `D = 3.65`, and `SL = log1p(4) + log1p(1)`. EXACT on the scale
+/// 1 of the profile's terms here (the first value is 0).
 #[test]
 fn profile_matches_hand_values() {
     let want = [
@@ -530,9 +524,7 @@ fn profile_matches_hand_values() {
     ];
     let f = profile(&[1.0, 0.25], &[0.0, 0.5, 4.0], &[2.0, 0.5], 3.0, 7);
     assert_eq!(f.len(), 3);
-    for (i, (&got, &w)) in f.iter().zip(&want).enumerate() {
-        assert!((got - w).abs() <= 1e-14, "λ index {i}: {got} against {w}");
-    }
+    assert_exact_on_scale(&f, &want, &[1.0; 3], "profile");
     // The global maximum is the larger of the two positive values.
     let (t, at) = max_on_grid(
         &GridTables::new(&[1.0, 0.25], &[0.0, 0.5, 4.0]),
@@ -561,10 +553,9 @@ fn global_maximum_not_first_decrease() {
 
 /// The grid's shape: 200 points, `λ = 0` to the bit, then `exp` of 199
 /// points from `−10` to `8` with both ends exact and every log step
-/// `18/198`. The tolerance on a step, 1e-13, is far above its round-off and
-/// far below an off-by-one grid's step error (4.6e-4): each log point carries
-/// a few ulps of 10 from R's `seq` arithmetic (about 2e-15), `exp` and `ln`
-/// one ulp each (measured worst 2.7e-15).
+/// `18/198`, EXACT: far below an off-by-one grid's step error (4.6e-4). Each
+/// log point carries a few ulps of 10 from R's `seq` arithmetic, `exp` and
+/// `ln` one ulp each.
 #[test]
 fn lambda_grid_shape() {
     assert_eq!(LAMBDA_GRID.len(), 200);
@@ -572,20 +563,19 @@ fn lambda_grid_shape() {
     assert_eq!(LAMBDA_GRID[1], (-10.0f64).exp());
     assert_eq!(LAMBDA_GRID[199], 8.0f64.exp());
     let step = 18.0 / 198.0;
-    let worst = LAMBDA_GRID[1..]
+    let steps: Vec<f64> = LAMBDA_GRID[1..]
         .windows(2)
-        .map(|w| ((w[1] / w[0]).ln() - step).abs())
-        .fold(0.0f64, f64::max);
-    eprintln!("LAMBDA_GRID: worst log-step error {worst:.3e}");
-    assert!(worst <= 1e-13, "a log step off by {worst:e}");
+        .map(|w| (w[1] / w[0]).ln())
+        .collect();
+    assert_exact(&steps, &vec![step; steps.len()], 1.0, "log steps");
 }
 
 /// A zero `μ` adds its `χ²₁` to `D` and nothing else, so appending zero
 /// eigenvalues and moving their draws into the tail leaves the profile
-/// unchanged to 1e-15: `N` and `SL` gain only `+0.0` terms, and `D` moves by
-/// its rounding, as the tail joins the sum in another order (the tables are
-/// private, so only `f` is compared). `f_0` is `+0.0` on both sides, to the
-/// bit.
+/// unchanged, EXACT on the scale `max(1, |f|)`: `N` and `SL` gain only `+0.0`
+/// terms, and `D` moves by its rounding, as the tail joins the sum in another
+/// order (the tables are private, so only `f` is compared). `f_0` is `+0.0` on
+/// both sides, to the bit.
 #[test]
 fn zero_mu_entries_are_inert() {
     let mut st = 11u64;
@@ -607,14 +597,12 @@ fn zero_mu_entries_are_inert() {
         let kept = profile(&mu_z, &LAMBDA_GRID[..], &chi1_z, tail, n_minus_p);
         assert_eq!(merged[0].to_bits(), 0.0f64.to_bits());
         assert_eq!(kept[0].to_bits(), 0.0f64.to_bits());
-        let mut worst = 0.0f64;
-        for (i, (a, b)) in merged.iter().zip(&kept).enumerate() {
-            let d = (a - b).abs() / a.abs().max(1.0);
-            // Written so that a NaN fails.
-            assert!(d <= 1e-15, "k {k}, λ index {i}: {a} against {b}");
-            worst = worst.max(d);
-        }
-        eprintln!("k {k}: worst |df| {worst:.3e}");
+        assert!(
+            merged.iter().chain(&kept).all(|v| v.is_finite()),
+            "k {k}: a NaN"
+        );
+        let scale: Vec<f64> = merged.iter().map(|a| a.abs().max(1.0)).collect();
+        assert_exact_on_scale(&kept, &merged, &scale, &format!("k {k}"));
     }
 }
 
@@ -686,9 +674,9 @@ fn balanced_null_matches_anova_f() {
 /// rayon (`parallel_inner`, live under `--features parallel` at any
 /// `RAYON_NUM_THREADS`); the first `B` draws of a `2B` run are a `B` run's
 /// draws; another seed gives other draws. Then the pins on Dyestuff's design
-/// (`K = 6`, `J = 5`), compared within 1e-12 relative, not to the bit: `μ`
-/// comes from faer's EVD and the grid from the platform's `ln_1p`, whose last
-/// ulp may differ on another machine or on wasm32.
+/// (`K = 6`, `J = 5`), EXACT, not to the bit: `μ` comes from faer's EVD and
+/// the grid from the platform's `ln_1p`, whose last ulp may differ on another
+/// machine or on wasm32.
 #[test]
 fn determinism() {
     let d = balanced(6, 5);
@@ -708,7 +696,6 @@ fn determinism() {
     // The pins move with the stream: a moved stream is re-pinned with its
     // provenance line, never absorbed by a band. There is no direct
     // rand_philox pin, so a `cargo update` may move them.
-    let close = |got: f64, want: f64| (got - want).abs() <= 1e-12 * want.abs();
     let pinned = null_draws(&d, &config(1000, seed, false));
     let sum: f64 = rlrt_null(&d, &config(1000, seed, false))
         .draws_pos
@@ -718,14 +705,15 @@ fn determinism() {
     // Pinned 2026-10-12 on pawel (x86_64), commonstats 0.2.2 and rand_philox
     // 0.2.1 (Cargo.lock). The third draw is an exact zero of the null.
     let first = [0.9322514488828157, 0.5595149104770827, 0.0];
-    for (i, (&(t, _), &want)) in pinned.iter().zip(&first).enumerate() {
-        assert!(close(t, want), "T_{} = {t:e} against {want:e}", i + 1);
-    }
+    let got: Vec<f64> = pinned[..3].iter().map(|&(t, _)| t).collect();
+    assert_exact(&got, &first, 1.0, "T_1, T_2, T_3");
     // Pinned 2026-10-12 on pawel (x86_64), commonstats 0.2.2 and rand_philox
     // 0.2.1 (Cargo.lock).
-    assert!(
-        close(sum, 411.7842766035683),
-        "the sorted positive draws sum to {sum:e}"
+    assert_exact(
+        &[sum],
+        &[411.7842766035683],
+        1.0,
+        "the sorted positive draws' sum",
     );
 }
 

@@ -8,6 +8,12 @@
 use glmm::formula::{lower, Column, Table};
 use glmm::Family;
 
+#[allow(dead_code)]
+#[path = "oracle_support/class.rs"]
+mod class;
+
+use class::assert_exact_on_scale;
+
 include!("fixtures/contrasts_fixtures.rs");
 
 /// The shared fixture frame — mirrors `dat` in the R generator verbatim.
@@ -129,13 +135,8 @@ fn fixed_design_matches_model_matrix() {
         assert_eq!(lo.p, fx.p, "{} width", fx.formula);
         assert_eq!(lo.n, fx.n, "{} rows", fx.formula);
         assert_eq!(lo.x.len(), fx.x.len(), "{} design length", fx.formula);
-        for (k, (a, b)) in lo.x.iter().zip(fx.x).enumerate() {
-            assert!(
-                (a - b).abs() < 1e-12,
-                "{}: design[{k}] = {a} but R has {b}",
-                fx.formula
-            );
-        }
+        let scale: Vec<f64> = fx.x.iter().map(|b| b.abs().max(1.0)).collect();
+        assert_exact_on_scale(&lo.x, fx.x, &scale, &format!("{} design", fx.formula));
     }
 }
 

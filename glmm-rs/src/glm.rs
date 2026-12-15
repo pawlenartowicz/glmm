@@ -721,6 +721,8 @@ fn glm_irls_fit_seeded<'a>(
         y_sum += yi;
     }
     // Mirrored by `crate::fit::glmm::glm_warm_start_beta` — change together.
+    // The intercept runs off to ±∞ on such a response: separation, reported
+    // as the GLMM reports it, with NaN β.
     if matches!(family, Family::Binomial { .. }) && (y_sum <= 0.0 || y_sum >= n as f64) {
         let GlmScratch {
             irls_p,
@@ -730,6 +732,9 @@ fn glm_irls_fit_seeded<'a>(
             irls_l,
             ..
         } = scratch;
+        irls_betas[..p].fill(f64::NAN);
+        irls_var_diag[..t].fill(f64::NAN);
+        irls_t_sq[..t].fill(f64::NAN);
         return GlmFitView {
             betas: &irls_betas[..p],
             var_diag: &irls_var_diag[..t],
@@ -737,7 +742,7 @@ fn glm_irls_fit_seeded<'a>(
             l: irls_l.into_const(),
             n_iter: 0,
             converged: false,
-            separated: false,
+            separated: true,
             deviance: f64::NAN,
             deviance_null: f64::NAN,
             mu: &irls_p[..n],
@@ -745,7 +750,7 @@ fn glm_irls_fit_seeded<'a>(
             pivot_col: 0,
             se_unavailable: false,
             broken: &[],
-            stop: Some(StopReason::FirstSolveFailed),
+            stop: Some(StopReason::IrlsDiverged),
         };
     }
 

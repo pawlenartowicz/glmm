@@ -141,12 +141,18 @@ impl<'a> Simulator<'a> {
     /// - [`FitError::Weights`]: a binomial weight that is not a whole number
     ///   of trials.
     /// - [`FitError::Unsupported`]: a fit whose dispersion is NaN (one that
-    ///   did not converge).
+    ///   did not converge), and a survey fit ([`crate::Data::survey_weights`]):
+    ///   a draw from the fitted model ignores the sampling design.
     pub fn new(
         fit: &Fit,
         spec: &ModelSpec,
         design: &Design<'a>,
     ) -> Result<Simulator<'a>, FitError> {
+        if fit.survey.is_some() {
+            return Err(FitError::Unsupported(
+                crate::survey::SIMULATE_REFUSED.into(),
+            ));
+        }
         Self::from_parts(&FitParts::without_vcov(fit, spec), spec, design)
     }
 

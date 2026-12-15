@@ -38,10 +38,10 @@ g <- load_golden("sim_nb_glm")
 est <- g$estimates
 b <- fixef(fit)
 for (i in seq_along(g$coef_names)) {
-  check_rel(sprintf("beta[%s]", g$coef_names[i]), unname(b[i]), est$beta[i], TOL_BETA_REL)
+  check_se(sprintf("beta[%s]", g$coef_names[i]), unname(b[i]), est$beta[i], fit$se[[i]])
 }
 for (i in seq_along(g$coef_names)) {
   check_rel(sprintf("se[%s]", g$coef_names[i]), unname(fit$se[i]), est$se[i], TOL_SE_REL)
 }
-check_rel("theta", fit$dispersion, est$theta, TOL_BETA_REL)
-check_abs("loglik", fit$loglik, est$loglik, TOL_LOGLIK_ABS_GLMM)
+check_rel("theta", fit$dispersion, est$theta, TOL_STDDEV_REL)
+check_loglik("loglik", fit$loglik, est$loglik)

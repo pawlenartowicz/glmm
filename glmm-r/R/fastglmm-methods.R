@@ -16,11 +16,35 @@
 # that did not converge carries NaN blocks.
 .varcorr_estimated <- function(x) length(x$varcorr) > 0L && !anyNA(unlist(x$varcorr))
 
-# The title, then the ML note on a line of its own when the native summary
-# record `s` has one. print() and summary() both open with it.
+# The title, then the ML note, the survey line and the Weights line, each on
+# a line of its own, when the native summary record `s` has them. print() and
+# summary() both open with it.
 .print_title <- function(s) {
   cat(s$method, "\n")
   if (!is.null(s$ml_note)) cat(s$ml_note, "\n", sep = "")
+  if (!is.null(s$survey_header)) cat(s$survey_header, "\n", sep = "")
+  if (!is.null(s$weights_line)) cat(s$weights_line, "\n", sep = "")
+}
+
+# The title of the coefficient table, naming a survey fit's standard error.
+# Mirrors Summary.text() (glmm-py/glmm/summary.py) - change together.
+.fixed_title <- function(s) {
+  cat(if (is.null(s$se_label)) "Fixed effects:\n" else
+    sprintf("Fixed effects (SE: %s):\n", s$se_label))
+}
+
+# A fit's `survey` as the native summary, compare_fits and contrast_test take
+# it, NULL on a fit without survey weights.
+.survey_arg <- function(object) {
+  s <- object$survey
+  if (is.null(s)) return(NULL)
+  # A fit saved before `weights` and `conditional` has neither: the summary
+  # then prints no Weights line.
+  list(n_groups = as.double(unname(s$n_groups)), levels = as.character(s$levels),
+       sum_weights = as.double(s$sum_weights), scaling = s$scaling,
+       vcov = as.double(t(s$vcov)), names = rownames(s$vcov),
+       estimate = unname(as.double(s$estimate)), variance = unname(as.logical(s$variance)),
+       weights = s$weights, conditional = s$conditional)
 }
 
 # The number of observations, with each grouping and its level count (the
@@ -49,7 +73,7 @@ print.fastglmm <- function(x, digits = max(3L, getOption("digits") - 3L), ...) {
     print(VarCorr(x), digits = digits)
   }
   .obs_line(x$nobs, s$groups)
-  cat("Fixed effects:\n")
+  .fixed_title(s)
   print.default(format(x$beta, digits = digits), print.gap = 2L, quote = FALSE)
   if (!x$converged) cat("Warning: fit did not converge\n")
   if (x$singular) cat("boundary (singular) fit: see help('isSingular')\n")
@@ -99,6 +123,12 @@ print.fastglmm <- function(x, digits = max(3L, getOption("digits") - 3L), ...) {
 #' fit saved by a version that did not keep its training data. [r2()] and
 #' [icc()] give all four values.
 #'
+#' A survey-weighted fit (`survey_weights`) shows no R-squared: the line
+#' gives the adjusted ICC alone (`Adjusted ICC: 0.498`) where [icc()] gives
+#' it, that is on a Gaussian or binomial model with a random intercept and no
+#' random slope, and the next line says `R2 is not shown on survey-weighted
+#' fits`.
+#'
 #' On a weighted fit, the lines before `Optimizer evaluations` give the
 #' weight power when it was estimated (`Weight power: 0.734 (estimated)`) or
 #' fixed at a value other than 1; an estimate outside `[-1, 2]`, the range the
@@ -109,17 +139,31 @@ print.fastglmm <- function(x, digits = max(3L, getOption("digits") - 3L), ...) {
 #' estimated it by REML). A robust fit's footnote names CR2 (with its
 #' grouping factor) or HC2 and its df.
 #'
+#' A survey fit (`survey_weights`) prints the line `Survey-weighted fit
+#' (pseudo-likelihood), 3 levels` (with its number of levels) under the title,
+#' then a line naming each level's weight column and its grouping,
+#' `Weights: w1 (rows), w2 (class), w3 (school)`, followed by `, conditional`
+#' when `cWeights = TRUE` and by `, rows scaled to class size` or `, rows
+#' scaled to effective size` under `survey_scaling` (both lines in `print()`
+#' too), z tests
+#' in a coefficient table titled `Fixed effects (SE: sandwich (CR1)):`, a
+#' `Std.Error` column of the variances in the random-effects table, and its
+#' pseudo-log-likelihood as the only criterion (`logLik`), with no AIC or BIC.
+#'
 #' @param object a [fastglmm] fit.
 #' @param ... unused.
 #' @return An object of class `"summary.fastglmm"` with `method` (the
-#'   title), `ml_note` (the ML note, `NULL` when there is none), `groups`
+#'   title), `ml_note` (the ML note, `NULL` when there is none), `survey_header`,
+#'   `weights_line` and `se_label` (a survey fit's two lines and SE name, `NULL`
+#'   on other fits), `groups`
 #'   (the groupings' `names` and their `levels` counts), `coefficients`
 #'   (`Estimate`, `Std. Error`, `df` on a Gaussian mixed model, then
 #'   `t value` and `Pr(>|t|)`, or `z value` and `Pr(>|z|)`), `criterion`,
 #'   `scaled_residuals` (`NULL` when the fit did not converge),
 #'   `corr_fixed` (`NULL` when there is one coefficient) and `effect_sizes`
 #'   (the named values `marginal_r2`, `conditional_r2` and `adjusted_icc` of
-#'   the R-squared line, `NULL` when it is left out or points to [r2()]) and
+#'   the R-squared line, `adjusted_icc` alone on a survey-weighted fit, `NULL`
+#'   when it is left out or points to [r2()]) and
 #'   `r2_need_refit` (`TRUE` when it points to [r2()] and [icc()]) and
 #'   `weight_power_lines` (the weight power's lines, empty when there are
 #'   none).
@@ -141,7 +185,8 @@ summary.fastglmm <- function(object, ...) {
   if (!is.null(corr_fixed)) dimnames(corr_fixed) <- dimnames(object$vcov)
   effect_sizes <- c(marginal_r2 = s$r2_marginal, conditional_r2 = s$r2_conditional,
                     adjusted_icc = s$icc_adjusted)
-  if (length(effect_sizes) != 3L || !all(is.finite(effect_sizes))) effect_sizes <- NULL
+  # A survey fit has no R-squared, so its values are the adjusted ICC or none.
+  if (!length(effect_sizes) || !all(is.finite(effect_sizes))) effect_sizes <- NULL
   criterion <- unlist(s$criterion)
   # A fit without estimates has a NaN df.resid; NA, as glance() reports it.
   criterion[names(criterion) == "df.resid" & is.nan(criterion)] <- NA_real_
@@ -149,6 +194,9 @@ summary.fastglmm <- function(object, ...) {
     object = object,
     method = s$method,
     ml_note = s$ml_note,
+    survey_header = s$survey_header,
+    weights_line = s$weights_line,
+    se_label = s$se_label,
     groups = s$groups,
     coefficients = coefficients,
     criterion = criterion,
@@ -160,6 +208,7 @@ summary.fastglmm <- function(object, ...) {
     sigma = s$sigma,
     random_effects = s$random_effects,
     residual_variance = s$residual_variance,
+    residual_variance_se = s$residual_variance_se,
     dispersion_label = s$dispersion_label,
     weight_power_lines = as.character(s$weight_power_lines),
     footnote = s$footnote
@@ -195,7 +244,7 @@ summary.fastglmm <- function(object, ...) {
       n_eval = object$n_eval, converged = isTRUE(object$converged),
       singular = isTRUE(object$singular),
       rss = object$rss %||% NaN, r_squared = object$r_squared %||% NaN,
-      adj_r_squared = object$adj_r_squared %||% NaN),
+      adj_r_squared = object$adj_r_squared %||% NaN, survey = .survey_arg(object)),
     effect_sizes = effect_sizes, need_refit = need_refit))
 }
 
@@ -206,11 +255,12 @@ summary.fastglmm <- function(object, ...) {
 .varcorr_of_summary <- function(x) {
   out <- lapply(x$random_effects, function(b) {
     structure(list(), stddev = stats::setNames(b$stddev, b$terms),
-              correlation = b$corr, term_index = b$term_index)
+              correlation = b$corr, term_index = b$term_index, variance_se = b$variance_se)
   })
   names(out) <- vapply(x$random_effects, `[[`, character(1), "group")
   structure(out, class = "VarCorr.fastglmm",
-            sc = if (is.null(x$residual_variance)) NA_real_ else sqrt(x$residual_variance))
+            sc = if (is.null(x$residual_variance)) NA_real_ else sqrt(x$residual_variance),
+            sc_variance_se = x$residual_variance_se)
 }
 
 #' @export
@@ -245,12 +295,15 @@ print.summary.fastglmm <- function(x,
   e <- x$effect_sizes
   if (isTRUE(x$r2_need_refit)) {
     cat("R2 and ICC need a refit of the null model: call r2(fit) and icc(fit)\n")
+  } else if (!is.null(x$survey_header)) {
+    if (!is.null(e)) cat(sprintf("Adjusted ICC: %.3f\n", e[["adjusted_icc"]]))
+    cat("R2 is not shown on survey-weighted fits\n")
   } else if (!is.null(e)) {
     cat(sprintf("Marginal R2: %.3f, conditional R2: %.3f, adjusted ICC: %.3f\n",
                 e[["marginal_r2"]], e[["conditional_r2"]], e[["adjusted_icc"]]))
   }
   cat("\n")
-  cat("Fixed effects:\n")
+  .fixed_title(x)
   # printCoefmat prints a lone NaN p-value (an infinite statistic) as "NaN";
   # it is printed "NA", as the Python port prints it.
   cf <- x$coefficients
@@ -400,7 +453,10 @@ print.VarCorr.fastglmm <- function(x,
                                                 getOption("digits") - 3L),
                                    variance = FALSE,
                                    ...) {
-  cols <- c("Groups", "Name", if (variance) "Variance", "Std.Dev.", "Corr")
+  # A survey fit's summary carries the standard errors of its variances.
+  has_se <- variance && any(vapply(x, function(b) !is.null(attr(b, "variance_se")), NA))
+  cols <- c("Groups", "Name", if (variance) "Variance", if (has_se) "Std.Error", "Std.Dev.",
+            "Corr")
   cells <- list()
   for (g in seq_along(x)) {
     sd <- attr(x[[g]], "stddev")
@@ -423,6 +479,7 @@ print.VarCorr.fastglmm <- function(x,
       }
       row <- c(if (i == 1L) names(x)[g] else "", names(sd)[i])
       if (variance) row <- c(row, format(sd[i]^2, digits = digits))
+      if (has_se) row <- c(row, format(attr(x[[g]], "variance_se")[i], digits = digits))
       row <- c(row, format(sd[i], digits = digits), corr_cells)
       cells[[length(cells) + 1L]] <- row
     }
@@ -431,6 +488,7 @@ print.VarCorr.fastglmm <- function(x,
   if (!is.null(sc) && is.finite(sc)) {
     row <- c("Residual", "")
     if (variance) row <- c(row, format(sc^2, digits = digits))
+    if (has_se) row <- c(row, format(attr(x, "sc_variance_se") %||% NA_real_, digits = digits))
     row <- c(row, format(sc, digits = digits), "")
     cells[[length(cells) + 1L]] <- row
   }
@@ -572,7 +630,8 @@ model.frame.fastglmm <- function(formula, ...) formula$frame
 #' limit. An undetermined bound is `NA`. A random-slope column far from zero
 #' can leave poor or undetermined bounds on the rows of its own random-effect
 #' block; centering the column avoids this. A GLMM, a model without random
-#' effects, and a design with an aliased column are refused with an error. The
+#' effects, a design with an aliased column, and a survey fit
+#' (`survey_weights`) are refused with an error. The
 #' Python port's `Fit.profile_confint()` computes the same intervals.
 #'
 #' `method = "boot"` is not available: bootstrap intervals need refitting
@@ -771,6 +830,9 @@ ranef.fastglmm <- function(object, condVar = TRUE, ...) {
       cv <- as.double(b$condvar %||% double())
       if (length(cv)) {
         attr(re, "postVar") <- .post_var(cv, q, n)
+      } else if (asked && n && !is.null(object$survey)) {
+        stop("a survey-weighted fit has no conditional variances; use condVar = FALSE ",
+             "for the modes alone.", call. = FALSE)
       } else if (asked && n) {
         stop("this fit has no conditional variances: it was fitted with condvar = FALSE, ",
              "or its random effects were fitted on a layout that does not form them (an ",
@@ -988,7 +1050,8 @@ simulate.fastglmm <- function(object, nsim = 1, seed = NULL, ...) {
   cols <- .marshal(frame, setdiff(read$used, names(kept)), read$numeric_only)
   list(formula = object$formula, numeric = cols$numeric, factors = c(kept, cols$factors),
        family = object$family_name, link = object$link,
-       weights = .optional(frame[["(weights)"]]), offset = .optional(frame[["(offset)"]]))
+       weights = .optional(frame[["(weights)"]]), offset = .optional(frame[["(offset)"]]),
+       survey_levels = .survey_levels(frame))
 }
 
 # The fit's numbers as the native predict, simulate and effect_sizes take
@@ -1089,18 +1152,30 @@ coef.fastglmm <- function(object, ...) {
 #' [compare()], which fits both models by ML, or fit both models with
 #' `REML = FALSE`; an ML fit returns the ML log-likelihood, with `REML = FALSE`.
 #'
+#' A survey fit (`survey_weights`) returns its pseudo-log-likelihood, which
+#' prints as `'pseudo log Lik.'`.
+#'
 #' @param object a [fastglmm] fit.
 #' @param ... unused.
-#' @return A `"logLik"` object with `df`, `nobs` and `REML` attributes. `NaN`
-#'   wherever the fit failed, matching `$loglik`.
+#' @return A `"logLik"` object with `df`, `nobs` and `REML` attributes (also of
+#'   class `"fastglmm_pseudo_logLik"` on a survey fit). `NaN` wherever the fit
+#'   failed, matching `$loglik`.
 #' @export
 logLik.fastglmm <- function(object, ...) {
   val <- object$loglik
   attr(val, "df") <- object$df
   attr(val, "nobs") <- object$nobs
   attr(val, "REML") <- object$reml
-  class(val) <- "logLik"
+  # A survey fit's is a pseudo-log-likelihood, and prints as one.
+  class(val) <- c(if (!is.null(object$survey)) "fastglmm_pseudo_logLik", "logLik")
   val
+}
+
+#' @export
+print.fastglmm_pseudo_logLik <- function(x, digits = getOption("digits"), ...) {
+  cat("'pseudo log Lik.' ", paste(format(c(x), digits = digits), collapse = ", "),
+      " (df=", format(attr(x, "df")), ")\n", sep = "")
+  invisible(x)
 }
 
 #' Deviance of a fastglmm fit
@@ -1117,6 +1192,9 @@ logLik.fastglmm <- function(object, ...) {
 #' `weight_power`. On a GLM, a GLMM and OLS this is not `glance()$deviance`, which
 #' is `-2 * logLik`, and never `$deviance`, the optimizer criterion.
 #'
+#' On a survey fit (`survey_weights`) the value is `NA`, as for [AIC()][AIC.fastglmm]:
+#' the fit maximizes a pseudo-likelihood, which has no deviance.
+#'
 #' @param object a [fastglmm] fit.
 #' @param REML `NULL` (the default), `TRUE` or `FALSE`; read only on a
 #'   Gaussian mixed model fitted by REML, where `TRUE` and `FALSE` are refused:
@@ -1131,6 +1209,7 @@ deviance.fastglmm <- function(object, REML = NULL, ...) {
   if (!(is.null(REML) || (is.logical(REML) && length(REML) == 1L && !is.na(REML)))) {
     stop(sprintf("REML must be NULL, TRUE or FALSE, got %s", .arg_repr(REML)), call. = FALSE)
   }
+  if (!is.null(object$survey)) return(NA_real_)
   if (identical(object$family_name, "gaussian") && length(object$re_group_names) > 0L) {
     if (isTRUE(object$reml) && !is.null(REML)) {
       stop("deviance(REML = ", REML, ") is not available on a REML fit: the ML deviance at ",
@@ -1161,6 +1240,9 @@ deviance.fastglmm <- function(object, REML = NULL, ...) {
 #' and `log(nobs)` for BIC. On a REML fit (a Gaussian mixed model fitted by
 #' REML, or an OLS fit made with `REML = TRUE`) the value is built on the REML
 #' log-likelihood, as lme4's `AIC()` on a REML fit.
+#'
+#' On a survey fit (`survey_weights`) the value is `NA`, in the table too: a
+#' pseudo-likelihood has no information criterion.
 #'
 #' On several fits, the `stats` table (`df` and `AIC` or `BIC`), except for the
 #' two comparisons that are always wrong, which stop with an error:
@@ -1199,14 +1281,28 @@ deviance.fastglmm <- function(object, REML = NULL, ...) {
 #' @export
 AIC.fastglmm <- function(object, ..., k = 2) {
   .check_ic_fits(list(object, ...), as.list(substitute(list(object, ...)))[-1L], "AIC")
-  NextMethod()
+  value <- NextMethod()
+  .survey_ic_na(list(object, ...), value, "AIC")
 }
 
 #' @rdname AIC.fastglmm
 #' @export
 BIC.fastglmm <- function(object, ...) {
   .check_ic_fits(list(object, ...), as.list(substitute(list(object, ...)))[-1L], "BIC")
-  NextMethod()
+  value <- NextMethod()
+  .survey_ic_na(list(object, ...), value, "BIC")
+}
+
+# `value`, AIC() or BIC() of `fits`, with NA for each survey fit: a
+# pseudo-likelihood has no information criterion.
+.survey_ic_na <- function(fits, value, what) {
+  survey <- vapply(fits, function(f) is.list(f) && !is.null(f$survey), NA)
+  if (is.data.frame(value)) {
+    value[[what]][survey] <- NA_real_
+  } else if (survey[1L]) {
+    value <- NA_real_
+  }
+  value
 }
 
 # Stops on the two comparisons AIC()/BIC() refuse. `exprs` are the call's
@@ -1319,7 +1415,9 @@ tidy.fastglmm <- function(x, ...) {
 #' rows or a degenerate design, and a GLMM that did not converge) and `REML`. AIC/BIC are returned on REML fits
 #' too: computing a number somebody asked for is not printing one they did
 #' not, and the `REML` column says what it is. A REML AIC is comparable only
-#' across models with identical fixed effects.
+#' across models with identical fixed effects. On a survey fit
+#' (`survey_weights`) AIC and BIC are `NA`, as from [AIC()][AIC.fastglmm]: a
+#' pseudo-likelihood has no AIC.
 #'
 #' @param x a [fastglmm] fit.
 #' @param ... unused.
@@ -1327,6 +1425,7 @@ tidy.fastglmm <- function(x, ...) {
 #' @export
 glance.fastglmm <- function(x, ...) {
   ic <- .ml_criteria(x)
+  if (!is.null(x$survey)) ic$AIC <- ic$BIC <- NA_real_
   data.frame(
     nobs = x$nobs,
     logLik = x$loglik,

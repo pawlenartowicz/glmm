@@ -4,6 +4,7 @@ import warnings
 import numpy as np
 import pandas as pd
 import pytest
+from bands import assert_dev_close
 
 import glmm
 
@@ -105,19 +106,57 @@ def test_quasi_dispersion_on_mixed_binomial_is_stored():
 
 
 def test_agq_fallback_is_stored_and_printed():
-    # A binomial model with two grouping factors: mixed, but outside what AGQ covers.
-    data = dict(MIXED, y=[float(y > 0) for y in MIXED["y"]], h=[f"h{i % 4}" for i in range(20)])
-    with pytest.warns(glmm.AgqFallbackWarning) as caught:
-        m = glmm.fit(data, "y ~ x + (1 | g) + (1 | h)", "binomial", nagq=3)
+    # A binomial model with four random effects per group: one more than AGQ covers.
+    data = dict(
+        MIXED,
+        y=[float(y > 0) for y in MIXED["y"]],
+        x2=[(x / 10.0) ** 2 for x in _X],
+        x3=[math.sin(x) for x in _X],
+    )
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        m = glmm.fit(data, "y ~ x + (1 + x + x2 + x3 | g)", "binomial", nagq=3)
     entry = only(m, "agq_fallback")
     assert entry["message"] == (
-        "nagq=3 works only for binomial, Poisson, negative-binomial or Gamma models whose "
-        "random effects are in one grouping factor, with at most 3 random effects in it. "
-        "This model was fitted without adaptive quadrature."
+        "nagq=3 works only for binomial, Poisson, negative-binomial or Gamma models with at "
+        "most 3 random effects in their grouping factor. This model was fitted without "
+        "adaptive quadrature."
     )
-    assert printed(entry) in [str(w.message) for w in caught]
-    assert [w["kind"] for w in m.warnings] == ["agq_fallback"]
+    assert printed(entry) in [
+        str(w.message) for w in caught if w.category is glmm.AgqFallbackWarning
+    ]
     assert m.nagq == 1
+
+
+@pytest.mark.parametrize("re", ["(1 | g) + (1 | h)", "(1 | g/h)"])
+def test_nagq_on_two_groupings_is_refused(re):
+    data = dict(MIXED, y=[float(y > 0) for y in MIXED["y"]], h=[f"h{i % 4}" for i in range(20)])
+    with pytest.raises(ValueError) as caught:
+        glmm.fit(data, f"y ~ x + {re}", "binomial", nagq=3)
+    assert str(caught.value) == (
+        "nagq=3 needs a single grouping factor (no crossed or nested extra groupings); use "
+        "nagq=1, the Laplace approximation."
+    )
+    assert caught.value.code == "invalid_argument"
+
+
+def test_weight_power_not_estimated_is_stored_and_printed():
+    # Two crossed groupings, 20 rows, weights not all equal: with one grouping
+    # factor this call would estimate the weight power.
+    data = dict(MIXED_PAIRS, h=[f"h{i % 4}" for i in range(20)])
+    weights = [1.0 + i % 3 for i in range(20)]
+    with pytest.warns(glmm.WeightPowerNotEstimatedWarning) as caught:
+        m = glmm.fit(data, "y ~ x + (1 | g) + (1 | h)", weights=weights)
+    entry = only(m, "weight_power_not_estimated")
+    assert (entry["tier"], entry["title"]) == ("note", "Weights used as given")
+    assert entry["message"] == (
+        "The weights are used as given: the weight power is estimated only on models with "
+        "one grouping factor."
+    )
+    assert printed(entry) in [
+        str(w.message) for w in caught if w.category is glmm.WeightPowerNotEstimatedWarning
+    ]
+    assert m.weight_power == 1
 
 
 @pytest.mark.parametrize(
@@ -299,7 +338,7 @@ def test_reciprocal_link_glmm_fits_a_response_far_out_of_scale():
         )
     assert m.converged and small.converged
     want = small.loglik - len(y) * math.log(1e80)
-    assert abs(m.loglik - want) < 1e-6 * abs(want)
+    assert_dev_close(-2 * m.loglik, -2 * want)
 
 
 def test_all_zero_binomial_is_constant_response_not_separation():

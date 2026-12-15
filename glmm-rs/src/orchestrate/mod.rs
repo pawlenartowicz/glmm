@@ -13,7 +13,7 @@
 //! numbering. [`run_fit`] fits one formula; [`run_compare`] fits
 //! two on the same rows and compares them; [`run_model_matrix`] returns a
 //! formula's fixed-effects design without fitting; [`term_labels`] reads a
-//! formula's fixed-term labels; [`contrast_test`] tests `Lβ = 0` on what a
+//! formula's fixed-term labels; [`contrast_test`] tests `Lβ = h` on what a
 //! port stored of one fit, and [`pairwise`] compares a factor's levels on it;
 //! [`profile_intervals`] computes a fit's profile-likelihood intervals on its
 //! training columns, and [`profile_names`] names their rows.
@@ -31,14 +31,14 @@ pub use design::{
 };
 pub use fit::{
     compare_options, run_compare, run_fit, term_columns, CompareResult, DesignSummary, DfMethod,
-    FitResult, NoteInfo, RanefBlock, TermColumns, TermTableError, DEFAULT_NSIM, DEFAULT_SEED,
-    MAX_NSIM,
+    FitResult, NoteInfo, RanefBlock, SurveyRecord, TermColumns, TermTableError, DEFAULT_NSIM,
+    DEFAULT_SEED, MAX_NSIM,
 };
 pub use predict::{predict, predict_columns, simulate, PredictResult};
 pub use stored::{
     confint, contrast_test, effect_sizes, pairwise, pairwise_columns, pairwise_confint,
-    profile_intervals, profile_names, CondvarCrossRecord, PairwiseColumns, ProfileResult,
-    RobustRecord, SatterthwaiteRecord, StoredParts,
+    profile_intervals, profile_names, CondvarCrossRecord, EffectSizes, PairwiseColumns,
+    ProfileResult, RobustRecord, SatterthwaiteRecord, StoredParts,
 };
 
 /// The largest `q_p` adaptive quadrature takes, which the ports' `agq_fallback`
@@ -85,6 +85,10 @@ pub struct PortError {
     /// warm start ([`FitError::OptionValue`], [`FitError::Start`]), not the
     /// model or the data.
     pub argument: bool,
+    /// Whether the error is the refusal of `nagq > 1` on a model with more
+    /// than one grouping factor, which each port words with its own spelling
+    /// of the argument.
+    pub agq_extra_groupings: bool,
 }
 
 impl PortError {
@@ -125,6 +129,7 @@ impl From<&ErrorMessage> for PortError {
             digits: m.digits(),
             column: m.column_at(),
             argument: false,
+            agq_extra_groupings: false,
         }
     }
 }
@@ -137,6 +142,7 @@ impl From<String> for PortError {
             digits: None,
             column: None,
             argument: false,
+            agq_extra_groupings: false,
         }
     }
 }
@@ -335,6 +341,7 @@ pub fn choice_tags(choice: &TestChoice) -> (&'static str, &'static str) {
         ChoiceReason::NegativeBinomialMixed => "negative_binomial_mixed",
         ChoiceReason::OtherMixed => "other_mixed",
         ChoiceReason::NoRandomEffects => "no_random_effects",
+        ChoiceReason::SurveyFit => "survey_fit",
     };
     (kind_tag(choice.test), reason)
 }

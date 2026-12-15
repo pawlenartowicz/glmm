@@ -20,6 +20,7 @@
 //! against frozen `profile` references, within their `oracle_support::tol`
 //! bands.
 
+use std::f64::consts::SQRT_2;
 use std::mem::discriminant;
 
 // For `tol` alone; the rest of the module serves the oracle tiers.
@@ -39,6 +40,7 @@ use glmm::{
     BinomialLink, Dispersion, Family, Fit, FitOptions, GammaLink, InverseGaussianLink, Note,
     PoissonLink, WaldSe,
 };
+use oracle_support::class::{assert_dev_close, assert_exact, watch, EXACT_REL, SE_FRAC};
 use oracle_support::tol;
 
 // ── The formula nesting check ───────────────────────────────────────────────
@@ -658,12 +660,11 @@ fn a_binomial_or_poisson_glmm_at_zero_variance_has_the_glm_log_likelihood() {
         let glm = side(&format!("{y} ~ x"), &d, family, None);
         let glmm = side(&format!("{y} ~ x + (1 | g)"), &d, family, None);
         assert_eq!(varcorr_blocks(glmm.fit()), vec![vec![0.0]], "{y}: θ̂ = 0");
-        let gap = (glmm.fit().loglik() - glm.fit().loglik()).abs();
-        assert!(
-            gap <= 1e-10 * glm.fit().loglik().abs(),
-            "{y}: GLMM {} against GLM {}",
-            glmm.fit().loglik(),
-            glm.fit().loglik()
+        // Two searched fits of one objective: DEVIANCE, two-sided.
+        assert_dev_close(
+            -2.0 * glmm.fit().loglik(),
+            -2.0 * glm.fit().loglik(),
+            &format!("{y}: GLMM against GLM"),
         );
         let t = lr(&cmp(&glm, &glmm).unwrap()).clone();
         assert_eq!((t.statistic, t.p_value), (0.0, 1.0), "{y}");
@@ -911,11 +912,10 @@ fn term_f(fit: &Fit, columns: &[String], names: &[&str]) -> f64 {
     fit.contrast_f(&l, names.len()).unwrap().f
 }
 
+/// The same quantity by two routes: EXACT.
+#[track_caller]
 fn assert_close(got: f64, want: f64, what: &str) {
-    assert!(
-        (got - want).abs() <= 1e-9 * want.abs(),
-        "{what}: {got} against {want}"
-    );
+    assert_exact(&[got], &[want], 1.0, what);
 }
 
 #[test]
@@ -1602,13 +1602,14 @@ fn partial_eta2_matches_the_frozen_ols_reference() {
     let m = side(FIXED, &sim_factorial(), Family::Gaussian, None);
     let t = term_table(&m, options(SsType::Type3)).unwrap();
     assert_eq!(labels(&t), want.map(|(label, _)| label));
+    // Both sides are closed forms; the Type III matrix carries
+    // `tol::ZAPSMALL_REL` twice through F, and η² at most F's relative error.
+    let band = EXACT_REL + 2.0 * tol::ZAPSMALL_REL;
     for (row, (label, eta2)) in t.fixed.iter().zip(want) {
         let got = row.eta2_partial();
         let rel = ((got - eta2) / eta2).abs();
-        assert!(
-            rel <= tol::ETA2_REL,
-            "{label}: {got} against {eta2}, rel {rel:e}"
-        );
+        watch("EXACT", rel / band);
+        assert!(rel <= band, "{label}: {got} against {eta2}, rel {rel:e}");
     }
 }
 
@@ -1640,12 +1641,11 @@ fn r2_and_icc_match_the_frozen_cake_reference() {
     let r2 = fit.r2(&lo.data(), lo.spec()).unwrap();
     let icc = fit.icc(&lo.data(), lo.spec()).unwrap();
     let got = [r2.marginal, r2.conditional, icc.adjusted, icc.unadjusted];
+    let band = tol::r2_icc_band(&lo.x, lo.n, fit.beta(), fit.se());
     for (got, (what, want)) in got.into_iter().zip(want) {
         let rel = ((got - want) / want).abs();
-        assert!(
-            rel <= tol::R2_ICC_REL,
-            "{what}: {got} against {want}, rel {rel:e}"
-        );
+        watch("SEARCH_NO_SE", rel / band);
+        assert!(rel <= band, "{what}: {got} against {want}, rel {rel:e}");
     }
 }
 
@@ -1653,6 +1653,9 @@ fn r2_and_icc_match_the_frozen_cake_reference() {
 /// `y ~ g * h + x` on `sim_factorial` (OLS, df 113), against emmeans'
 /// `confint(pairs(emmeans(m, ~ g)), adjust = ..)`. Each bound's difference is
 /// measured in units of emmeans' interval width, as gate 1 reads intervals.
+/// Both sides are closed forms, so EXACT. A Tukey bound is `est ± q·SE/√2`
+/// with `q` R's `qtukey`, so its error [`tol::QTUKEY_ABS`] moves the bound by
+/// `QTUKEY_ABS·SE/√2`.
 #[test]
 fn pairwise_intervals_match_the_frozen_ols_reference() {
     // `confint` of `posthoc_ci_ols_sim_factorial`
@@ -1690,10 +1693,15 @@ fn pairwise_intervals_match_the_frozen_ols_reference() {
         for ((row, iv), &&(_, contrast, lower, upper)) in pw.rows.iter().zip(&ci.rows).zip(&rows) {
             assert_eq!(row.contrast, contrast);
             let width = upper - lower;
+            let band = match adjust {
+                Adjust::Tukey => EXACT_REL + tol::QTUKEY_ABS * row.se / (SQRT_2 * width),
+                _ => EXACT_REL,
+            };
             for (got, want) in [(iv.lower, lower), (iv.upper, upper)] {
                 let d = ((got - want) / width).abs();
+                watch("EXACT", d / band);
                 assert!(
-                    d <= tol::CONFINT_REL,
+                    d <= band,
                     "{adjust:?} {contrast}: {got} against {want}, |diff|/width {d:e}"
                 );
             }
@@ -1705,9 +1713,10 @@ fn pairwise_intervals_match_the_frozen_ols_reference() {
 /// `yield ~ 1 + Variety + nitro + (1 | Block/Variety)` on `Oats`, against
 /// emmeans' `pairs(emmeans(m, ~ Variety, lmer.df = "satterthwaite"),
 /// adjust = "none")`, in the bands of the posthoc gate: the estimate within
-/// `BETA_REL` of its SE, the SE within `SE_REL`, the df within
-/// `DF_E2E_REL`, the t within `BETA_REL + SE_REL` of `max(1, |t|)`, and the
-/// p-value within `SATT_P_REL`.
+/// `SE_FRAC` of its SE, the SE within `SE_REL`, the df within
+/// `DF_E2E_REL`, the t within `tol::t_rel(SE_REL)` of `max(1, |t|)`, and the
+/// p-value within the t and df intervals carried through the tail
+/// ([`tol::p_interval`]).
 #[test]
 fn pairwise_matches_the_frozen_oats_reference() {
     // `contrasts` of `posthoc_oats` (validation/goldens/inference/posthoc/;
@@ -1754,7 +1763,7 @@ fn pairwise_matches_the_frozen_oats_reference() {
     for (row, (contrast, est, se, df, t, p)) in pw.rows.iter().zip(want) {
         assert_eq!(row.contrast, contrast);
         let checks = [
-            ("estimate", row.estimate, est, se, tol::BETA_REL),
+            ("estimate", row.estimate, est, se, SE_FRAC),
             ("SE", row.se, se, se, tol::SE_REL),
             ("df", row.df, df, df, tol::DF_E2E_REL),
             (
@@ -1762,17 +1771,34 @@ fn pairwise_matches_the_frozen_oats_reference() {
                 row.statistic,
                 t,
                 t.abs().max(1.0),
-                tol::BETA_REL + tol::SE_REL,
+                tol::t_rel(tol::SE_REL),
             ),
-            ("p", row.p_value, p, p, tol::SATT_P_REL),
         ];
         for (what, got, want, scale, band) in checks {
             let d = ((got - want) / scale).abs();
+            watch(
+                if what == "estimate" {
+                    "SEARCH_SE"
+                } else {
+                    "SEARCH_NO_SE"
+                },
+                d / band,
+            );
             assert!(
                 d <= band,
                 "{contrast} {what}: {got} against {want}, |diff|/{scale} {d:e}"
             );
         }
+        let dt = tol::t_rel(tol::SE_REL) * t.abs().max(1.0);
+        let abs_t = ((t.abs() - dt).max(0.0), t.abs() + dt);
+        let band = tol::p_interval(tol::Tail::T, abs_t, tol::df_interval(df));
+        let d = (row.p_value - p).abs() / tol::side(row.p_value, p, band);
+        watch("SEARCH_NO_SE", d);
+        assert!(
+            d <= 1.0,
+            "{contrast} p: {} against {p}, outside {band:?}",
+            row.p_value
+        );
     }
 }
 
@@ -1800,6 +1826,7 @@ fn profile_rows_match(m: &Model, want: &[(ProfileParam, f64, f64)]) {
                 assert_eq!(got, 0.0, "{:?} {side}", row.param);
             }
             let d = ((got - want) / width).abs();
+            watch("SEARCH_NO_SE", d / tol::PROFILE_CI_REL);
             assert!(
                 d <= tol::PROFILE_CI_REL,
                 "{:?} {side}: {got} against {want}, |diff|/width {d:e}",

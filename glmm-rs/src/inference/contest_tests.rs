@@ -4,21 +4,11 @@
 //! `validation/goldens/inference/lmertest/`.
 
 use super::{contest_1d, contest_md, fstat_ddf, Contest1D, ContestInputs};
+use crate::fit::common_tests::assert_exact;
 use crate::inference::test_refs::{entries, load, Kind};
 use faer::Mat;
 use serde_json::Value;
 
-/// `contest_rel` in `validation/grid/tol.R` (`TOL_INFERENCE`, fit-free):
-/// `contest_1d`'s estimate, standard error, df and t, and the `fstat_ddf` case
-/// table. Change together.
-const CONTEST_REL: f64 = 1e-12;
-/// `contest_p_rel` in `validation/grid/tol.R` (`TOL_INFERENCE`, fit-free):
-/// `contest_1d`'s p, which carries the t and df errors through the tail. A
-/// frozen p of exactly 0 is compared exactly. Change together.
-const CONTEST_P_REL: f64 = 8e-12;
-/// `contest_md_rel` in `validation/grid/tol.R` (`TOL_INFERENCE`, fit-free):
-/// `contest_md`'s F, DenDF and p. Change together.
-const CONTEST_MD_REL: f64 = 1e-10;
 /// The smallest relative eigen-gap of `L C Lᵀ` a frozen multi-direction case
 /// may have; the band assumes it.
 const MIN_REL_GAP: f64 = 1e-4;
@@ -83,17 +73,6 @@ impl Inputs {
     }
 }
 
-/// `|got − want| ≤ band·|want|`; equal values pass. A frozen 0 (a p that
-/// underflowed) therefore passes only on an exact 0.
-fn assert_rel(got: f64, want: f64, band: f64, what: &str) {
-    let err = (got - want).abs();
-    assert!(
-        got == want || err <= band * want.abs(),
-        "{what}: got {got:e}, lmerTest {want:e}, relative error {:e} > {band:e}",
-        err / want.abs()
-    );
-}
-
 /// The per-coefficient lmertest references (manifest
 /// `proposal_dependent: false`), read whole with their manifest entry. The
 /// per-term references (`proposal_dependent: true`) carry another layout and
@@ -141,24 +120,26 @@ fn fstat_ddf_case_table() {
         let what = format!("{name} fstat_ddf {}", case["case"]);
         let nu = vector(&case["nu"], &what);
         let got = fstat_ddf(&nu, num(&case["tol"], &what));
-        assert_rel(got, num(&case["ddf"], &what), CONTEST_REL, &what);
+        assert_exact(&[got], &[num(&case["ddf"], &what)], 1.0, &what);
     }
     assert_eq!(cases.len(), 5, "{name}: the five lmerTest cases");
 }
 
-/// `contest_1d`'s five outputs against the frozen fields of `want`.
+/// `contest_1d`'s five outputs against the frozen fields of `want`. Fed the
+/// same inputs, lmerTest and the crate run the same arithmetic. A frozen p of
+/// exactly 0 (an underflow) passes only on an exact 0.
 fn check_1d(got: Contest1D, want: &Value, index: Option<usize>, what: &str) {
-    for (name, value, band) in [
-        ("estimate", got.estimate, CONTEST_REL),
-        ("std_error", got.std_error, CONTEST_REL),
-        ("df", got.df, CONTEST_REL),
-        ("t_value", got.t_value, CONTEST_REL),
-        ("p_value", got.p_value, CONTEST_P_REL),
+    for (name, value) in [
+        ("estimate", got.estimate),
+        ("std_error", got.std_error),
+        ("df", got.df),
+        ("t_value", got.t_value),
+        ("p_value", got.p_value),
     ] {
         let what = format!("{what} {name}");
         let frozen = field(want, name, &what);
         let frozen = index.map_or(frozen, |i| &frozen[i]);
-        assert_rel(value, num(frozen, &what), band, &what);
+        assert_exact(&[value], &[num(frozen, &what)], 1.0, &what);
     }
 }
 
@@ -207,23 +188,15 @@ fn check_md(inputs: &Inputs, l: &Mat<f64>, case: &Value, what: &str) {
         let gap = num(&case["min_rel_gap"], what);
         assert!(gap >= MIN_REL_GAP, "{what}: frozen with gap {gap:e}");
     }
-    assert_rel(
-        got.f_value,
-        num(&case["F"], what),
-        CONTEST_MD_REL,
-        &format!("{what} F"),
-    );
-    assert_rel(
-        got.den_df,
-        num(&case["DenDF"], what),
-        CONTEST_MD_REL,
-        &format!("{what} DenDF"),
-    );
-    assert_rel(
-        got.p_value,
-        num(&case["p_value"], what),
-        CONTEST_MD_REL,
-        &format!("{what} p"),
+    assert_exact(
+        &[got.f_value, got.den_df, got.p_value],
+        &[
+            num(&case["F"], what),
+            num(&case["DenDF"], what),
+            num(&case["p_value"], what),
+        ],
+        1.0,
+        &format!("{what} F, DenDF, p"),
     );
 }
 
@@ -336,7 +309,10 @@ fn contest_1d_scaled_l_same_df() {
     let scaled: Vec<f64> = l.iter().map(|x| 1e3 * x).collect();
     let base = contest_1d(&inputs.view(), &l);
     let got = contest_1d(&inputs.view(), &scaled);
-    assert_rel(got.df, base.df, CONTEST_REL, "df");
-    assert_rel(got.t_value, base.t_value, CONTEST_REL, "t");
-    assert_rel(got.p_value, base.p_value, CONTEST_REL, "p");
+    assert_exact(
+        &[got.df, got.t_value, got.p_value],
+        &[base.df, base.t_value, base.p_value],
+        1.0,
+        "df, t, p",
+    );
 }

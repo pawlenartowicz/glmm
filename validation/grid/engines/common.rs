@@ -131,9 +131,25 @@ pub fn lower_grid_cell(cell: &Value, grid_dir: &str) -> (Lowered, FitOptions, bo
             .expect("offset_col in header");
         lo.offset = Some(rows.iter().map(|r| r[j].parse().unwrap()).collect());
     }
+    // A ports-only survey cell: its survey-weight columns by name, one per
+    // level, lowest first.
+    if let Some(names) = cell["survey_weights"].as_array() {
+        let col = |name: &Value| {
+            let name = name.as_str().expect("survey_weights names");
+            let j = header
+                .iter()
+                .position(|h| h == name)
+                .expect("survey_weights in header");
+            rows.iter().map(|r| r[j].parse().unwrap()).collect()
+        };
+        lo.survey = Some(names.iter().map(col).collect());
+    }
     let mut fit_opts = FitOptions::default();
-    // The weighted cells check the weights as given against the oracles.
-    fit_opts.weight_power = Some(WeightPower::Fixed(1.0));
+    // The weighted cells check the weights as given against the oracles; a
+    // survey fit refuses any weight power.
+    if lo.survey.is_none() {
+        fit_opts.weight_power = Some(WeightPower::Fixed(1.0));
+    }
     if let Some(k) = cell["nagq"].as_u64() {
         fit_opts.nagq = k as u8;
     }

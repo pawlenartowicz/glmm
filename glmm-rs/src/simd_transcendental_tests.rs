@@ -914,3 +914,26 @@ mod binomial_fold_tests {
         assert!(d.is_nan());
     }
 }
+
+/// `log1pexp_fill` gives `scalar_log1pexp`'s bits on every element, SIMD head
+/// and tail alike, and NaN on a NaN. Accuracy against libm is the scalar
+/// lane's, held by `simd_kernel_within_1ulp_of_libm`; a libm comparison below
+/// −700 would fail by design (the clamp gives `log1p(e^{−700})`, libm 0).
+#[test]
+fn log1pexp_fill_matches_scalar_log1pexp() {
+    // 1007 elements in all, not a multiple of any lane width, so the tail runs.
+    let n = 1_002usize;
+    let mut eta: Vec<f64> = (0..n)
+        .map(|k| -700.0 + 1400.0 * k as f64 / (n - 1) as f64)
+        .collect();
+    eta.extend([1e3, -1e3, 0.0, -0.0, f64::NAN]);
+    let mut buf = eta.clone();
+    log1pexp_fill(&mut buf);
+    for (&e, &got) in eta.iter().zip(&buf) {
+        if e.is_nan() {
+            assert!(got.is_nan(), "NaN η gave {got}");
+        } else {
+            assert_eq!(got.to_bits(), scalar_log1pexp(e).to_bits(), "η = {e}");
+        }
+    }
+}

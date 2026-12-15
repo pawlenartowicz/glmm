@@ -432,6 +432,7 @@ pub(crate) fn glm_view_to_fit(
         satterthwaite,
         design_summary: None,
         null_basis: Vec::new(),
+        survey: None,
     }
 }
 // ---------------------------------------------------------------------------
@@ -441,7 +442,7 @@ pub(crate) fn glm_view_to_fit(
 /// NB θ outer-loop caps. Convergence on `|Δθ|/θ < NB_THETA_TOL`; `NB_MAX_OUTER`
 /// alternations between the β fit (fixed θ) and the 1-D θ optimisation.
 pub(super) const NB_MAX_OUTER: usize = 25;
-const NB_THETA_TOL: f64 = 1e-6;
+pub(super) const NB_THETA_TOL: f64 = 1e-6;
 
 /// NB saturated log-likelihood of one count, `log f(y; μ = y, θ)`:
 /// `lnΓ(y+θ) − lnΓ(θ) − lnΓ(y+1) + θ·ln(θ/(θ+y)) + y·ln(y/(θ+y))`, 0 at

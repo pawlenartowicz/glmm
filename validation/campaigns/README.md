@@ -1,6 +1,6 @@
 # Campaigns — archived validation studies
 
-Two finished studies. Their **conclusions** are frozen in each campaign's
+Three finished studies. Their **conclusions** are frozen in each campaign's
 committed `reports/`; their raw run output is gitignored (regenerable). The
 scripts stay maintained so each can be rerun after major solver work.
 

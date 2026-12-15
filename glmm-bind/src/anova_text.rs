@@ -55,6 +55,7 @@ const AUTO_REASONS: &[(&str, &str)] = &[
     ),
     ("other_mixed", "Gamma model with random effects"),
     ("no_random_effects", "model without random effects"),
+    ("survey_fit", "survey-weighted fit"),
 ];
 
 /// A df in a reference, never in scientific notation: a whole df as an

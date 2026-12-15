@@ -12,7 +12,7 @@ fastglmm(
   subset = NULL,
   na.action = getOption("na.action"),
   offset = NULL,
-  nAGQ = 1L,
+  nAGQ = NULL,
   start = NULL,
   wald.se = "hessian",
   dispersion = NULL,
@@ -23,6 +23,9 @@ fastglmm(
   anova_test = c("auto", "Wald", "LRT"),
   weight_power = NULL,
   se_type = NULL,
+  survey_weights = NULL,
+  cWeights = FALSE,
+  survey_scaling = "none",
   ...
 )
 }
@@ -40,14 +43,17 @@ the formula names.}
 (log; the shape \code{theta} is estimated).}
 
 \item{weights}{optional per-row prior weights - \code{lme4::glmer}'s
-\verb{weights=}. On a family with an estimated dispersion (gaussian, gamma,
+\verb{weights=}: an expression evaluated in \code{data}, such as a bare column
+name, or one column name as a string. Two or more names are an error:
+WeMix's \code{weights} are \code{survey_weights} here. On a family with an estimated dispersion (gaussian, gamma,
 inverse-Gaussian) these are PRECISION weights, the same convention as
 \code{lm}, \code{glm} and lme4: row \code{i} has dispersion \code{phi / weights[i]}, so
 multiplying every weight by the same constant leaves the fit unchanged.
 For an aggregated binomial, pass the success \strong{proportion} as the
 response and the trial count here, or equivalently write
 \code{cbind(successes, failures)} as the formula's left-hand side; combining
-both is an error.}
+both is an error. Survey weights are a separate argument,
+\code{survey_weights}, and cannot be combined with \code{weights}.}
 
 \item{subset}{optional row filter, evaluated in \code{data} like \code{lm}'s
 \verb{subset=}. Applied before fitting - row filtering, not parsing.}
@@ -67,8 +73,12 @@ Equivalent to an \code{offset()} term in the formula; combining both is an
 error.}
 
 \item{nAGQ}{adaptive Gauss-Hermite node count: an odd integer in
-\verb{1..=25} (\code{1} = Laplace, the default). More permissive than lme4 in range
-but see the fallback note in Details.}
+\verb{1..=25} (\code{1} = Laplace), or \code{NULL} (the default) for automatic: 25 on a
+binomial or Poisson survey fit with at most 3 random effects over all
+levels, Laplace with a warning (class \code{fastglmm_agq_fallback}) on one
+with more, and Laplace on every other fit. \code{nAGQ = 0} (lme4's fast fit)
+is an error. More permissive than lme4 in range; an error with two or
+more grouping factors, and see the fallback note in Details.}
 
 \item{start}{optional warm start, lme4's name and shape:
 \code{list(beta =, theta =)} with \code{theta} the random-effect Cholesky vector,
@@ -79,7 +89,8 @@ value; on any other family, and on a Gamma model without random effects,
 \code{start$dispersion} is ignored with a warning. Any element may be left
 out to cold-start that part.
 \code{theta} is distinct from \code{init.theta}, which is the negative-binomial
-shape (the same slot as \code{start$dispersion} there).}
+shape (the same slot as \code{start$dispersion} there). A survey fit
+(\code{survey_weights}) takes no start: giving one is an error.}
 
 \item{wald.se}{Wald standard-error mode: \code{"hessian"} (default) or \code{"rx"}.}
 
@@ -123,7 +134,9 @@ estimate it by REML (\verb{$reml} is \code{TRUE}, the log-likelihood is the REML
 one) and \code{FALSE} takes the weights as given (power 1), so the estimates
 differ; \code{weight_power = "estimate"} with \code{FALSE} estimates the power by
 ML. Every other family is fitted by maximum likelihood, and
-\code{TRUE} there is ignored with a \code{"fastglmm_argument_ignored"} warning.}
+\code{TRUE} there is ignored with a \code{"fastglmm_argument_ignored"} warning.
+A Gaussian survey fit (\code{survey_weights}) is fitted by maximum likelihood
+under \code{NULL} and \code{FALSE}, and \code{TRUE} is an error.}
 
 \item{anova_test}{when the likelihood-ratio tables of
 \link[=anova.fastglmm]{anova()} are made. Every fit stores its Wald chi-squared
@@ -135,7 +148,8 @@ but a Gamma or inverse-Gaussian one with an estimated dispersion);
 \code{"Wald"} never makes them, and \code{anova()} then refuses a test that needs
 them. The tables refit the model under each term's hypothesis, and under
 \code{"auto"} once more for the fit itself. The fit itself is the same under
-every value.}
+every value. A survey fit (\code{survey_weights}) has no likelihood-ratio
+tables: under every value, \code{anova()} refuses a test that needs them.}
 
 \item{weight_power}{\code{NULL}, \code{"estimate"} or a finite number: the power on
 \code{weights}, so row \code{i} has variance \code{sigma^2 * weights[i]^-weight_power}.
@@ -148,7 +162,8 @@ equal, at most one grouping factor and at least 20 rows. \code{NULL} is
 weights as given, 0 ignores them; a value other than 0 and 1 has no
 simulation evidence behind it. A number other than 1 needs a Gaussian model
 when there are weights; without weights it changes nothing and warns.
-\code{fit$weight_power} reports the value used, the estimate on a fitted power.}
+\code{fit$weight_power} reports the value used, the estimate on a fitted power.
+On a survey fit (\code{survey_weights}) any value but \code{NULL} is an error.}
 
 \item{se_type}{\code{NULL}, \code{"model"} or \code{"robust"}, the standard error the fit
 reports. \code{NULL} is \code{"robust"} on a REML fit that estimates the weight power
@@ -157,7 +172,51 @@ or with none (HC2, Bell-McCaffrey df), and \code{"model"} everywhere else.
 \code{"robust"} works on any Gaussian model with at most one grouping factor,
 by REML when it has one or estimates the weight power, and warns on a
 random slope (\code{"fastglmm_robust_with_random_slope"}). \code{fit$se_type}
-reports the value used, and \code{fit$df_method} the df.}
+reports the value used, and \code{fit$df_method} the df. On a survey fit
+(\code{survey_weights}) \code{NULL} gives \code{"robust"}, the CR1 sandwich, and
+\code{"model"} is an error.}
+
+\item{survey_weights}{\code{NULL}, or two or more column names of \code{data}, one
+per level, level 1 first: sampling weights at each level, as WeMix's
+\code{mix(weights = )} takes them. The level-1 column holds each row's
+weight, each column above it the weight of a unit at its level, the
+same on every row of the unit. The model needs one grouping factor per
+level above the rows, nested (\code{(1 | school/class)} for three levels);
+which grouping is which level comes from the data, the one with more
+groups being the lower level. The fit maximizes the pseudo-likelihood
+of Rabe-Hesketh and Skrondal (2006): each row's log-density times its
+weight divided by its unit's weight, and each unit's log-likelihood term
+times its own weight divided by the weight of the unit above it (at the
+top level, times its weight). These are not \code{weights}, which are
+precision weights or trial counts; the two cannot be combined. A survey
+fit needs maximum likelihood and a \code{gaussian} (identity), \code{binomial}
+(logit, 0/1 response) or \code{poisson} (log) family. A Gaussian fit takes
+any number of levels; a binomial or Poisson fit takes three levels at
+most. Its standard errors are the
+sandwich (CR1) over every parameter, tested with z; \code{fit$survey} holds
+the covariance of all parameters, \code{AIC()} and \code{BIC()} are \code{NA}, and the
+likelihood-ratio tests and \link[=simulate.fastglmm]{simulate()} refuse it.
+\code{subset} and \code{na.action} drop rows from every column with the rest of
+the row. A binomial or Poisson survey fit runs 25 quadrature nodes by
+default; pass \code{nAGQ = 13} to match WeMix. There \code{nAGQ} above 1 takes at
+most 3 random effects over all levels.}
+
+\item{cWeights}{\code{FALSE} (the default): every column holds unconditional
+weights. \code{TRUE}: each column below the top holds the weights conditional
+on the unit above, and the fit multiplies them from the top: at three
+levels \code{w2 = w2|3 * w3} first, then \code{w1 = w1|2 * w2}, and the same way
+down from the top at more levels. Any number of levels on a Gaussian
+model, three at most on binomial and Poisson. WeMix's name.}
+
+\item{survey_scaling}{how the fit rescales the level-1 weights within each
+unit of the lowest grouping (each class) before it fits. \code{"none"} (the
+default): the weights as given, as WeMix takes them. \code{"size"}: the row
+weights of each unit sum to its number of rows. \code{"effective"}: they sum
+to the unit's effective sample size \code{sum(a)^2 / sum(a^2)}, where \code{a} is
+a row's weight divided by its unit's weight. Only the level-1 weights
+are scaled; the weights of level 2 and above are used as given. Stata's
+\code{mixed} calls these \code{pwscale(size)} and \code{pwscale(effective)}. Any value
+but \code{"none"} needs \code{survey_weights}.}
 
 \item{...}{intercepted, never silently swallowed. The known lme4 arguments
 (\code{control}, \code{verbose}, \code{contrasts}) raise errors saying why they cannot
@@ -189,14 +248,26 @@ on a robust fit \code{"pustejovsky_tipton"} or \code{"bell_mccaffrey"}),
 power, 1 on the weights as given, \code{NaN} without weights),
 \code{estimated_weight_power} (\code{TRUE} when the fit estimated it), \code{se_type}
 (\code{"model"} or \code{"robust"}, the standard error behind \code{se}, \code{vcov} and
-\code{coef_df}), \code{model_vcov} (on a robust fit, the model-based covariance
-that \link[=predict.fastglmm]{predict()} and the Type II hypotheses read;
-\code{NULL} otherwise), \code{robust} (on a robust fit, the CR2 or HC2 pieces its
-tests read; \code{NULL} otherwise),
+\code{coef_df}), \code{model_vcov} (on a CR2 or HC2 robust fit, the model-based
+covariance that \link[=predict.fastglmm]{predict()} and the Type II hypotheses
+read; \code{NULL} otherwise), \code{robust} (on a CR2 or HC2 robust fit, the pieces
+its tests read; \code{NULL} otherwise, also on a survey fit, which has
+\code{survey} instead),
 \code{rss}, \code{r_squared} and \code{adj_r_squared} (OLS fits only, \code{NaN} otherwise;
 both R-squared also \code{NaN} when neither the response nor the fitted
 values vary beyond round-off),
 \code{offset} (the offset fitted with, \code{NULL} without one),
+\code{survey} (on a survey fit, \code{list(n_groups, levels, sum_weights, scaling, vcov, estimate, variance, weights, conditional)}: the number of groups of each grouping factor, a
+named integer vector, the grouping factor of each level above the rows,
+lowest level first, the sum of the level-1 weights (scaled under
+\code{survey_scaling}), \code{survey_scaling}, the sandwich covariance of every parameter, its rows and
+columns named by the coefficients, each variance \verb{<grouping>.<term>},
+each covariance \verb{<grouping>.<term>.<term>} and the residual variance
+\code{Residual} (WeMix's \code{cov_mat} and \code{var_theta} together), each
+parameter's estimate (variances and covariances on the variance scale),
+and whether each parameter is a variance, both named as \code{vcov}'s rows,
+the \code{survey_weights} column names and \code{cWeights};
+\code{\link[=contrast_test]{contrast_test()}} tests these parameters; \code{NULL} on every other fit),
 \code{satterthwaite_record} (what \code{\link[=contrast_test]{contrast_test()}} and \code{\link[=pairwise]{pairwise()}} read on
 a fit whose \code{df_method} is \code{"satterthwaite"}, \code{NULL} on every other fit),
 plus \link[=anova.fastglmm]{anova()} (the per-term tests, or a comparison of
@@ -209,7 +280,8 @@ intraclass correlation), \code{print()}, \link[=summary.fastglmm]{summary()},
 \code{fitted()}, \code{residuals()}, \link[=predict.fastglmm]{predict()},
 \link[=simulate.fastglmm]{simulate()}, \link[=logLik.fastglmm]{logLik()}, and
 \link[=AIC.fastglmm]{AIC()} and \code{BIC()} (which refuse a REML fit beside an ML
-one, and REML fits with different fixed effects). The blocked accessors
+one, and REML fits with different fixed effects; see \code{survey_weights}
+for \code{simulate()}, \code{AIC()} and \code{BIC()} on a survey fit). The blocked accessors
 (\code{coef}, \code{terms}) error with the reason.
 }
 \description{
@@ -230,6 +302,8 @@ nested calls, and \code{.} - compute those columns first and pass them by name.
 \verb{weights=} together with a \code{cbind()} formula, and \verb{offset=} together with
 an \code{offset()} formula term, both error naming "use one". Fixed and random
 effects support \code{+}, \code{:}, \code{*}, \code{A/B} nesting, and \code{(a + b)^k} crossing.
+Nesting takes any depth and any random-effect terms: \code{(x | a/b)} is
+\code{(x | a) + (x | a:b)}, and \code{(1 | a/b/c)} adds \code{(1 | a:b:c)}.
 Random-effect terms may be correlated \code{(1 + x | g)}, uncorrelated
 \code{(x || g)} or \code{zerocorr(1 + x | g)}, intercept-free \code{(0 + x | g)}, or
 several terms on one grouping such as \code{(1 | g) + (0 + x | g)}; a column in
@@ -259,11 +333,15 @@ choose deliberately.
 
 \strong{\code{nAGQ} fallback (louder than lme4):} \code{nAGQ > 1} is honored on binomial,
 Poisson, negative-binomial and Gamma mixed models with a single grouping
-factor and at most 3 random
-effects per group. Any other shape \strong{warns and falls back to Laplace}
-(\code{nAGQ = 1}) instead of erroring the way \code{lme4::glmer} does - the fit you
-get is a Laplace fit, and the warning is the only notice. This mirrors the
-Python port so the two ports agree.
+factor and at most 3 random effects per group. With two or more grouping
+factors, nested or crossed, it is an error that says to use \code{nAGQ = 1}, as
+in \code{lme4::glmer}. With more random effects per group it \strong{warns and falls
+back to Laplace} (\code{nAGQ = 1}) instead of erroring the way \code{lme4::glmer}
+does - the fit you get is a Laplace fit, and the warning is the only
+notice. This mirrors the Python port so the two ports agree. A binomial or
+Poisson survey fit
+(\code{survey_weights}) takes \code{nAGQ > 1} at three levels too, with at most 3
+random effects over all levels; more is an error.
 
 \strong{Diagnostic warnings carry a condition class.} Each solver note is raised
 as a warning of class \code{"fastglmm_diagnostic"} with the per-kind subclass
@@ -282,8 +360,10 @@ as a warning of class \code{"fastglmm_diagnostic"} with the per-kind subclass
 \code{"fastglmm_nb_shape_at_limit"},
 \code{"fastglmm_weight_power_at_bound"}, \code{"fastglmm_weight_power_search_failures"},
 \code{"fastglmm_weight_power_outside_unit"}, \code{"fastglmm_weight_power_implausible"},
+\code{"fastglmm_weight_power_not_estimated"},
 \code{"fastglmm_robust_with_random_slope"}, \code{"fastglmm_robust_se_unidentified"},
-\code{"fastglmm_robust_df_small"}, and so on for every note kind;
+\code{"fastglmm_robust_df_small"}, \code{"fastglmm_sandwich_information_not_pd"},
+and so on for every note kind;
 \code{\link[=contrast_test]{contrast_test()}}, \code{\link[=pairwise]{pairwise()}} and \link[=predict.fastglmm]{predict()} on a
 robust fit add \code{"fastglmm_model_based_joint_test"} and
 \code{"fastglmm_predict_se_model_based"}),

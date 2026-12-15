@@ -169,7 +169,17 @@ function build_mixed(cell, df, gaussian)
 end
 
 function fit_mixed_cell(cell, df, gaussian, timed)
-    build() = build_mixed(cell, df, gaussian)
+    # Tightened stopping rule, as lme4.R pins tolPwrss: at the defaults
+    # (ftol_rel 1e-12, ftol_abs 1e-8, xtol_rel 0) NEWUOA stops short of its own
+    # optimum on wide cells (binb_q8_g3000p20_bal_rare: 9.0e-5 deviance above it,
+    # correlations off by 1e-3); at these values it lands within 7e-9.
+    function build()
+        m = build_mixed(cell, df, gaussian)
+        m.optsum.ftol_rel = 1e-14
+        m.optsum.ftol_abs = 1e-12
+        m.optsum.xtol_rel = 1e-12
+        m
+    end
     dofit!(m) = gaussian ?
         fit!(m; REML = cell.reml === true, progress = false) :
         fit!(m; progress = false)

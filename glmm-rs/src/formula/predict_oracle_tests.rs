@@ -7,10 +7,16 @@
 //!   conditional modes (mapped by level label), both modes and both scales,
 //!   within the round-off of the row's sum, `(p + q)·ε·Σ|term|`, plus the
 //!   storage term below.
-//! - **End to end**: [`fit`] then [`predict`], within
-//!   `Σ|x_j||Δβ_j| + Σ|z_k||Δb_k|` plus that round-off and the storage term,
-//!   `Δ` the crate's parameters minus lme4's on the row; the unseen rows carry
-//!   the notes, and each refused row is a [`FitError::Ids`] without
+//! - **End to end**: [`fit`] then [`predict`], equal to the row's
+//!   `x'β̂ + z'b̂` from the crate's own fit to round-off (on `1 + Σ|term|`,
+//!   times `|dμ/dη|` on the response scale), and within 0.01 of the
+//!   population standard error of the row of lme4's prediction: lme4's
+//!   `se.fit` on the mixed entries (the conditional rows too), the crate's
+//!   own on the binomial GLM, which stores none. On the Gamma GLMM, where lme4
+//!   fits another objective, the check passes under its entry in
+//!   `validation/grid/divergences.json`. The OLS entry is a closed form on both
+//!   sides and takes the at-lme4 band. The unseen rows carry the
+//!   notes, and each refused row is a [`FitError::Ids`] without
 //!   `allow_new_levels`.
 //! - On the mixed entries, the standard errors in band of lme4's or glmmTMB's
 //!   `se.fit`, and the conditional covariances and SDs in band of lme4's.
@@ -39,7 +45,8 @@ use serde_json::Value;
 
 use super::materialize::lower_new;
 use super::{fit, predict, Column, Error, Lowered, Model, Table};
-use crate::family::mu_eta;
+use crate::family::{link_inv, mu_eta};
+use crate::fit::common_tests::{assert_exact_on_scale, NO_SE_REL, SE_FRAC};
 use crate::inference::rlrt_refs::csv;
 use crate::inference::test_refs::{self, Coverage, DivEntry, Entry, Kind};
 use crate::lmm::satterthwaite::tests::gate1::{numbers, strings};
@@ -49,14 +56,11 @@ use crate::predict::{predict_parts, reported_columns, FitParts};
 use crate::test_support::csv_table;
 use crate::{Design, Family, FitError, FitOptions, Note, PredictOptions, Scale, WaldSe};
 
-/// Mirrors `tol::SE_REL` in `tests/oracle_support/mod.rs`; change together.
-const SE_REL: f64 = 1e-3;
-
 /// The entry whose `se.fit` is checked against a [`WaldSe::Rx`] refit.
 const RX_ENTRY: &str = "predict_glmm_sim_factorial_bern";
 
 /// The registry-backed quantities of this driver.
-const QUANTITIES: [&str; 2] = ["se_fit", "condvar"];
+const QUANTITIES: [&str; 3] = ["predict", "se_fit", "condvar"];
 
 /// The rows `rows` of `table`, factor levels kept.
 fn rows_of(table: &Table, rows: &[usize]) -> Table {
@@ -192,9 +196,10 @@ fn row_effects(
 }
 
 /// Row `i`'s `(Σ|term|, p + q)` at lme4's parameters `theirs` and
-/// `Σ|x_j||Δβ_j| + Σ|z_k||Δb_k|`, `Δ` the parameters `ours` minus lme4's,
-/// each pair `(β, ranef)`. The terms are `x_jβ_j`, the offset and the row's
-/// `z_k b_k`; an empty `ranef` (population mode) reads no random effect.
+/// `Σ|x_j||Δβ_j| + Σ|z_k||Δb_k|`, `Δ` the parameters `ours` minus lme4's
+/// (here lme4's stored values, for the storage term), each pair `(β, ranef)`.
+/// The terms are `x_jβ_j`, the offset and the row's `z_k b_k`; an empty
+/// `ranef` (population mode) reads no random effect.
 fn row_bounds(
     spec: &crate::ModelSpec,
     design: &Design<'_>,
@@ -222,6 +227,28 @@ fn row_bounds(
         }
     }
     (sum, count, delta)
+}
+
+/// Row `i`'s `(x'β + o + z'b, 1 + Σ|term|)` at `(beta, ranef)`; an empty
+/// `ranef` (population mode) and an unseen level read no random effect.
+fn row_sum(
+    spec: &crate::ModelSpec,
+    design: &Design<'_>,
+    levels: &[usize],
+    (beta, ranef): (&[f64], &[f64]),
+    i: usize,
+) -> (f64, f64) {
+    let x = &design.x[i * design.p..(i + 1) * design.p];
+    let mut terms: Vec<f64> = x.iter().zip(beta).map(|(v, b)| v * b).collect();
+    terms.extend(design.offset.map(|o| o[i]));
+    if !ranef.is_empty() {
+        for (start, z) in row_effects(spec, design, levels, i) {
+            let Some(s) = start else { continue };
+            terms.extend(z.iter().enumerate().map(|(r, v)| v * ranef[s + r]));
+        }
+    }
+    let scale = 1.0 + terms.iter().map(|t| t.abs()).sum::<f64>();
+    (terms.iter().sum(), scale)
 }
 
 /// Half a unit in the 15th significant digit of `v`: how far a value stored
@@ -431,6 +458,26 @@ fn predict_references() {
                 };
                 let eta_mine = predict_parts(&at_lme4, spec, &design, &eta_opts).unwrap();
                 let eta_glmm = predict(&model, &new, &eta_opts).unwrap();
+                // The population SE of each row: lme4's on a mixed entry, the
+                // crate's own on the GLM, none on the OLS entry (closed form).
+                let pop_se: Option<Vec<f64>> = if mixed {
+                    Some(numbers(
+                        &json["se_fit_lme4"]["population"][scale_name]["se_fit"],
+                        "lme4 population se_fit",
+                    ))
+                } else if family != Family::Gaussian {
+                    let se_opts = PredictOptions {
+                        population: true,
+                        scale,
+                        se: true,
+                        ..PredictOptions::default()
+                    };
+                    Some(predict(&model, &new, &se_opts).unwrap().se)
+                } else {
+                    None
+                };
+                let mut own = Vec::with_capacity(rows.n);
+                let mut own_scale = Vec::with_capacity(rows.n);
                 let (ranef_lme4, ranef_glmm, ranef_bumped): (&[f64], &[f64], &[f64]) = if population
                 {
                     (&[], &[], &[])
@@ -438,7 +485,7 @@ fn predict_references() {
                     (&ranef_ref, &glmm.ranef, &ranef_stored)
                 };
                 for (i, &want) in want.iter().enumerate() {
-                    let (sum, count, delta) = row_bounds(
+                    let (sum, count, _) = row_bounds(
                         spec,
                         &design,
                         levels,
@@ -471,14 +518,48 @@ fn predict_references() {
                             mine.fit[i], want
                         ));
                     }
-                    let band = slope * (round + delta + stor) + half_digit(want);
-                    let gap = (theirs.fit[i] - want).abs();
-                    worst.record(name, "glmm_predict", gap / band, what.clone());
-                    if !in_band(gap, band) {
-                        hard.push(format!(
-                            "{name} end to end {what}: {} against lme4 {} (gap {gap:.3e} > band {band:.3e})",
-                            theirs.fit[i], want
-                        ));
+                    if pop_se.is_none() {
+                        let gap = (theirs.fit[i] - want).abs();
+                        worst.record(name, "glmm_predict", gap / band, what.clone());
+                        if !in_band(gap, band) {
+                            hard.push(format!(
+                                "{name} end to end {what}: {} against lme4 {} (gap {gap:.3e} > band {band:.3e})",
+                                theirs.fit[i], want
+                            ));
+                        }
+                    }
+                    let (eta, eta_scale) =
+                        row_sum(spec, &design, levels, (&glmm.beta, ranef_glmm), i);
+                    match scale {
+                        Scale::Link => {
+                            own.push(eta);
+                            own_scale.push(eta_scale);
+                        }
+                        _ => {
+                            own.push(link_inv(family, eta));
+                            own_scale.push(eta_scale * mu_eta(family, eta).abs().max(1.0));
+                        }
+                    }
+                }
+                let at = format!("{name} {mode} {scale_name}");
+                assert_exact_on_scale(
+                    &theirs.fit,
+                    &own,
+                    &own_scale,
+                    &format!("{at}: own x'β̂ + z'b̂"),
+                );
+                if let Some(se) = &pop_se {
+                    for (i, (&got, &w)) in theirs.fit.iter().zip(&want).enumerate() {
+                        driver.check(
+                            &mut worst,
+                            (
+                                name,
+                                "predict",
+                                &format!("{mode} {scale_name} row {i}: against lme4"),
+                            ),
+                            got,
+                            &[("lme4", w, SE_FRAC * se[i])],
+                        );
                     }
                 }
                 // The rows lme4 predicts with a zero effect carry the notes.
@@ -549,8 +630,8 @@ fn predict_references() {
                             (name, "se_fit", &format!("{mode} {scale_name} se row {i}")),
                             got.se[i],
                             &[
-                                ("lme4", lme4[i], SE_REL * lme4[i].abs()),
-                                ("glmmTMB", tmb[i], SE_REL * tmb[i].abs()),
+                                ("lme4", lme4[i], NO_SE_REL * lme4[i].abs()),
+                                ("glmmTMB", tmb[i], NO_SE_REL * tmb[i].abs()),
                             ],
                         );
                     }
@@ -559,7 +640,7 @@ fn predict_references() {
                         predict(rx, &new, &popts).unwrap_or_else(|err| panic!("{name}: {err}"));
                     for (i, (&se, &want)) in got.se.iter().zip(&lme4).enumerate() {
                         let what = format!("{mode} {scale_name} se row {i}");
-                        let band = SE_REL * want.abs();
+                        let band = NO_SE_REL * want.abs();
                         let gap = (se - want).abs();
                         worst.record(name, "se_fit_rx", gap / band, what.clone());
                         if !in_band(gap, band) {
@@ -604,8 +685,8 @@ fn predict_references() {
                     for col in 0..q {
                         for row in col..q {
                             let want = pv(at[row], at[col], l);
-                            let band =
-                                SE_REL * (pv(at[row], at[row], l) * pv(at[col], at[col], l)).sqrt();
+                            let band = NO_SE_REL
+                                * (pv(at[row], at[row], l) * pv(at[col], at[col], l)).sqrt();
                             let what = format!(
                                 "{} {lbl} postVar[{}, {}]",
                                 block.group, block.terms[row], block.terms[col]
@@ -637,7 +718,7 @@ fn predict_references() {
                             &format!("{} {lbl} condsd {term}", block.group),
                         ),
                         got,
-                        &[("lme4", want, SE_REL * want.abs())],
+                        &[("lme4", want, NO_SE_REL * want.abs())],
                     );
                 }
             }

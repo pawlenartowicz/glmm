@@ -2,16 +2,18 @@
 //! that refits a golden from its own recorded `r_formula`.
 //!
 //! Tier 2 is the cross-engine tier — it checks the crate against the frozen
-//! lme4 / MASS / GLMMadaptive results in `validation/goldens/`. The bands here are
-//! AGREEMENT bands (measured worst gap plus margin), not correctness
-//! thresholds; a difference beyond one means two implementations drifted apart by
-//! more than the calibration allowed, which is a flag to investigate. Tier 1's
-//! tight pins live beside the code in `src/**/*_tests.rs`.
+//! lme4 / MASS / GLMMadaptive results in `validation/goldens/`. Each check takes
+//! the band of its class ([`class`]): β in units of glmm's SE, quantities with
+//! no SE relative, deviances one-sided; derived quantities carry their inputs'
+//! bands ([`tol`]). A difference beyond its band is a flag to investigate.
 //!
 //! This is a REFERENCE CHECK, not a pass/fail gate: a difference past its band
 //! passes when `validation/grid/divergences.json` documents it, and fails otherwise —
 //! see the [`divergence`] module for the registry and the rules that keep it from
 //! decaying into a blanket exemption.
+//!
+//! Jin, S. & Andersson, B. (2020). A note on the accuracy of adaptive
+//! Gauss–Hermite quadrature. *Biometrika* 107(3), 737–744.
 
 use glmm::formula::{lower, Column, Lowered, Table};
 use glmm::{
@@ -26,113 +28,275 @@ use serde_json::Value;
 #[allow(dead_code)]
 pub mod inference;
 
+// The class bands and helpers, std only so other test crates include them by
+// `#[path]`.
+#[allow(dead_code)]
+pub mod class;
+
 // ── Tolerances — mirrors `validation/grid/tol.R`, change together ────────────────
 //
-// `grid/tol.R` is the single source of truth; these are its numbers. Each band's
-// calibration argument is recorded in `grid/tol.R` next to the value — not
-// repeated here, so the two cannot drift into disagreeing rationales. Tier 1
-// bands are per dispatch path, live beside their pins, and are deliberately NOT
-// here: they are not agreement bands.
+// `grid/tol.R` owns the values; the class constants live in [`class`]. Each band
+// below is its class band or a composition of class bands carried through the
+// quantity's formula, with the derivation beside it.
 pub mod tol {
-    pub const BETA_REL: f64 = 1e-3;
-    pub const STDDEV_REL: f64 = 1e-3;
-    pub const SE_REL: f64 = 1e-3;
-    /// AGREEMENT band for `use.hessian=TRUE` GLMM SEs. `tolPwrss = 1e-13`, applied
-    /// per golden by `validation/tools/goldens_agq.R` (see
-    /// `tests/fixtures/gen_glmm_hessian_vcov.R`), keeps the frozen oracle free of
-    /// lme4's lagged-`ldL2` `tolPwrss` artifact, which is what makes 1e-3 tight
-    /// enough here.
-    pub const SE_HESSIAN_REL: f64 = 1e-3;
+    use super::class::{LR_ABS, NO_SE_REL, SE_FRAC};
+
+    /// RE std-devs, SEs and σ̂: SEARCH with no SE (`stddev_rel`, `se_rel`,
+    /// `se_hessian_rel`).
+    pub const STDDEV_REL: f64 = NO_SE_REL;
+    pub const SE_REL: f64 = NO_SE_REL;
+    /// `use.hessian=TRUE` GLMM SEs. `tolPwrss = 1e-13`, applied per golden by
+    /// `validation/tools/goldens_agq.R` (see `tests/fixtures/gen_glmm_hessian_vcov.R`),
+    /// keeps the frozen oracle free of lme4's lagged-`ldL2` `tolPwrss` artifact.
+    pub const SE_HESSIAN_REL: f64 = NO_SE_REL;
     // No band for lme4's SE-of-RE-stddev: no golden at the top of `validation/goldens/`
     // carries a `stddev_se` field, and the only frozen copies of that quantity sit in
     // the weights-tier references under `validation/goldens/weights/`, which no
     // assertion here compares. Naming an unused constant would imply a claim Tier 2
     // does not make.
 
-    // Vector-RE AGQ rungs vs GLMMadaptive.
-    pub const AGQ_BETA_REL: f64 = 3e-3;
-    pub const AGQ_STDDEV_REL: f64 = 4e-3;
-    /// ABSOLUTE — correlations near zero break a relative band. Reused for the
-    /// non-AGQ LMM correlation blocks too: `grid/tol.R` has no separate non-AGQ
-    /// correlation constant, and only three goldens carry a real off-diagonal — too
-    /// thin a base to calibrate a second constant on.
-    pub const AGQ_CORR_ABS: f64 = 4e-3;
-    pub const AGQ_SE_HESSIAN_REL: f64 = 2e-2;
+    // Vector-RE AGQ rungs vs GLMMadaptive at the same k: another quadrature
+    // of the same model, so each band is the class band plus the two
+    // k-truncation errors ([`agq_bands`]). GLMMadaptive's is the reference's
+    // own error: max |q_k − q_25| over the goldens at that k, relative
+    // (absolute on correlations), from
+    // `validation/tools/prep/glmmadaptive_k_truncation.R`. The k = 7 values
+    // are mirrored in `validation/grid/tol.R` (`agq_*`); change together.
+    pub const GA_K7_BETA_REL: f64 = 0.0010023047249049135;
+    pub const GA_K7_SE_HESSIAN_REL: f64 = 0.01170192247800572;
+    pub const GA_K7_STDDEV_REL: f64 = 0.0005868160064159473;
+    pub const GA_K7_CORR_ABS: f64 = 0.001266195925029981;
+    pub const GA_K11_BETA_REL: f64 = 5.662125865131088e-05;
+    pub const GA_K11_SE_HESSIAN_REL: f64 = 0.0006317847736768867;
+    pub const GA_K11_STDDEV_REL: f64 = 3.57137158413909e-05;
+    pub const GA_K11_CORR_ABS: f64 = 7.347963016181985e-05;
 
-    // Inference: mirrors `TOL_INFERENCE` in `grid/tol.R`, where each step
-    // enters the bands it sets. A band read by an integration gate in
-    // `tests/inference_oracle.rs` gets its constant here; one read by an in-crate
-    // test sits beside that test. Change together; the measurement, rule and date
-    // stay in `grid/tol.R`, as for every band above.
+    /// The bands of a vector-RE AGQ golden at `k` nodes per dimension, as (β,
+    /// `se_hessian`, std-dev, correlation): the class band (`NO_SE_REL`, the
+    /// correlation's absolute) plus the two engines' k-truncation errors. glmm
+    /// runs the same adaptive Gauss–Hermite rule at the same k on the same
+    /// clusters, so its truncation is taken to be GLMMadaptive's measured one:
+    /// `NO_SE_REL + 2·GA_k`. A fixed band: it does not grow when glmm's own k
+    /// drops.
+    pub fn agq_bands(k: u8) -> [f64; 4] {
+        let ga = match k {
+            7 => [
+                GA_K7_BETA_REL,
+                GA_K7_SE_HESSIAN_REL,
+                GA_K7_STDDEV_REL,
+                GA_K7_CORR_ABS,
+            ],
+            11 => [
+                GA_K11_BETA_REL,
+                GA_K11_SE_HESSIAN_REL,
+                GA_K11_STDDEV_REL,
+                GA_K11_CORR_ABS,
+            ],
+            _ => panic!("no GLMMadaptive truncation measured at k = {k}"),
+        };
+        ga.map(|g| NO_SE_REL + 2.0 * g)
+    }
+
+    // Inference: mirrors `TOL_INFERENCE` in `grid/tol.R`. A band read by an
+    // integration gate gets its constant here; one read by an in-crate test sits
+    // beside that test. Change together.
     /// Gate 1 end to end: the per-coefficient Satterthwaite df at glmm's own
-    /// theta-hat against lmerTest's (`df_e2e_rel`).
+    /// theta-hat against lmerTest's, SEARCH with no SE (`df_e2e_rel`).
     #[allow(dead_code)] // read by tests/inference_oracle.rs and tests/formula_anova.rs only
-    pub const DF_E2E_REL: f64 = SE_REL;
-    /// Gate 1's interval comparison: the bounds of the Satterthwaite t interval
-    /// at glmm's own theta-hat against lmerTest's `contest1D(confint = TRUE)`,
-    /// in units of lmerTest's interval width (`confint_rel`).
+    pub const DF_E2E_REL: f64 = NO_SE_REL;
+    /// A bound of a t interval `β̂ ± q·SE` against another engine's, in units of
+    /// its width `2q·SE`: `Δβ̂/(2q·SE) + ΔSE/(2SE) + Δq/(2q)` is at most
+    /// `SE_FRAC/(2·1.96) + NO_SE_REL/2 + NO_SE_REL/2` (q ≥ 1.96, and
+    /// `|d ln q / d ln df| ≤ 1` at the df gated), 3.6e-3, rounded up
+    /// (`confint_rel`).
     #[allow(dead_code)] // read by tests/inference_oracle.rs and tests/formula_anova.rs only
-    pub const CONFINT_REL: f64 = SE_REL;
-    /// A two-fit comparison's likelihood-ratio statistic, absolute:
-    /// twice this tier's deviance band [`super::DEV_EPS`] (`lrt_abs`).
+    pub const CONFINT_REL: f64 = 5e-3;
+    /// A two-fit comparison's likelihood-ratio statistic, absolute: the sum of
+    /// the two deviances' bands (`lrt_abs`; `assert_lr_close` in
+    /// `src/fit/common_tests.rs`).
     #[allow(dead_code)] // read by tests/inference_oracle.rs only
-    pub const LRT_ABS: f64 = 2.0 * super::DEV_EPS;
-    /// A likelihood-ratio p-value, relative: `LRT_ABS` carried
-    /// through the reference's tail (`lr_p_rel`).
+    pub const LRT_ABS: f64 = LR_ABS;
+    /// A likelihood-ratio p-value, relative: `LRT_ABS` carried through the
+    /// reference's tail, `|d ln p| = h·dT` with `h = −d ln p / dT` at most 0.848
+    /// over the gated rows (`tol.R` `lr_p_rel` reads it off the frozen
+    /// statistics): 1.7e-4, rounded up (`lr_p_rel`).
     #[allow(dead_code)] // read by tests/inference_oracle.rs only
-    pub const LR_P_REL: f64 = 4e-4;
+    pub const LR_P_REL: f64 = 2e-4;
     /// A per-term likelihood-ratio row's p-value against the frozen
-    /// `lrt_terms` tables, relative: `LRT_ABS` carried through the steep tail
-    /// of their near-zero 1-df statistics (`lt_lr_p_rel`).
+    /// `lrt_terms` tables, relative: `LRT_ABS` through the steep tail of their
+    /// near-zero 1-df statistics, `h` at most 7.046: 1.41e-3, rounded up
+    /// (`lt_lr_p_rel`).
     #[allow(dead_code)] // read by tests/inference_oracle.rs only
-    pub const LT_LR_P_REL: f64 = 3e-3;
-    /// An OLS or Wald F and a GLM Wald chi-square, relative: the
-    /// beta/SE band (`wald_rel`).
+    pub const LT_LR_P_REL: f64 = 2e-3;
+    /// car's frozen GLMM Wald χ² rows (`anova_car_glmm_sim_factorial_bern`)
+    /// come from lme4's default optimizer, which stops short of its tight
+    /// optimum: the reference's own error, relative on χ², the largest row of
+    /// `validation/tools/prep/car_glmm_wald_reference_error.R` (Type II g:h).
     #[allow(dead_code)] // read by tests/inference_oracle.rs only
-    pub const WALD_REL: f64 = SE_REL;
-    /// A GLMM Wald chi-square against car's, relative: twice the
-    /// frozen fit's measured floor (`wald_glmm_rel`).
-    #[allow(dead_code)] // read by tests/inference_oracle.rs only
-    pub const WALD_GLMM_REL: f64 = 2e-3;
-    /// The p-value of an F or Wald row, relative: the statistic's
-    /// band carried through the tail (`wald_p_rel`).
-    #[allow(dead_code)] // read by tests/inference_oracle.rs only
-    pub const WALD_P_REL: f64 = 4e-2;
-    /// The p-value of a Satterthwaite per-term row, relative: `DF_E2E_REL`
-    /// on F and on DenDF carried through the tail (`satt_p_rel`).
+    pub const CAR_GLMM_WALD_REL: f64 = 0.000920705920208098;
+    /// `term_tests` rounds a Type III hypothesis matrix as lmerTest does,
+    /// with R's `zapsmall`: each entry to `getOption("digits")` = 7
+    /// significant digits of the largest one (R `?zapsmall`), at most 5e-7 of
+    /// it. car's contr.sum Type III matrix is not rounded, so against car a
+    /// statistic quadratic in that matrix carries `2·ZAPSMALL_REL` beside
+    /// the EXACT band.
     #[allow(dead_code)] // read by tests/inference_oracle.rs and tests/formula_anova.rs only
-    pub const SATT_P_REL: f64 = 4e-2;
-    /// lmerTest's `Sum Sq` and `Mean Sq` on a Satterthwaite per-term row,
-    /// relative: `DF_E2E_REL` on F (written as `SE_REL`, as tol.R writes
-    /// it) plus twice `STDDEV_REL` on σ̂² (`sum_sq_rel`).
-    #[allow(dead_code)] // read by tests/inference_oracle.rs only
-    pub const SUM_SQ_REL: f64 = SE_REL + 2.0 * STDDEV_REL;
-    /// Partial η² of an F per-term row, `F·df1 / (F·df1 + df2)`, relative:
-    /// `WALD_REL` on F plus `DF_E2E_REL` on df2, the bound of
-    /// `|d ln η²| = (1 − η²) |d ln F − d ln df2|` (`eta2_rel`).
+    pub const ZAPSMALL_REL: f64 = 5e-7;
+    /// R's `qtukey` "will be accurate to the 4th decimal place" (R `?qtukey`):
+    /// the reference's own error on the studentized-range quantile, absolute.
     #[allow(dead_code)] // read by tests/inference_oracle.rs and tests/formula_anova.rs only
-    pub const ETA2_REL: f64 = WALD_REL + DF_E2E_REL;
-    /// Marginal and conditional R² and the adjusted and unadjusted ICC,
-    /// relative. Each is a ratio `N/D` of sums of three variances `v_k`, and
-    /// `d ln(N/D) = Σ_k c_k d ln v_k` with every `|c_k| ≤ 1`, so the
-    /// relative error is at most the sum of the three: the fixed variance
-    /// `var(Xβ̂)`, quadratic in β̂ (twice `BETA_REL`), and the random and
-    /// residual variances, each quadratic in a std-dev (twice `STDDEV_REL`
-    /// each) (`r2_icc_rel`).
-    #[allow(dead_code)] // read by tests/inference_oracle.rs and tests/formula_anova.rs only
-    pub const R2_ICC_REL: f64 = 2.0 * BETA_REL + 4.0 * STDDEV_REL;
-    /// A Tukey-adjusted pairwise p-value against emmeans', relative: the
-    /// row's p band (`SATT_P_REL` on a t row, `WALD_P_REL` on a z row, equal)
-    /// plus R's `ptukey` error of 1e-5 relative where it agrees with the
-    /// studentized range (`tukey_p_rel`).
+    pub const QTUKEY_ABS: f64 = 5e-5;
+    /// R's `ptukey` error, 1e-5 relative where it agrees with commonstats'
+    /// `StudentizedRange` (df infinite or 30 ≤ df ≤ 25000, both tails at least
+    /// 1e-3; that type's doc comment measured it): the reference's own error.
     #[allow(dead_code)] // read by tests/inference_oracle.rs only
-    pub const TUKEY_P_REL: f64 = SATT_P_REL + 1e-5;
+    pub const PTUKEY_REL: f64 = 1e-5;
+
+    /// The reference distribution of a test statistic.
+    #[allow(dead_code)]
+    #[derive(Clone, Copy)]
+    pub enum Tail {
+        /// F on `q` numerator df and the row's denominator df (infinite: χ²_q / q).
+        F { q: f64 },
+        /// χ² on `q` df.
+        ChiSq { q: f64 },
+        /// Two-sided t on the row's df (infinite: the normal).
+        T,
+    }
+
+    /// The upper-tail p-value of `stat` under `tail` on denominator df `nu`.
+    #[allow(dead_code)]
+    pub fn tail_p(tail: Tail, stat: f64, nu: f64) -> f64 {
+        use commonstats::dist::{ChiSquared, ContinuousCdf, FisherF, Normal, StudentT};
+        let sf = match tail {
+            Tail::F { q } if nu.is_infinite() => ChiSquared::new(q).map(|d| d.sf(q * stat)),
+            Tail::F { q } => FisherF::new(q, nu).map(|d| d.sf(stat)),
+            Tail::ChiSq { q } => ChiSquared::new(q).map(|d| d.sf(stat)),
+            Tail::T if nu.is_infinite() => Normal::new(0.0, 1.0).map(|d| 2.0 * d.sf(stat.abs())),
+            Tail::T => StudentT::new(nu).map(|d| 2.0 * d.sf(stat.abs())),
+        };
+        sf.expect("a valid reference distribution").min(1.0)
+    }
+
+    /// A Wald statistic built from β̂ and its covariance, compared with
+    /// another engine's, on the scale `r = √(q·F)` (`√χ²` for a χ²
+    /// on `q` df): each of its `q` whitened contrasts moves by at most
+    /// `SE_FRAC` (β̂ within `SE_FRAC` of its SE), so `Δr ≤ SE_FRAC·√q`, and an
+    /// SE scale error `se_band` moves `r` by `se_band·r`. Returns the
+    /// statistic's interval around the reference `stat`.
+    #[allow(dead_code)]
+    pub fn wald_interval(tail: Tail, stat: f64, se_band: f64) -> (f64, f64) {
+        let (q, to_r) = match tail {
+            Tail::F { q } => (q, q),
+            Tail::ChiSq { q } => (q, 1.0),
+            Tail::T => (1.0, 1.0),
+        };
+        let r = (to_r * stat).sqrt();
+        let dr = SE_FRAC * q.sqrt() + se_band * r;
+        ((r - dr).max(0.0).powi(2) / to_r, (r + dr).powi(2) / to_r)
+    }
+
+    /// The interval of `rel` relative around the reference `stat`.
+    #[allow(dead_code)]
+    pub fn rel_interval(stat: f64, rel: f64) -> (f64, f64) {
+        (stat - rel * stat.abs(), stat + rel * stat.abs())
+    }
+
+    /// The p-value band of a row against another engine's: the tail over the statistic's
+    /// interval and the denominator df's, at its four corners, so the carry
+    /// through the tail is exact, not linearized.
+    #[allow(dead_code)]
+    pub fn p_interval(tail: Tail, stat: (f64, f64), nu: (f64, f64)) -> (f64, f64) {
+        let p = [
+            tail_p(tail, stat.0, nu.0),
+            tail_p(tail, stat.0, nu.1),
+            tail_p(tail, stat.1, nu.0),
+            tail_p(tail, stat.1, nu.1),
+        ];
+        (
+            p.iter().copied().fold(f64::INFINITY, f64::min),
+            p.iter().copied().fold(0.0, f64::max),
+        )
+    }
+
+    /// The band of a Tukey-adjusted p-value of a pairwise row among `k`
+    /// levels: the studentized range's tail at `q = √2·|t|` over the row's
+    /// `|t|` and df intervals, at the four corners, widened by
+    /// [`PTUKEY_REL`], the reference's own error.
+    #[allow(dead_code)] // read by tests/inference_oracle.rs only
+    pub fn tukey_p_interval(k: f64, abs_t: (f64, f64), nu: (f64, f64)) -> (f64, f64) {
+        use commonstats::dist::{ContinuousCdf, StudentizedRange};
+        let p = |t: f64, nu: f64| {
+            StudentizedRange::new(k, nu)
+                .map(|d| d.sf(std::f64::consts::SQRT_2 * t))
+                .expect("a valid studentized range")
+        };
+        let c = [
+            p(abs_t.0, nu.0),
+            p(abs_t.0, nu.1),
+            p(abs_t.1, nu.0),
+            p(abs_t.1, nu.1),
+        ];
+        let lo = c.iter().copied().fold(f64::INFINITY, f64::min);
+        let hi = c.iter().copied().fold(0.0, f64::max);
+        (lo * (1.0 - PTUKEY_REL), hi * (1.0 + PTUKEY_REL))
+    }
+
+    /// A denominator df's interval at `DF_E2E_REL` (infinite stays infinite).
+    #[allow(dead_code)]
+    pub fn df_interval(nu: f64) -> (f64, f64) {
+        (nu * (1.0 - DF_E2E_REL), nu * (1.0 + DF_E2E_REL))
+    }
+
+    /// The half-width of `band` on `got`'s side of `want`: a check of `got`
+    /// against `want` reads `|got − want|` in these units within 1.
+    #[allow(dead_code)]
+    pub fn side(got: f64, want: f64, band: (f64, f64)) -> f64 {
+        if got == want {
+            // Equal values pass whatever the width, a capped p of 1 included.
+            1.0
+        } else if got > want {
+            band.1 - want
+        } else {
+            want - band.0
+        }
+    }
+
+    /// Marginal and conditional R² and the adjusted and unadjusted ICC against
+    /// another engine's, relative. Each is a ratio `N/D` of sums of three
+    /// variances `v_k`, and `d ln(N/D) = Σ_k c_k d ln v_k` with every
+    /// `|c_k| ≤ 1`, so its error is at most the sum of the three: the random
+    /// and residual variances, each twice `STDDEV_REL`, and the fixed
+    /// variance `var(Xβ̂)`, which moves by at most `2·Σⱼ |Δβ̂ⱼ|·sd(xⱼ)/sd(Xβ̂)`
+    /// with `|Δβ̂ⱼ| ≤ SE_FRAC·SEⱼ`; rounded up. `x` is the row-major `n × p`
+    /// design of glmm's fit, `beta` and `se` its estimates. The band leaves out
+    /// one term: on a log or logit link `r2_nakagawa`'s distribution-specific
+    /// variance is a function of β̂₀, so it moves with β̂₀ as well.
+    #[allow(dead_code)] // read by tests/inference_oracle.rs and tests/formula_anova.rs only
+    pub fn r2_icc_band(x: &[f64], n: usize, beta: &[f64], se: &[f64]) -> f64 {
+        let p = beta.len();
+        let sd = |v: &dyn Fn(usize) -> f64| {
+            let mean = (0..n).map(v).sum::<f64>() / n as f64;
+            ((0..n).map(|i| (v(i) - mean).powi(2)).sum::<f64>() / n as f64).sqrt()
+        };
+        let fixed = sd(&|i| (0..p).map(|j| x[i * p + j] * beta[j]).sum());
+        let moved: f64 = (0..p).map(|j| se[j] * sd(&|i| x[i * p + j])).sum();
+        super::class::round_up_125(2.0 * SE_FRAC * moved / fixed + 4.0 * STDDEV_REL)
+    }
+
     /// A bound of a profile-likelihood interval against lme4's
     /// `confint(method = "profile")`, in units of lme4's interval width: the
     /// std-dev band, since a bound is a point of the deviance surface located
     /// as the estimate is (`profile_ci_rel`).
     #[allow(dead_code)] // read by tests/inference_oracle.rs and tests/formula_anova.rs only
     pub const PROFILE_CI_REL: f64 = STDDEV_REL;
+    /// A pairwise contrast's `t = est/SE` against emmeans', in units of
+    /// `max(1, |t|)`: `Δt ≤ SE_FRAC + |t|·ΔSE/SE`, with the SE band `se_band`
+    /// of the row.
+    #[allow(dead_code)] // read by tests/inference_oracle.rs and tests/formula_anova.rs only
+    pub const fn t_rel(se_band: f64) -> f64 {
+        SE_FRAC + se_band
+    }
 }
 
 // ── Golden schema ────────────────────────────────────────────────────────────
@@ -164,6 +328,11 @@ pub struct Golden {
     /// estimated, not how the harness fed it.
     #[serde(skip)]
     pub weights_col: Option<String>,
+    /// Columns holding the survey weights, one per level, lowest first, from
+    /// the manifest entry's `survey_weights` (the survey tier), fed to
+    /// [`glmm::Data::survey_weights`].
+    #[serde(skip)]
+    pub survey_cols: Option<Vec<String>>,
     /// From the weights tier (rungs 29-43), whose references
     /// (`tools/goldens_weights.R`) write a different field set for fixed-only
     /// non-Gaussian fits than `goldens_agq.R` does. Read by `shape_of` and
@@ -305,10 +474,13 @@ fn rel(got: f64, want: f64) -> f64 {
 ///
 /// `ctx` is `"<dataset>: <quantity>"` (with an optional `[i]` index suffix),
 /// which is the key `grid/divergences.json` is written against.
-fn adjudicate(observed: f64, band: f64, ctx: &str, detail: &dyn Fn() -> String) {
+#[track_caller]
+fn adjudicate(observed: f64, band: f64, class: &str, ctx: &str, detail: &dyn Fn() -> String) {
     if observed <= band {
+        class::watch(class, observed / band);
         return;
     }
+    // A documented divergence prints no watch line: its registry entry bounds it.
     match divergence::registry().covers(ctx, observed) {
         divergence::Coverage::Documented => {}
         divergence::Coverage::Exceeded { id, max_rel } => panic!(
@@ -319,25 +491,32 @@ fn adjudicate(observed: f64, band: f64, ctx: &str, detail: &dyn Fn() -> String) 
     }
 }
 
+/// `got` against an external engine's `want`, relative, within `band`: a
+/// quantity with no SE of its own, or one carrying such bands.
+#[track_caller]
 pub fn assert_rel(got: f64, want: f64, band: f64, ctx: &str) {
     let r = rel(got, want);
-    adjudicate(r, band, ctx, &|| {
+    adjudicate(r, band, "SEARCH_NO_SE", ctx, &|| {
         format!("{ctx}: glmm={got} oracle={want} (rel {r:.3e} > {band:.0e})")
     });
 }
 
-/// `|got − want|` in units of `scale` (positive), within `band`.
-#[allow(dead_code)] // used by tests/inference_oracle.rs only
-pub fn assert_rel_to(got: f64, want: f64, scale: f64, band: f64, ctx: &str) {
+/// `|got − want|` in units of `scale` (positive), within `band`, printed in
+/// the watch report under `class`.
+#[track_caller]
+pub fn assert_rel_to(got: f64, want: f64, scale: f64, band: f64, class: &str, ctx: &str) {
     let d = (got - want).abs() / scale;
-    adjudicate(d, band, ctx, &|| {
+    adjudicate(d, band, class, ctx, &|| {
         format!("{ctx}: glmm={got} oracle={want} (|diff| / {scale} = {d:.3e} > {band:.0e})")
     });
 }
 
+/// `got` against an external engine's `want` within an absolute `band`, for
+/// a quantity on a fixed scale that can sit near 0 (a correlation).
+#[track_caller]
 pub fn assert_abs(got: f64, want: f64, band: f64, ctx: &str) {
     let d = (got - want).abs();
-    adjudicate(d, band, ctx, &|| {
+    adjudicate(d, band, "SEARCH_NO_SE", ctx, &|| {
         format!("{ctx}: glmm={got} oracle={want} (abs {d:.3e} > {band:.0e})")
     });
 }
@@ -366,7 +545,9 @@ pub mod divergence {
         pub cell: String,
         pub comparison: Vec<String>,
         pub quantities: Vec<String>,
-        pub max_rel: f64,
+        /// The largest difference covered, per quantity, in the unit its
+        /// consumer compares that quantity in.
+        pub max_rel: std::collections::BTreeMap<String, f64>,
         pub direction: String,
         pub summary: String,
     }
@@ -387,7 +568,8 @@ pub mod divergence {
 
     pub struct Registry {
         entries: Vec<Entry>,
-        fired: Mutex<BTreeSet<String>>,
+        /// `(entry id, quantity)` pairs matched so far.
+        fired: Mutex<BTreeSet<(String, String)>>,
     }
 
     /// This tier's name in an entry's `comparison` list.
@@ -424,25 +606,38 @@ pub mod divergence {
             }) else {
                 return Coverage::NotDocumented;
             };
-            if observed > e.max_rel {
+            let max_rel = *e
+                .max_rel
+                .get(quantity)
+                .unwrap_or_else(|| panic!("divergence entry {}: no max_rel for {quantity}", e.id));
+            if observed > max_rel {
                 return Coverage::Exceeded {
                     id: e.id.clone(),
-                    max_rel: e.max_rel,
+                    max_rel,
                 };
             }
             self.fired
                 .lock()
                 .expect("divergence registry mutex")
-                .insert(e.id.clone());
+                .insert((e.id.clone(), quantity.to_string()));
             Coverage::Documented
         }
 
-        /// Entry ids matched so far.
+        /// Ids of the entries whose every quantity matched so far. An entry
+        /// with one quantity still firing and another back inside its band is
+        /// left out, so the stale checks catch the dead quantity (as
+        /// `grid/compare.R` tracks firing per id and quantity).
         pub fn fired(&self) -> BTreeSet<String> {
-            self.fired
-                .lock()
-                .expect("divergence registry mutex")
-                .clone()
+            let pairs = self.fired.lock().expect("divergence registry mutex");
+            self.entries
+                .iter()
+                .filter(|e| {
+                    e.quantities
+                        .iter()
+                        .all(|q| pairs.contains(&(e.id.clone(), q.clone())))
+                })
+                .map(|e| e.id.clone())
+                .collect()
         }
 
         /// Entries scoped to this tier, in file order.
@@ -468,16 +663,6 @@ pub mod divergence {
 }
 
 // ── deviance-convention alignment ───────────────────────────────────────────
-
-// This tier's own deviance-convention bands, pinned 2026-08-24 from the Δdev floor
-// measured over the 48-rung golden corpus: the largest benign |Δdev| there was
-// 1.65e-5, and DEV_EPS is ceil-to-one-significant-figure of ten times it. DEV_BIG is
-// the gap only a convention mismatch produces, not a fit difference, so a "win"
-// larger than it fails as a constants bug. The accuracy grid measures the same two
-// bands on its own corpus and lands elsewhere on `dev_eps`; the numbers are
-// independent and do not move together.
-pub const DEV_EPS: f64 = 2e-4;
-pub const DEV_BIG: f64 = 0.5;
 
 pub mod dev_align {
     //! Per-family × per-method deviance convention alignment, pinned here for the
@@ -627,8 +812,13 @@ pub mod dev_align {
 /// Asserting both directions means the divergence has to still be there — if a reference ever
 /// starts reporting the coefficient, or glmm stops flagging it, this fails
 /// instead of silently passing.
+///
+/// With `se`, glmm's SEs, each coefficient is compared in units of its SE
+/// within `band`; without, relative.
+#[track_caller]
 pub fn assert_coefs(
     got: &[f64],
+    se: Option<&[f64]>,
     aliased: &[bool],
     align: &[usize],
     want: &[Option<f64>],
@@ -643,7 +833,14 @@ pub fn assert_coefs(
                     !aliased[j],
                     "{ctx}[{o}]: glmm flags this column aliased, the reference reports {w}"
                 );
-                assert_rel(got[j], *w, band, &format!("{ctx}[{o}]"));
+                let ctx = format!("{ctx}[{o}]");
+                match se {
+                    Some(se) => {
+                        assert!(se[j].is_finite() && se[j] > 0.0, "{ctx}: SE {}", se[j]);
+                        assert_rel_to(got[j], *w, se[j], band, "SEARCH_SE", &ctx);
+                    }
+                    None => assert_rel(got[j], *w, band, &ctx),
+                }
             }
             None => assert!(
                 aliased[j],
@@ -999,14 +1196,28 @@ pub fn refit_with(
     let mut lo =
         lower(&formula, &table, family_of(g)).unwrap_or_else(|e| panic!("{formula}: {e:?}"));
     lo.weights = weights;
+    let column = |name: &str| -> Vec<f64> {
+        let j = col_index(&header, name);
+        rows.iter()
+            .map(|r| r[j].parse().expect("weight parse"))
+            .collect()
+    };
+    lo.survey = g
+        .survey_cols
+        .as_ref()
+        .map(|names| names.iter().map(|w| column(w)).collect());
 
     let mut opts = FitOptions::default();
     opts.nagq = g.nagq;
     opts.wald_se = wald_se;
     opts.reml = g.reml;
-    // R's references use the weights as given.
-    opts.weight_power = Some(WeightPower::Fixed(1.0));
-    let fit = glmm::fit(&lo.data(), lo.spec(), &opts).unwrap();
+    // R's references use the prior weights as given; a survey fit takes no
+    // weight power.
+    if lo.survey.is_none() {
+        opts.weight_power = Some(WeightPower::Fixed(1.0));
+    }
+    let fit = glmm::fit(&lo.data(), lo.spec(), &opts)
+        .unwrap_or_else(|e| panic!("{}: fit failed: {e:?}", g.name));
     let group_names = lo.re_groups.iter().map(|r| r.name.clone()).collect();
     (fit, lo.col_names, group_names)
 }

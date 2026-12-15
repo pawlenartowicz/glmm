@@ -29,18 +29,11 @@ use std::collections::HashMap;
 
 // ── Helpers ──────────────────────────────────────────────────────────────────
 
-/// Band for the frontend-equivalence assertions below.
-///
-/// Mirrors `PIN_REL_ITER` in `src/fit/common_tests.rs` — change together. It is
-/// restated rather than imported because `common_tests` is `pub(crate)` and
-/// `cfg(test)`, so an integration test cannot reach it, and widening the crate's
-/// surface to relocate a constant is the wrong trade.
-///
-/// In practice every comparison here lands on 0.0: the two routes hand the
-/// kernel byte-identical inputs, and the kernel is deterministic. The band is
-/// margin against a future frontend that legitimately reorders rows or clusters,
-/// which would perturb the last bit without changing the model.
-const PIN_REL_ITER: f64 = 1e-7;
+#[allow(dead_code)]
+#[path = "oracle_support/class.rs"]
+mod class;
+
+use class::{assert_exact, assert_exact_on_scale, assert_no_se, assert_pin};
 
 /// Parse a committed validation CSV into trimmed, unquoted string fields (mirrors the
 /// hand-parse the in-crate kernel tests use — no CSV crate).
@@ -110,51 +103,32 @@ fn design(n: usize, cols: &[Vec<f64>]) -> Vec<f64> {
     x
 }
 
-/// `|a-b| <= atol + rtol*|b|`.
-fn close(a: f64, b: f64, rtol: f64, atol: f64) -> bool {
-    (a - b).abs() <= atol + rtol * b.abs()
-}
-
-fn assert_vec_close(got: &[f64], want: &[f64], ctx: &str) {
-    assert_eq!(got.len(), want.len(), "{ctx}: length");
-    for (i, (&g, &w)) in got.iter().zip(want).enumerate() {
-        assert!(
-            close(g, w, PIN_REL_ITER, 0.0),
-            "{ctx}[{i}]: formula {g} vs hand-built {w}"
-        );
-    }
-}
-
 /// Every fitted quantity the frontend can move: a lowering bug shows up in the
 /// design, the ids, or nowhere. Asserting the whole `Fit` rather than β alone is
-/// what makes "nowhere" checkable.
+/// what makes "nowhere" checkable. Both routes hand the kernel the same inputs,
+/// so the fits are the same math: EXACT.
 fn assert_same_fit(got: &Fit, want: &Fit, ctx: &str) {
     assert_eq!(got.converged(), want.converged(), "{ctx}: converged");
-    assert_vec_close(got.beta(), want.beta(), &format!("{ctx}: beta"));
-    assert_vec_close(got.se(), want.se(), &format!("{ctx}: se"));
+    assert_exact(got.beta(), want.beta(), 1.0, &format!("{ctx}: beta"));
+    assert_exact(got.se(), want.se(), 1.0, &format!("{ctx}: se"));
     assert_eq!(
         got.n_groupings(),
         want.n_groupings(),
         "{ctx}: varcorr block count"
     );
     for k in 0..want.n_groupings() {
-        assert_vec_close(
+        assert_exact(
             &got.varcorr(k),
             &want.varcorr(k),
+            1.0,
             &format!("{ctx}: varcorr[{k}]"),
         );
     }
-    assert!(
-        close(got.dispersion(), want.dispersion(), PIN_REL_ITER, 0.0),
-        "{ctx}: dispersion {} vs hand-built {}",
-        got.dispersion(),
-        want.dispersion()
-    );
-    assert!(
-        close(got.loglik(), want.loglik(), PIN_REL_ITER, 0.0),
-        "{ctx}: loglik {} vs hand-built {}",
-        got.loglik(),
-        want.loglik()
+    assert_exact(
+        &[got.dispersion(), got.loglik()],
+        &[want.dispersion(), want.loglik()],
+        1.0,
+        &format!("{ctx}: dispersion, loglik"),
     );
 }
 
@@ -459,6 +433,206 @@ fn flat_nested_spelling_keeps_plain_labels() {
     }
 }
 
+// ── Groupings of several factors ─────────────────────────────────────────────
+
+/// A deterministic value in `[-0.5, 0.5)` for `key`, from integer
+/// arithmetic (an LCG step), so the nested tables need no RNG.
+fn jitter(key: u64) -> f64 {
+    let h = key
+        .wrapping_mul(6_364_136_223_846_793_005)
+        .wrapping_add(1_442_695_040_888_963_407);
+    ((h >> 33) % 10_000) as f64 / 10_000.0 - 0.5
+}
+
+/// Twelve parents `a` (`s01`..`s12`), `children` children `b` per parent
+/// labelled `c1`.. (repeating across parents), `grandchildren` children `c`
+/// per child labelled `d1`.. (`0` for none), and `rows` rows per smallest
+/// unit. `y` carries an intercept at every level, and an `x` slope at both
+/// levels of a two-level table (no `grandchildren`). Flat
+/// columns `ab` and `abc` hold the joined labels, so the flat spellings get
+/// the same sorted level order as the tuple ids.
+fn nested_table(children: usize, grandchildren: usize, rows: usize) -> Table {
+    let (mut y, mut x) = (Vec::new(), Vec::new());
+    let mut cols: [Vec<String>; 5] = Default::default();
+    let units = grandchildren.max(1);
+    for i in 0..12u64 {
+        for j in 0..children as u64 {
+            for k in 0..units as u64 {
+                for r in 0..rows as u64 {
+                    let (a, b, c) = (
+                        format!("s{:02}", i + 1),
+                        format!("c{}", j + 1),
+                        format!("d{}", k + 1),
+                    );
+                    let xi = ((r * 7 + j * 3 + k * 5 + i) % 9) as f64 - 4.0;
+                    let child_key = 1000 + 10 * i + j;
+                    let (slopes, unit) = if grandchildren > 0 {
+                        (0.0, 1.2 * jitter(100_000 + 100 * i + 10 * j + k))
+                    } else {
+                        (jitter(200 + i) + 0.8 * jitter(child_key + 5000), 0.0)
+                    };
+                    let parent = 2.0 * jitter(100 + i);
+                    let child = 1.5 * jitter(child_key);
+                    let noise = 0.6 * jitter(1_000_000 + 1000 * i + 100 * j + 10 * k + r);
+                    y.push(1.0 + (0.5 + slopes) * xi + parent + child + unit + noise);
+                    x.push(xi);
+                    cols[3].push(format!("{a}:{b}"));
+                    cols[4].push(format!("{a}:{b}:{c}"));
+                    cols[0].push(a);
+                    cols[1].push(b);
+                    cols[2].push(c);
+                }
+            }
+        }
+    }
+    let n = y.len();
+    let [a, b, c, ab, abc] = cols;
+    Table {
+        columns: vec![
+            ("y".into(), Column::Numeric(y)),
+            ("x".into(), Column::Numeric(x)),
+            ("a".into(), Column::factor_from_labels(&a)),
+            ("b".into(), Column::factor_from_labels(&b)),
+            ("c".into(), Column::factor_from_labels(&c)),
+            ("ab".into(), Column::factor_from_labels(&ab)),
+            ("abc".into(), Column::factor_from_labels(&abc)),
+        ],
+        n,
+    }
+}
+
+/// Fit `formula` and `flat` on `table` with conditional variances on, and
+/// assert they are one model: every extra grouping `Crossed`, equal lowered
+/// ids, the same fit (EXACT: the same ids reach the same route), both
+/// converged and not singular, and conditional prediction on the training
+/// rows equal to `fitted()`. Returns the `formula` model.
+fn assert_same_as_flat(formula: &str, flat: &str, table: &Table) -> glmm::formula::Model {
+    let mut opts = FitOptions::default();
+    opts.condvar = true;
+    let m = glmm::formula::fit(formula, table, Family::Gaussian, &opts).unwrap();
+    let m_flat = glmm::formula::fit(flat, table, Family::Gaussian, &opts).unwrap();
+    for model in [&m, &m_flat] {
+        let lo = model.lowered();
+        for g in &lo.model.re.as_ref().unwrap().extra_groupings {
+            assert_eq!(g.relation, GroupingRelation::Crossed, "{}", model.formula());
+        }
+        let fit = model.fit();
+        assert!(fit.converged(), "{} did not converge", model.formula());
+        assert!(!fit.singular(), "{} is singular", model.formula());
+    }
+    assert_eq!(m.lowered().ids, m_flat.lowered().ids, "{formula}: ids");
+    assert_same_fit(m.fit(), m_flat.fit(), formula);
+    let p = glmm::formula::predict(&m, table, &glmm::PredictOptions::default()).unwrap();
+    assert_exact(
+        &p.fit,
+        m.fit().fitted(),
+        1.0,
+        &format!("{formula}: predict"),
+    );
+    m
+}
+
+/// `(x | a/b)` is lme4's `(x | a) + (x | a:b)`: with unique child labels, the
+/// flat `(1 + x | a) + (1 + x | ab)`. A slope at both levels lands on a
+/// layout that forms no conditional variances.
+#[test]
+fn a_slope_on_a_nest_fits_as_its_flat_spelling() {
+    let table = nested_table(3, 0, 4);
+    let m = assert_same_as_flat(
+        "y ~ x + (x | a/b)",
+        "y ~ x + (1 + x | a) + (1 + x | ab)",
+        &table,
+    );
+    let names: Vec<&str> = m
+        .lowered()
+        .re_groups
+        .iter()
+        .map(|g| g.name.as_str())
+        .collect();
+    assert_eq!(names, ["a", "a:b"]);
+    for g in 0..m.fit().n_groupings() {
+        assert!(m.fit().condvar(g).is_empty(), "grouping {g}");
+    }
+}
+
+/// `(1 | a/b/c)` is `(1 | a) + (1 | a:b) + (1 | a:b:c)`: with unique labels,
+/// the flat `(1 | a) + (1 | ab) + (1 | abc)`.
+#[test]
+fn a_three_factor_chain_fits_as_its_flat_spelling() {
+    let table = nested_table(3, 2, 3);
+    let m = assert_same_as_flat(
+        "y ~ x + (1 | a/b/c)",
+        "y ~ x + (1 | a) + (1 | ab) + (1 | abc)",
+        &table,
+    );
+    let names: Vec<&str> = m
+        .lowered()
+        .re_groups
+        .iter()
+        .map(|g| g.name.as_str())
+        .collect();
+    assert_eq!(names, ["a", "a:b", "a:b:c"]);
+}
+
+/// A slope at the child only keeps the conditional variances.
+#[test]
+fn a_child_only_slope_keeps_conditional_variances() {
+    let table = nested_table(3, 0, 4);
+    let mut opts = FitOptions::default();
+    opts.condvar = true;
+    let m = glmm::formula::fit(
+        "y ~ x + (1 | a) + (1 + x | a:b)",
+        &table,
+        Family::Gaussian,
+        &opts,
+    )
+    .unwrap();
+    assert!(m.fit().converged() && !m.fit().singular());
+    for g in 0..m.fit().n_groupings() {
+        assert!(!m.fit().condvar(g).is_empty(), "grouping {g}");
+    }
+}
+
+/// A declared nest whose child also carries a slope term lowers crossed, as
+/// its flat spelling with `(1 | a:b)` does.
+#[test]
+fn a_mixed_spelling_lowers_crossed() {
+    let table = nested_table(3, 0, 4);
+    let mixed = lower(
+        "y ~ x + (1 | a/b) + (0 + x | a:b)",
+        &table,
+        Family::Gaussian,
+    )
+    .unwrap();
+    let flat = lower(
+        "y ~ x + (1 | a) + (1 | a:b) + (0 + x | a:b)",
+        &table,
+        Family::Gaussian,
+    )
+    .unwrap();
+    assert_eq!(mixed.model, flat.model);
+    assert_eq!(mixed.ids, flat.ids);
+    type Group = (String, Vec<String>, Vec<usize>, Vec<Option<String>>);
+    let groups = |lo: &glmm::formula::Lowered| -> Vec<Group> {
+        lo.re_groups
+            .iter()
+            .map(|g| {
+                let labels = g.slot_labels.clone();
+                (
+                    g.name.clone(),
+                    g.terms.clone(),
+                    g.term_index.clone(),
+                    labels,
+                )
+            })
+            .collect()
+    };
+    assert_eq!(groups(&mixed), groups(&flat));
+    let extras = &mixed.model.re.as_ref().unwrap().extra_groupings;
+    assert_eq!(extras.len(), 1);
+    assert_eq!(extras[0].relation, GroupingRelation::Crossed);
+}
+
 // ── GLMM ─────────────────────────────────────────────────────────────────────
 
 /// `cbind(incidence, failures) ~ …` must lower to exactly the proportion +
@@ -575,9 +749,9 @@ fn a_group_id_not_below_n_is_refused() {
     }
 }
 
-/// A binomial GLMM whose response is all 0 or all 1 has no finite maximum: it
-/// ends not converged and `Separated`, as a Poisson GLMM on all-zero counts
-/// does, never converged at |β₀| ≈ 50.
+/// A binomial GLMM or GLM whose response is all 0 or all 1 has no finite
+/// maximum: it ends not converged and `Separated`, as a Poisson GLMM on
+/// all-zero counts does, never converged at |β₀| ≈ 50.
 #[test]
 fn constant_binomial_response_is_separated_not_converged() {
     let n = 40;
@@ -594,18 +768,20 @@ fn constant_binomial_response_is_separated_not_converged() {
             ],
             n,
         };
-        let model =
-            glmm::formula::fit("y ~ x + (1 | g)", &table, logit(), &FitOptions::default()).unwrap();
-        let fit = model.fit();
-        assert!(!fit.converged(), "y = {value}");
-        assert!(
-            fit.diagnostics()
-                .notes
-                .iter()
-                .any(|n| matches!(n, Note::Separated)),
-            "y = {value}: {:?}",
-            fit.diagnostics().notes
-        );
+        for formula in ["y ~ x + (1 | g)", "y ~ x"] {
+            let model =
+                glmm::formula::fit(formula, &table, logit(), &FitOptions::default()).unwrap();
+            let fit = model.fit();
+            assert!(!fit.converged(), "{formula}, y = {value}");
+            assert!(
+                fit.diagnostics()
+                    .notes
+                    .iter()
+                    .any(|n| matches!(n, Note::Separated)),
+                "{formula}, y = {value}: {:?}",
+                fit.diagnostics().notes
+            );
+        }
     }
 }
 
@@ -1240,9 +1416,10 @@ fn formula_door_shares_the_identification_check() {
 /// in `tests/validation_oracle.rs`, which is what makes them valid answers to pin.
 #[test]
 fn re_groups_align_with_varcorr_blocks() {
-    // Pinned from glmm; validated by the `penicillin_lmm` oracle cell.
+    // Pinned on the anchor with glmm 0.10.0 (`assert_pin`); validated by the
+    // `penicillin_lmm` oracle cell.
     const PLATE_SD: f64 = 0.8467043253286997;
-    const SAMPLE_SD: f64 = 1.9315583874608409;
+    const SAMPLE_SD: f64 = 1.931558365741369;
 
     let data = rows(include_str!(
         "../../validation/data/empirical/Penicillin.csv"
@@ -1281,10 +1458,7 @@ fn re_groups_align_with_varcorr_blocks() {
         // The variance actually sitting in block k must be the one belonging to
         // the grouping named at index k — this is what a swap breaks.
         let got = f.varcorr(k)[0].sqrt();
-        assert!(
-            close(got, *sd, PIN_REL_ITER, 0.0),
-            "block {k} ({name}) sd {got} vs pinned {sd}"
-        );
+        assert_pin(&[got], &[*sd], &format!("block {k} ({name}) sd"));
     }
     // Guard the guard: the two stddevs must actually differ, or a swap would
     // slip through the check above.
@@ -1340,16 +1514,8 @@ fn declared_factor_level_order_picks_the_reference_level() {
     let f2 = glmm::fit(&lo2.data(), lo2.spec(), &FitOptions::default()).unwrap();
     assert!(f1.converged() && f2.converged());
     // Intercept = mean of the base level: "low" ≈ 1.05 vs "high" ≈ 3.05.
-    assert!(
-        close(f1.beta()[0], 1.05, 1e-6, 1e-6),
-        "base low: {}",
-        f1.beta()[0]
-    );
-    assert!(
-        close(f2.beta()[0], 3.05, 1e-6, 1e-6),
-        "base high: {}",
-        f2.beta()[0]
-    );
+    assert_exact(&[f1.beta()[0]], &[1.05], 1.0, "base low");
+    assert_exact(&[f2.beta()[0]], &[3.05], 1.0, "base high");
 }
 
 /// `y ~ x:z + xz` with `xz = x * z` is rank deficient. R sorts terms by degree,
@@ -1386,7 +1552,7 @@ fn rank_deficient_interaction_drops_the_column_r_drops() {
     let reduced = lower("y ~ xz + (1|g)", &table, Family::Gaussian).unwrap();
     let want = glmm::fit(&reduced.data(), reduced.spec(), &FitOptions::default()).unwrap();
     assert!(fit.converged() && want.converged());
-    assert_vec_close(&fit.beta()[..2], want.beta(), "kept coefficients");
+    assert_exact(&fit.beta()[..2], want.beta(), 1.0, "kept coefficients");
 }
 
 /// `offset(log(e))` in the formula must produce the same fit as passing the
@@ -1450,6 +1616,7 @@ fn run_fit_returns_lowered_response_and_nobs() {
             o.condvar = true;
             o
         },
+        None,
         None,
         None,
         None,
@@ -1546,6 +1713,7 @@ mod reml_rule {
                 o.reml = reml;
                 o
             },
+            None,
             None,
             None,
             None,
@@ -1827,6 +1995,7 @@ mod weight_power_readers {
             Some(w),
             None,
             None,
+            None,
             TermTest::Wald,
         )
         .unwrap()
@@ -1893,6 +2062,7 @@ mod weight_power_readers {
                 Family::Gaussian,
                 Some(w),
                 None,
+                false,
                 &parts(r),
                 3,
                 7,
@@ -2014,10 +2184,9 @@ mod robust_fits {
     ];
 
     /// clubSandwich's CR2 on nlme's `lme` (one grouping factor) and HC2
-    /// on `gls`, REML, at the reference's power (1, or nlme's δ̂ shared),
-    /// SE and df to 1e-7. The variance estimates are printed beside them:
-    /// nlme settles τ² to about 3e-7 relative, which bounds what the SEs can
-    /// share.
+    /// on `gls`, REML, at the reference's power (1, or nlme's δ̂ shared):
+    /// SE and df of two searched fits, at the SEARCH band with no SE. The
+    /// variance estimates are printed beside them.
     #[test]
     fn cr2_and_hc2_match_club_sandwich_on_nlme_fits() {
         for (name, data, formula) in LME {
@@ -2041,7 +2210,8 @@ mod robust_fits {
             eprintln!(
                 "G5 {name}: se {se:.2e} df {df:.2e} beta {beta:.2e} sigma2 {s2:.2e} tau2 {t2:.2e}"
             );
-            assert!(se < 1e-7 && df < 1e-7, "{name}: se {se:.2e} df {df:.2e}");
+            assert_no_se(fit.se(), &numbers(&g["se"]), &format!("{name}: se"));
+            assert_no_se(fit.coef_df(), &numbers(&g["df"]), &format!("{name}: df"));
         }
     }
 
@@ -2063,7 +2233,8 @@ mod robust_fits {
     const ROBUST: Option<SeType> = Some(SeType::Robust);
 
     /// Through the formula door: claimed weights with a named robust SE
-    /// are HC2 with the Bell–McCaffrey df, to 1e-10 of clubSandwich on `lm`.
+    /// are HC2 with the Bell–McCaffrey df, clubSandwich's on `lm` (a closed
+    /// form on both sides: EXACT, `vcov` on the scale of its larger diagonal).
     #[test]
     fn claimed_weights_with_robust_se_are_hc2() {
         for name in ["hc2_n20", "hc2_n100"] {
@@ -2083,14 +2254,17 @@ mod robust_fits {
                 .iter()
                 .flat_map(numbers)
                 .collect();
-            let vcov = fit
-                .vcov()
-                .iter()
-                .zip(&want)
-                .map(|(a, b)| (a - b).abs() / want[0].abs().max(want[p + 1].abs()))
-                .fold(0.0, f64::max);
-            eprintln!("G4 {name}: se {se:.2e} df {df:.2e} vcov {vcov:.2e}");
-            assert!(se < 1e-10 && df < 1e-10 && vcov < 1e-10, "{name}");
+            let scale = want[0].abs().max(want[p + 1].abs());
+            eprintln!("G4 {name}: se {se:.2e} df {df:.2e}");
+            assert_exact(fit.se(), &numbers(&g["se"]), 1.0, &format!("{name}: se"));
+            assert_exact(
+                fit.coef_df(),
+                &numbers(&g["df"]),
+                1.0,
+                &format!("{name}: df"),
+            );
+            let scale = vec![scale; want.len()];
+            assert_exact_on_scale(fit.vcov(), &want, &scale, &format!("{name}: vcov"));
         }
     }
 
@@ -2245,10 +2419,12 @@ mod robust_fits {
         assert_eq!(a.aliased(), &[false, false, true, false]);
         let keep = [0usize, 1, 3];
         for (r, &o) in keep.iter().enumerate() {
-            assert!((a.se()[o] / b.se()[r] - 1.0).abs() < 1e-12, "se {o}");
-            assert!(
-                (a.coef_df()[o] / b.coef_df()[r] - 1.0).abs() < 1e-12,
-                "df {o}"
+            assert_exact(&[a.se()[o]], &[b.se()[r]], 1.0, &format!("se {o}"));
+            assert_exact(
+                &[a.coef_df()[o]],
+                &[b.coef_df()[r]],
+                1.0,
+                &format!("df {o}"),
             );
         }
         assert!(a.se()[2].is_nan() && a.coef_df()[2].is_nan());
@@ -2281,8 +2457,12 @@ mod robust_fits {
         assert_eq!(df, want_df);
         let a = aliased.fit().contrast_t(&[0.0, 1.0, 0.0, -1.0]).unwrap();
         let b = plain.fit().contrast_t(&[0.0, 1.0, -1.0]).unwrap();
-        assert!(rel(a.estimate, b.estimate) < 1e-12);
-        assert!(rel(a.se, b.se) < 1e-12 && rel(a.df, b.df) < 1e-12);
+        assert_exact(
+            &[a.estimate, a.se, a.df],
+            &[b.estimate, b.se, b.df],
+            1.0,
+            "contrast estimate, se, df",
+        );
         assert_eq!(a.notes, b.notes);
     }
 
@@ -2361,10 +2541,6 @@ mod robust_fits {
         (0..p).map(|k| f64::from(u8::from(k == j))).collect()
     }
 
-    fn rel(a: f64, b: f64) -> f64 {
-        (a / b - 1.0).abs()
-    }
-
     /// On a robust fit `contrast_t` reads the pieces, the Satterthwaite
     /// pass off too. A unit vector gives the coefficient's robust SE and df,
     /// another contrast `√(lᵀVl)` on its own df; one-row `contrast_f` is t²
@@ -2399,7 +2575,7 @@ mod robust_fits {
             .flat_map(|i| (0..p).map(move |j| (i, j)))
             .map(|(i, j)| l[i] * l[j] * v[i * p + j])
             .sum();
-        assert!(rel(t.se, var.sqrt()) < 1e-14);
+        assert_exact(&[t.se], &[var.sqrt()], 1.0, "se of lᵀβ");
         assert!(t.df.is_finite() && t.df > 0.0 && t.df != fit.coef_df()[1]);
         assert_eq!(t.t, t.estimate / t.se);
         let f = fit.contrast_f(&l, 1).unwrap();
@@ -2411,11 +2587,12 @@ mod robust_fits {
         for c in [1e160, 1e-160] {
             let lc: Vec<f64> = l.iter().map(|v| v * c).collect();
             let tc = fit.contrast_t(&lc).unwrap();
-            assert!(
-                rel(tc.t, t.t) < 1e-12 && rel(tc.se, c * t.se) < 1e-12,
-                "{c}: {tc:?}"
+            assert_exact(
+                &[tc.t, tc.se, tc.df],
+                &[t.t, c * t.se, t.df],
+                1.0,
+                &format!("{c}: t, se, df"),
             );
-            assert!(rel(tc.df, t.df) < 1e-12, "{c}: {tc:?}");
         }
 
         let two = [unit(p, 1), unit(p, 2)].concat();
@@ -2429,7 +2606,7 @@ mod robust_fits {
             robust.fit().contrast_f(&two, 2).unwrap(),
             model.fit().contrast_f(&two, 2).unwrap(),
         );
-        assert!(rel(r.f, mm.f) < 1e-12 && rel(r.den_df, mm.den_df) < 1e-12);
+        assert_exact(&[r.f, r.den_df], &[mm.f, mm.den_df], 1.0, "F, den df");
         assert_eq!(r.num_df, 2.0);
         assert_eq!(r.notes, vec![ContrastNote::ModelBasedJointTest]);
         // An all-zero one-row L takes the model F's rank-0 result.

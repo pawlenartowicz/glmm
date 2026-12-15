@@ -150,9 +150,21 @@ pub(crate) fn family_link(
     Ok((name, link))
 }
 
-/// `nagq`: odd, in `1..=MAX_NAGQ`.
+/// `nagq`: odd, in `1..=MAX_NAGQ`, or the port's null for automatic (0). An
+/// explicit 0 is refused: lme4 reads it as another, faster fit.
 fn nagq(inp: &mut Inputs) -> Result<u8, BindError> {
     let v = inp.value("nagq");
+    if v.is_null() {
+        return Ok(0);
+    }
+    if coerce::to_usize(&v).ok() == Some(0) {
+        let port = inp.port();
+        return Err(refuse(format!(
+            "{} = 0 (lme4's fast fit) is not supported; use {} for automatic or 1 for Laplace",
+            spell(port, "nagq"),
+            spell(port, "null")
+        )));
+    }
     coerce::to_usize(&v)
         .ok()
         .and_then(|n| u8::try_from(n).ok())
@@ -392,12 +404,14 @@ pub(crate) fn argument_notes(port: Port, args: &FitArgs, r: &FitResult) -> Vec<V
                 "{nagq} has no effect for {reason}, because nothing is approximated."
             )),
             // The family list mirrors `fit::common::agq_shape` — change together.
+            // A model with more than one grouping factor is refused before the
+            // fit ([`agq_refusal`]), so it never reaches this text.
             None => warning_record(
                 "agq_fallback",
                 format!(
                     "{nagq} works only for binomial, Poisson, negative-binomial or Gamma models \
-                     whose random effects are in one grouping factor, with at most {MAX_AGQ_Q} \
-                     random effects in it. This model was fitted without adaptive quadrature."
+                     with at most {MAX_AGQ_Q} random effects in their grouping factor. This \
+                     model was fitted without adaptive quadrature."
                 ),
             ),
         });
@@ -410,6 +424,18 @@ pub(crate) fn argument_notes(port: Port, args: &FitArgs, r: &FitResult) -> Vec<V
         )));
     }
     notes
+}
+
+/// The refusal of `nagq` above 1 on a model with more than one grouping
+/// factor (`orchestrate::PortError::agq_extra_groupings`), in the port's
+/// spelling.
+pub(crate) fn agq_refusal(port: Port, nagq: u8) -> BindError {
+    refuse(format!(
+        "{}={nagq} needs a single grouping factor (no crossed or nested extra groupings); use \
+         {}, the Laplace approximation.",
+        spell(port, "nagq"),
+        spell(port, "nagq_1")
+    ))
 }
 
 /// `nsim`: a whole number in `1..=MAX_NSIM`.

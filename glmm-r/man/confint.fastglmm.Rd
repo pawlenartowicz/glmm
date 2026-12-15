@@ -57,7 +57,8 @@ correlation whose profile stays inside the cutoff up to -1 or 1 has that
 limit. An undetermined bound is \code{NA}. A random-slope column far from zero
 can leave poor or undetermined bounds on the rows of its own random-effect
 block; centering the column avoids this. A GLMM, a model without random
-effects, and a design with an aliased column are refused with an error. The
+effects, a design with an aliased column, and a survey fit
+(\code{survey_weights}) are refused with an error. The
 Python port's \code{Fit.profile_confint()} computes the same intervals.
 
 \code{method = "boot"} is not available: bootstrap intervals need refitting

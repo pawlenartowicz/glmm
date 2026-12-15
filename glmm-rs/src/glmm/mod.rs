@@ -158,8 +158,8 @@ pub const PIRLS_TOL_REL: f64 = 1e-9;
 /// likelihood) stop 5e-5 to 5e-3 deviance units above glmmTMB's optimum, where
 /// BOBYQA stalls on the leftover noise. With the Newton step at this band all
 /// of them, the 30000-row Gamma/log cell that stalled at its start, and every
-/// other non-canonical mixed cell of the grid land within dev_eps (4e-5) of
-/// glmmTMB's deviance; a 1e-10 band measured no better there and cost 0–60%
+/// other non-canonical mixed cell of the grid land within 4e-5 deviance units
+/// of glmmTMB's deviance; a 1e-10 band measured no better there and cost 0–60%
 /// more wall.
 pub const PIRLS_TOL_REL_NONCANON: f64 = 1e-8;
 /// CEILING on the PIRLS exit tolerance under the FD-Hessian SE evals ONLY
@@ -430,19 +430,25 @@ pub(crate) use assembled::joint_hessian_columns;
 // Same formula-only caller as the blocks above.
 #[cfg(all(test, feature = "formula"))]
 pub(crate) use derivative::{
-    laplace_gradient, laplace_hessian, supports_shape as supports_exact_shape, MAX_DUAL_N,
+    laplace_gradient, laplace_hessian, supports_shape as supports_exact_shape,
 };
+// The rung ladder and its cap, which the survey sandwich's hyper-dual pass reads.
+pub(crate) use derivative::{NLanes, MAX_DUAL_N};
 // The AGQ family list, which `fit::common::agq_shape` reads.
 pub(crate) use agq::agq_family;
 pub(crate) use pirls::{residual_border, residual_rhs};
 pub(crate) use se::condvar_blocks;
 #[cfg(test)]
 pub(crate) use se::joint_hessian_cov;
-// The FD stencils and the step rule: `se.rs` is their only production
-// reader, the FD-margin measurement their only cross-module one.
+// The mixed FD stencil, which the survey sandwich also takes; the step rule's
+// and the second difference's only cross-module reader is the FD-margin
+// measurement.
+pub(crate) use se::fd_mixed_diff;
 #[cfg(all(test, feature = "formula"))]
-pub(crate) use se::{fd_mixed_diff, fd_second_diff, fd_step};
+pub(crate) use se::{fd_second_diff, fd_step};
 pub(crate) use workspace::fill_packed_cols;
+// The joint search's β coordinates, which the survey count search also runs on.
+pub(crate) use workspace::BetaScale;
 pub(crate) use workspace::StructuredSchur;
 #[cfg(test)]
 pub(crate) use workspace::{glmm_block_chol, glmm_block_solve};

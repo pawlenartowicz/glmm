@@ -4,6 +4,9 @@
 
 use super::materialize::lower_new;
 use super::{fit, lower, predict, Column, Error, Model, Table};
+use crate::fit::common_tests::{
+    assert_exact, assert_exact_on_scale, assert_no_se, assert_within_se,
+};
 use crate::predict::predict_tests::SLEEP;
 use crate::test_support::csv_table;
 use crate::{Family, FitError, FitOptions, GroupIds, Note, PoissonLink, PredictOptions, Scale};
@@ -192,12 +195,9 @@ fn new_table_levels_are_matched_by_label() {
         b0,
         b0 + mode(0, "A") + mode(1, "A:c"),
     ];
-    for (i, (a, e)) in pred.fit.iter().zip(expected).enumerate() {
-        assert!(
-            (a - e).abs() <= 1e-12 * (1.0 + e.abs()),
-            "row {i}: {a} vs {e}"
-        );
-    }
+    // The round-off of a sum of terms of order 1 and of the value.
+    let scale = expected.map(|e| 1.0 + e.abs());
+    assert_exact_on_scale(&pred.fit, &expected, &scale, "new levels");
     assert!(
         matches!(
             &pred.notes[..],
@@ -353,14 +353,12 @@ fn offset_and_transforms_on_new_data() {
     };
     let pred = predict(&m, &new, &opts).unwrap();
     let b = &m.fit().beta;
-    for i in 0..3 {
-        let e = b[0] + b[1] * x[i] + b[2] * x[i] * x[i] + exposure[i];
-        let a = pred.fit[i];
-        assert!(
-            (a - e).abs() <= 1e-12 * (1.0 + e.abs()),
-            "row {i}: {a} vs {e}"
-        );
-    }
+    let expected: Vec<f64> = (0..3)
+        .map(|i| b[0] + b[1] * x[i] + b[2] * x[i] * x[i] + exposure[i])
+        .collect();
+    // The round-off of a sum of terms of order 1 and of the value.
+    let scale: Vec<f64> = expected.iter().map(|e| 1.0 + e.abs()).collect();
+    assert_exact_on_scale(&pred.fit, &expected, &scale, "offset and transforms");
 }
 
 #[test]
@@ -400,21 +398,15 @@ fn formula_predict_equals_the_matrix_door() {
 
 /// The CI copy of part of the frozen `predict_sleepstudy` reference (`oracle-tests`
 /// compares all of it): three new rows' population and conditional link
-/// values, two population standard errors and two levels' conditional SDs,
-/// under the bands of `formula::predict_oracle_tests`. Values copied from
-/// `validation/goldens/inference/predict/predict_sleepstudy.json`
+/// values, two population standard errors and two levels' conditional SDs.
+/// Values copied from `validation/goldens/inference/predict/predict_sleepstudy.json`
 /// (`goldens_predict.R`, lme4 2.0.6, R 4.5.3): `Reaction ~ 1 + Days +
-/// (1 + Days | Subject)` by REML, its new-data rows 0, 3 and 4.
+/// (1 + Days | Subject)` by REML, its new-data rows 0, 3 and 4. Each
+/// prediction is `x'β̂ + z'b̂` of the crate's own fit to round-off, and lme4's
+/// within 0.01 of lme4's population SE at the row, for the conditional rows
+/// too; the SEs and SDs within the SEARCH band with no SE.
 #[test]
 fn predict_sleepstudy_matches_its_frozen_reference() {
-    // Mirrors `SE_REL` in `formula::predict_oracle_tests`; change together.
-    const SE_REL: f64 = 1e-3;
-    // lme4's `fixef` and the `ranef` rows of subjects 309 and 308.
-    let beta = [251.405104848485, 10.467285959596];
-    let modes = [
-        ("309", [-40.3987380788051, -8.61968061524321]),
-        ("308", [2.25855094990116, 9.1989757655659]),
-    ];
     let days = [0.0, 13.5, 0.0];
     let subjects = ["309", "308", "new1"];
     let population = [251.405104848485, 392.713465303031, 251.405104848485];
@@ -434,10 +426,6 @@ fn predict_sleepstudy_matches_its_frozen_reference() {
         Family::Gaussian,
     );
     let blocks = m.ranef().unwrap();
-    let mode = |s: &str| {
-        let at = blocks[0].levels.iter().position(|l| l == s).unwrap();
-        &blocks[0].values[at * 2..at * 2 + 2]
-    };
     let new = Table {
         columns: vec![
             ("Days".into(), Column::Numeric(days.to_vec())),
@@ -449,37 +437,30 @@ fn predict_sleepstudy_matches_its_frozen_reference() {
         n: 3,
     };
     let b = &m.fit().beta;
+    // Rows 0 and 2 are both at 0 days.
+    let se_row = [se_population[0], se_population[1], se_population[0]];
     for (population_mode, want) in [(true, population), (false, conditional)] {
         let opts = PredictOptions {
             population: population_mode,
             ..PredictOptions::default()
         };
         let got = predict(&m, &new, &opts).unwrap();
-        for i in 0..3 {
-            let z = [1.0, days[i]];
-            // `Σ|x_j||Δβ_j| + Σ|z_k||Δb_k| + (p + q)·ε·Σ|term|` at lme4's
-            // parameters; an unseen subject has no effect.
-            let mut delta: f64 = (0..2).map(|j| (z[j] * (b[j] - beta[j])).abs()).sum();
-            let mut sum: f64 = (0..2).map(|j| (z[j] * beta[j]).abs()).sum();
-            if let (false, Some((_, lme4))) = (
-                population_mode,
-                modes.iter().find(|(s, _)| *s == subjects[i]),
-            ) {
-                let ours = mode(subjects[i]);
-                for k in 0..2 {
-                    delta += (z[k] * (ours[k] - lme4[k])).abs();
-                    sum += (z[k] * lme4[k]).abs();
+        // An unseen subject has no effect.
+        let own: Vec<f64> = (0..3)
+            .map(|i| {
+                let z = [1.0, days[i]];
+                let mut eta = z[0] * b[0] + z[1] * b[1];
+                let seen = blocks[0].levels.iter().position(|l| l == subjects[i]);
+                if let (false, Some(at)) = (population_mode, seen) {
+                    let ours = &blocks[0].values[at * 2..at * 2 + 2];
+                    eta += z[0] * ours[0] + z[1] * ours[1];
                 }
-            }
-            let band = delta + 4.0 * f64::EPSILON * sum;
-            let gap = (got.fit[i] - want[i]).abs();
-            assert!(
-                gap <= band,
-                "population {population_mode} row {i}: {} against lme4 {} (gap {gap:e}, band {band:e})",
-                got.fit[i],
-                want[i]
-            );
-        }
+                eta
+            })
+            .collect();
+        let what = format!("population {population_mode}");
+        assert_exact(&got.fit, &own, 1.0, &format!("{what}: x'β̂ + z'b̂"));
+        assert_within_se(&got.fit, &want, &se_row, &format!("{what}: lme4"));
     }
     let opts = PredictOptions {
         population: true,
@@ -487,29 +468,18 @@ fn predict_sleepstudy_matches_its_frozen_reference() {
         ..PredictOptions::default()
     };
     let got = predict(&m, &new, &opts).unwrap();
-    for (i, want) in se_population.iter().enumerate() {
-        let rel = (got.se[i] - want).abs() / want;
-        assert!(
-            rel <= SE_REL,
-            "population SE row {i}: {} against lme4 {want}",
-            got.se[i]
-        );
-    }
+    assert_no_se(&got.se[..2], &se_population, "population SE");
     for (subject, term, want) in condsd {
         let at = blocks[0].levels.iter().position(|l| l == subject).unwrap();
         // The vech of a 2 × 2 block is `(0,0), (1,0), (1,1)`.
         let diag = if term == "Days" { 2 } else { 0 };
         let got = blocks[0].condvar[at * 3 + diag].sqrt();
-        let rel = (got - want).abs() / want;
-        assert!(
-            rel <= SE_REL,
-            "condsd {subject} {term}: {got} against lme4 {want}"
-        );
+        assert_no_se(&[got], &[want], &format!("condsd {subject} {term}"));
     }
 }
 
 /// On a robust fit `predict` reads the model covariance, so its SEs
-/// equal the same fit's with `se_type = Model` to 1e-12, with
+/// equal the same fit's with `se_type = Model` to round-off, with
 /// `Note::PredictSeModelBased` when the SE is asked for and not otherwise.
 #[test]
 fn predict_on_a_robust_fit_is_model_based_with_a_note() {
@@ -530,9 +500,7 @@ fn predict_on_a_robust_fit_is_model_based_with_a_note() {
             predict(&model, &table, &opts).unwrap(),
         );
         assert_eq!(r.fit, m.fit);
-        for (a, b) in r.se.iter().zip(&m.se) {
-            assert!((a / b - 1.0).abs() < 1e-12, "{formula}: {a} vs {b}");
-        }
+        assert_exact(&r.se, &m.se, 1.0, formula);
         assert!(
             matches!(r.notes[..], [Note::PredictSeModelBased]),
             "{:?}",

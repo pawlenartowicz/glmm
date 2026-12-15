@@ -8,7 +8,7 @@
 //! [`crate::fit_with_start`]) take a `Data` and check it against the model
 //! before fitting.
 
-use crate::GroupIds;
+use crate::{GroupIds, SurveyScaling};
 
 /// The rows of a model without the response: the row-major `n × p` design
 /// `x`, and optionally the random-effect-only columns, the grouping ids, the
@@ -28,6 +28,19 @@ pub struct Design<'a> {
     pub(crate) ids: Option<&'a GroupIds>,
     pub(crate) weights: Option<&'a [f64]>,
     pub(crate) offset: Option<&'a [f64]>,
+    /// The survey weights of [`Data::survey_weights`]; a fit with them set
+    /// takes the survey path (`crate::survey`).
+    pub(crate) survey: Option<Survey<'a>>,
+}
+
+/// The per-row weight vectors of [`Data::survey_weights`], as given: one
+/// per level, lowest first (`levels[0]` is the row weight), and the scaling
+/// of [`Data::survey_scaling`]. `levels` is empty when only the scaling was
+/// set, which the fit refuses.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Survey<'a> {
+    pub(crate) levels: &'a [Vec<f64>],
+    pub(crate) scaling: SurveyScaling,
 }
 
 impl<'a> Design<'a> {
@@ -44,6 +57,7 @@ impl<'a> Design<'a> {
             ids: None,
             weights: None,
             offset: None,
+            survey: None,
         }
     }
 
@@ -238,6 +252,94 @@ impl<'a> Data<'a> {
     /// `glm(offset=)` / `glmer(offset=)`.
     pub fn offset(mut self, o: &'a [f64]) -> Data<'a> {
         self.design = self.design.offset(o);
+        self
+    }
+
+    /// Sampling weights, one vector per level, lowest level first, each per
+    /// row with length `n`. `levels[0]` is the unconditional weight `w_ij` of
+    /// row `i` in group `j` (the inverse of its overall selection
+    /// probability); `levels[1]` is the weight `w_j` of the row's group, the
+    /// same on every row of a group; a further level adds the weight of the
+    /// unit above, the same on every row of that unit. Every weight is
+    /// unconditional: the fit divides each level's weight by the one above
+    /// to get the conditional weight it uses. Conditional weights (each level
+    /// given the one above) are multiplied from the top down first. The
+    /// number of vectors is the number of grouping factors plus one.
+    ///
+    /// The caller binds the vectors before the builder chain, since a
+    /// temporary array would not outlive it:
+    ///
+    /// ```ignore
+    /// let w = [w_row, w_group];
+    /// let data = glmm::Data::new(&x, &y, n, p).ids(&ids).survey_weights(&w);
+    /// ```
+    ///
+    /// The fit maximizes the pseudo-log-likelihood of Rabe-Hesketh and
+    /// Skrondal (2006), WeMix's objective: at two levels `Σ_j w_j · log ∫
+    /// Π_i f(y_i | u_j)^(w_ij / w_j) φ(u_j; 0, Σ) du_j`, with the full
+    /// log-densities, by maximum likelihood. Weights are used as given, not
+    /// rescaled, unless [`Data::survey_scaling`] asks for a scaling.
+    ///
+    /// The levels come from the group ids: a grouping whose every unit lies
+    /// inside one unit of another is the lower level. A Gaussian model takes
+    /// any number of levels; a binomial or Poisson model takes three at most
+    /// (two grouping factors).
+    ///
+    /// Refused with an error naming `survey_weights`: weights outside
+    /// `[1/MAX_DATA_ABS, MAX_DATA_ABS]` (the range of [`Data::weights`]), of
+    /// the wrong length, or a level's weight that
+    /// changes within one of its units, at any level
+    /// ([`FitError::Weights`](crate::FitError::Weights)); a number of
+    /// vectors other than the number of grouping factors plus one
+    /// ([`FitError::Weights`](crate::FitError::Weights)); no grouping
+    /// factor, more than two on a binomial or Poisson model, grouping
+    /// factors where neither is nested in
+    /// the other, or two that group the rows the same way, fewer than two
+    /// units at the top level, a family other than Gaussian, binomial logit
+    /// and Poisson log, `reml = Some(true)`, a `weight_power`,
+    /// `se_type = Some(SeType::Model)`, `nagq > 1` on a binomial or Poisson
+    /// model with more than 3 random effects over all levels, a start ([`crate::fit_with_start`]) and the
+    /// `loop_advanced` workspace's `fit_on`
+    /// ([`FitError::Unsupported`](crate::FitError::Unsupported)); a binomial
+    /// response other than 0 or 1
+    /// ([`FitError::ResponseOutOfSupport`](crate::FitError::ResponseOutOfSupport));
+    /// [`Data::weights`] set as well ([`FitError::Weights`](crate::FitError::Weights));
+    /// an aliased column of `x`, which an ordinary fit drops
+    /// ([`FitError::Shape`](crate::FitError::Shape)).
+    ///
+    /// Rabe-Hesketh, S. & Skrondal, A. (2006). Multilevel modelling of complex
+    /// survey data. JRSS A 169(4), 805–827.
+    pub fn survey_weights(mut self, levels: &'a [Vec<f64>]) -> Data<'a> {
+        let scaling = self
+            .design
+            .survey
+            .map_or(SurveyScaling::None, |s| s.scaling);
+        self.design.survey = Some(Survey { levels, scaling });
+        self
+    }
+
+    /// How the fit rescales the row weights of [`Data::survey_weights`]
+    /// within each unit of the lowest grouping (each class) before it fits;
+    /// [`SurveyScaling::None`], the weights as given, by default. Only the
+    /// row weights are scaled, at any number of levels; the weights of level
+    /// 2 and above are used as given. [`SurveyInfo::scaling`](crate::SurveyInfo::scaling)
+    /// reports it.
+    ///
+    /// Refused with an error naming `survey_scaling`
+    /// ([`FitError::Weights`](crate::FitError::Weights)): a scaling other than
+    /// [`SurveyScaling::None`] without [`Data::survey_weights`].
+    pub fn survey_scaling(mut self, scaling: SurveyScaling) -> Data<'a> {
+        match &mut self.design.survey {
+            Some(s) => s.scaling = scaling,
+            // Kept with no weights, so the fit can refuse it.
+            None if scaling != SurveyScaling::None => {
+                self.design.survey = Some(Survey {
+                    levels: &[],
+                    scaling,
+                });
+            }
+            None => {}
+        }
         self
     }
 }

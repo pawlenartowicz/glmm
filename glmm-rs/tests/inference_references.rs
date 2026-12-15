@@ -313,8 +313,9 @@ fn inference_references_are_registered() {
         .expect("manifest.json has an `inference_references` array");
     let mut reserved = BTreeSet::new();
     // The goldens tier's corpus (`tests/validation_oracle.rs::corpus`): every
-    // `m3_goldens` entry and the weights-tier `datasets` rows. A pending
-    // `m3_goldens` entry counts too: its entries are judged once it is frozen.
+    // `m3_goldens` entry and the weights-tier `datasets` rows, and the survey
+    // tier's `datasets` rows (`survey_cells`). A pending `m3_goldens` entry
+    // counts too: its entries are judged once it is frozen.
     let mut goldens = BTreeSet::new();
     for block in ["datasets", "m3_goldens"] {
         let specs = manifest[block]
@@ -322,7 +323,7 @@ fn inference_references_are_registered() {
             .unwrap_or_else(|| panic!("manifest.json has a `{block}` array"));
         for s in specs {
             let name = s["name"].as_str().expect("named").to_string();
-            if block == "m3_goldens" || s["tier"].as_str() == Some("weights") {
+            if block == "m3_goldens" || matches!(s["tier"].as_str(), Some("weights" | "survey")) {
                 goldens.insert(name.clone());
             }
             reserved.insert(name);
@@ -388,7 +389,7 @@ fn oracle_tier_entry_on_neither_a_golden_nor_a_reference_is_rejected() {
         cell: cell.to_string(),
         comparison: vec!["oracle-tier".to_string()],
         quantities: vec!["beta".to_string()],
-        max_rel: 0.01,
+        max_rel: [("beta".to_string(), 0.01)].into(),
     };
     let found = registry_rules(
         &[

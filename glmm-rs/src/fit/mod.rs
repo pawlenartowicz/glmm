@@ -51,10 +51,14 @@ use common::fit_rank_deficient;
 pub(crate) use common::validate;
 // `pub(crate)` so `crate::predict` checks new rows as the fit checks its data.
 pub(crate) use common::validate_design;
-// `pub(crate)` so `orchestrate::lower_with` strips `nagq` by the fit's own
-// AGQ shape rule.
+// `pub(crate)` so a survey fit checks the node count it runs at.
+pub(crate) use common::check_nagq;
+// `pub(crate)` so survey weights take the range check prior weights take.
+pub(crate) use common::out_of_range;
+// `pub(crate)` so `orchestrate::lower_with` refuses or strips `nagq` by the
+// fit's own AGQ shape rule, with the fit's own refusal text.
 #[cfg(feature = "orchestrate")]
-pub(crate) use common::agq_shape;
+pub(crate) use common::{agq_shape, AgqRefusal, AGQ_EXTRA_GROUPINGS};
 // `pub(crate)` so the calibration tier decides a design's aliasing with the
 // alias gate's own test.
 pub(crate) use common::detect_aliased;
@@ -84,7 +88,15 @@ pub(crate) use common::varcorr_block;
 // The sizer, for the tests outside `fit` that build kernel workspaces from
 // data-derived ids.
 #[cfg(test)]
-pub(crate) use common::{sized_as_declared, spec_sized_from_ids};
+pub(crate) use common::spec_sized_from_ids;
+// The pieces of the mixed fits' assembly the survey fit builds its `Fit`
+// with: the groupings' sizer, the column standardization's slope lists, and
+// the caller-unit covariance, pin flags and box note, and the objective's name.
+pub(crate) use common::{
+    assemble_varcorr, glmm_objective, model_df, nan_theta, note_theta_at_limit, pinned_flags,
+    sized_as_declared,
+};
+pub(crate) use core::{re_slope_columns, re_uncentered_columns};
 // The workspace door, for the tests outside `fit` that need a `Fit` only the
 // loop tier can produce (a prestandardized design); `loop_advanced` exports
 // it below.
@@ -214,6 +226,8 @@ pub struct Fit {
     /// full-rank fit. [`crate::predict`] reads it to find rows that are not
     /// estimable.
     pub(crate) null_basis: Vec<f64>,
+    /// Storage behind [`Fit::survey()`].
+    pub(crate) survey: Option<crate::survey::SurveyInfo>,
 }
 
 /// The aggregates a `(1 | g)` fit's dense accumulator holds, as three flat
@@ -626,15 +640,21 @@ pub enum Note {
     /// passes on a GLMM). Each term is checked against all rows on its own;
     /// the counts are not summed across terms. The fit runs as usual.
     ///
-    /// Raised by the formula frontend, not by a solver, for the same reason
-    /// [`Note::SingleLevelGroupingDropped`] is. A term dropped by
-    /// [`Note::SingleLevelGroupingDropped`] is not checked. Reached through
-    /// [`crate::formula::Lowered::notes`].
+    /// Raised twice. The formula frontend raises it through
+    /// [`crate::formula::Lowered::notes`], naming the term and grouping as the
+    /// formula spells them; a term dropped by
+    /// [`Note::SingleLevelGroupingDropped`] is not checked there. Every fit
+    /// raises it on [`Diagnostics::notes`] from its spec, one per
+    /// [`crate::ReTerm`], naming slope columns by [`crate::ColumnId`]
+    /// (`"1 + column 3"`) and the grouping by declaration index
+    /// (`"grouping 0"`). A formula fit carries both; the Python and R packages
+    /// show only the formula's.
     FewRowsForRandomEffects {
-        /// The term's left-hand side with its intercept written out, `"1"` or
-        /// `"1 + x"`.
+        /// The term's left-hand side with its intercept written out: `"1"` or
+        /// `"1 + x"` from the formula, `"1"` or `"1 + column 3"` from a fit.
         terms: String,
-        /// The grouping factor, as the formula spells it.
+        /// The grouping factor as the formula spells it, or `"grouping g"`
+        /// (declaration index) from a fit.
         grouping: String,
         /// The term's random effects: observed levels times columns.
         random_effects: u32,
@@ -776,9 +796,11 @@ pub enum Note {
     /// negative binomial). `converged` is `false` and `beta` holds the last
     /// step. On a GLM fit that is the fit itself; on a GLMM fit it is the GLM
     /// the search starts from, so the search never ran: the random-effect
-    /// outputs, the SEs and the deviance are NaN. A binomial GLMM whose
+    /// outputs, the SEs and the deviance are NaN. A binomial GLM or GLMM whose
     /// response is all 0 or all 1 carries it too, without any IRLS
-    /// iteration, with `beta` NaN.
+    /// iteration, with `beta` NaN. A binomial or Poisson fit with
+    /// [`Data::survey_weights`] carries it when its start, the same model
+    /// without the weights, does, and is reported the same way.
     Separated,
     /// A random-effect parameter ended on the upper limit of the θ search box
     /// (`crate::lmm::THETA_HI`, 1000 on the search's internal scale, which on
@@ -889,6 +911,15 @@ pub enum Note {
     /// its Type I error ran at .056 to .066, with cells above 7.5%; the model
     /// standard error ([`SeType::Model`]) is the default on such a fit.
     RobustWithRandomSlope,
+    /// The weights were used as given ([`WeightPower::Fixed`]`(1.0)`, model
+    /// standard errors) only because the model has more than one grouping
+    /// factor: [`FitOptions::weight_power`] was `None`, the fit is by REML,
+    /// and the same Gaussian model with one grouping factor would fit the
+    /// power (weights not all equal, at least 20 rows). The weight power is
+    /// estimated only on models with one grouping factor. Naming
+    /// `weight_power` (`WeightPower::Fixed(1.0)` gives the same fit) silences
+    /// it.
+    WeightPowerNotEstimated,
     /// Robust standard errors left NaN, with their df and their rows and
     /// columns of [`Fit::vcov`], because one cluster alone identifies the
     /// coefficient: no other cluster carries information on it, so that
@@ -914,6 +945,24 @@ pub enum Note {
     /// interval are model-based, not robust, since its formula holds only
     /// with the model's covariance.
     PredictSeModelBased,
+    /// On a survey fit ([`crate::Data::survey_weights`]): the information
+    /// `I` of the sandwich `V = I⁻¹JI⁻¹`, the negative Hessian of the
+    /// pseudo-log-likelihood at the estimates (one hyper-dual pass up to 12
+    /// free parameters, finite differences above), is not positive definite,
+    /// or a term it needs could not be evaluated (a group's mode search
+    /// failed at a point near the estimates, or the hyper-dual pass's kernel
+    /// parameters differ from the `f64` route's beyond rounding), so every
+    /// standard error and every entry of [`Fit::vcov`] and
+    /// [`crate::SurveyInfo::vcov`] is NaN.
+    SandwichInformationNotPd,
+    /// On a binomial or Poisson survey fit ([`crate::Data::survey_weights`])
+    /// with an automatic [`FitOptions::nagq`] (0): the model has more random
+    /// effects over all levels than adaptive quadrature takes (3), so the fit
+    /// ran the Laplace approximation (`nagq = 1`) instead of 25 nodes.
+    SurveyAgqNotUsed {
+        /// The model's random effects over all levels.
+        random_effects: u32,
+    },
 }
 
 impl Diagnostics {
@@ -1051,7 +1100,16 @@ impl Fit {
             satterthwaite: None,
             design_summary: None,
             null_basis: Vec::new(),
+            survey: None,
         }
+    }
+
+    /// What a fit with [`Data::survey_weights`] reports about its design:
+    /// the group count, the weight total, and the sandwich covariance of
+    /// every parameter ([`SurveyInfo::vcov`](crate::survey::SurveyInfo::vcov))
+    /// with its parameter names. `None` on every other fit.
+    pub fn survey(&self) -> Option<&crate::survey::SurveyInfo> {
+        self.survey.as_ref()
     }
 
     /// Whether the optimizer reached its convergence criterion — the most-read
@@ -1212,8 +1270,9 @@ impl Fit {
     /// of the joint (θ,β) Hessian covariance that `joint_hessian_cov` inverts and
     /// otherwise discards (exact Hessian on every shape
     /// `derivative::supports_shape` accepts, finite-difference elsewhere).
-    /// NaN under `WaldSe::Rx`, on the Hessian RX fallback, and
-    /// on a Gaussian LMM (no Hessian machinery). The joint Hessian is taken in the
+    /// NaN under `WaldSe::Rx`, on the Hessian RX fallback, on a Gaussian LMM
+    /// (no Hessian machinery), and on a [`Data::survey_weights`] fit (its
+    /// variance SEs are in [`Fit::survey`]). The joint Hessian is taken in the
     /// fit's internal coordinates and the SE is the delta method's on them
     /// (the stddev's square is a polynomial in the internal θ). A stddev of
     /// exactly 0 has no derivative and reports NaN, except where it reads a
@@ -1402,6 +1461,8 @@ impl Fit {
     ///   builds its Laplace log-determinant from the expected (Fisher) weight
     ///   there, and on Gamma fits at its `pwrss/n` plug-in scale, so its
     ///   logLik is a different function of the parameters.
+    /// - **Survey** ([`Data::survey_weights`]) — the pseudo-log-likelihood
+    ///   `Σ_j T_j` of Rabe-Hesketh and Skrondal (2006) at the estimates.
     ///
     /// NaN wherever `deviance`'s failure modes apply (non-converged/degenerate
     /// fits); finite on an LMM or GLMM `MaxFunReached` endpoint, like
@@ -1422,7 +1483,10 @@ impl Fit {
     /// marginal Laplace deviance `d(y,ũ) + ‖ũ‖² + log|A|` (see
     /// `GlmmFit::deviance`), which differs from −2·logLik by a data-only
     /// saturated constant on binomial/Poisson fits and equals −2·logLik
-    /// exactly on Gamma and NB fits (see `fit::common::glmm_loglik`). NaN for
+    /// exactly on Gamma and NB fits (see `fit::common::glmm_loglik`). Survey
+    /// ([`Data::survey_weights`]): the pseudo-deviance `−2·loglik` on every
+    /// family, so a Gaussian survey fit keeps the `N_w(1 + ln 2π)` the ML LMM
+    /// deviance drops, with `N_w` the sum of the level-1 weights. NaN for
     /// OLS/GLM and on optimizer/numerical failure (GLMM non-convergence
     /// surfaces as +∞ internally; mapped to NaN here). An LMM or GLMM fit
     /// that hits `MaxFunReached` still reports the finite endpoint deviance
@@ -1621,13 +1685,20 @@ pub struct FitOptions {
     pub se_for: SeFor,
     /// Wald-SE denominator. Default `Hessian`.
     pub wald_se: WaldSe,
-    /// Adaptive Gauss–Hermite node count. Default 1
-    /// (= Laplace). Must be odd and in `1..=MAX_NAGQ`; `>1` is honored on a
+    /// Adaptive Gauss–Hermite node count. Default 0, automatic: 25 nodes
+    /// ([`MAX_NAGQ`](crate::limits::MAX_NAGQ)) on a binomial or Poisson fit
+    /// with [`Data::survey_weights`] and at most 3 random effects over all
+    /// levels, the Laplace approximation with [`Note::SurveyAgqNotUsed`] on
+    /// one with more, and 1 (= Laplace) on every other fit. Otherwise it
+    /// must be odd and in `1..=MAX_NAGQ`; `>1` is honored on a
     /// binomial/Poisson/negative-binomial/Gamma GLMM with a single grouping factor and `q_p ≤ 3` random
     /// effects per group (scalar intercept → `agq::agq_deviance`, vector RE →
     /// `agq::agq_deviance_vec`, a `k^q_p` product grid). `q_p ≥ 4` is refused
     /// with [`FitError::Unsupported`] (a temporary cost/oracle boundary), as
-    /// are the other ineligible non-Gaussian mixed shapes. `nagq > 1` is
+    /// are the other ineligible non-Gaussian mixed shapes. A binomial or
+    /// Poisson fit with [`Data::survey_weights`] honors `nagq > 1` at two
+    /// and three levels with at most 3 random effects over all levels
+    /// (nested adaptive quadrature). `nagq > 1` is
     /// ignored on Gaussian models and on models without random effects: the
     /// fit runs at `nagq = 1` with no note attached, and the ports warn.
     pub nagq: u8,
@@ -1784,7 +1855,10 @@ pub enum SeType {
     Model,
     /// The cluster-robust standard error: CR2 with the Pustejovsky–Tipton df
     /// on the fit's grouping factor, or HC2 with the Bell–McCaffrey df (one
-    /// cluster per row) without one.
+    /// cluster per row) without one. On a survey fit
+    /// ([`crate::Data::survey_weights`]) it is the sandwich of
+    /// [`crate::SurveyInfo::vcov`] instead, with no df: its tests are z and
+    /// Wald χ² tests.
     Robust,
 }
 
@@ -1796,7 +1870,7 @@ pub enum SeFor {
     /// Every coefficient.
     #[default]
     All,
-    /// Only these columns of `x` (0-based). `Only(vec![])` computes none:
+    /// Only these columns of `x` (0-based, each at most once). `Only(vec![])` computes none:
     /// every `se` and every `vcov` cell is NaN. On OLS, a GLM and an LMM it
     /// skips the per-coefficient variance solves; a GLMM still forms its
     /// covariance at the endpoint (under [`WaldSe::Hessian`], the joint
@@ -1850,7 +1924,7 @@ impl Default for FitOptions {
         FitOptions {
             se_for: SeFor::All,
             wald_se: WaldSe::Hessian,
-            nagq: 1,
+            nagq: 0,
             dispersion: Dispersion::Default,
             parallel_inner: false,
             satterthwaite: true,
@@ -1926,6 +2000,18 @@ impl ErrorMessage {
             text: before,
             row,
             column: None,
+        }
+    }
+
+    /// `before`, the 0-based design column, then `after`: a message that names
+    /// a column and no row.
+    pub(crate) fn at_column(mut before: String, column: usize, after: &str) -> ErrorMessage {
+        let column = Some(push_number(&mut before, column));
+        before.push_str(after);
+        ErrorMessage {
+            text: before,
+            row: None,
+            column,
         }
     }
 
@@ -2066,17 +2152,23 @@ impl std::fmt::Display for ErrorMessage {
 pub enum FitError {
     /// The data do not have the shape `n` and `p` say (`x` not `n*p` long, `y`
     /// not `n` long, a non-finite `x`) or no rows, or a random slope names a
-    /// column past `p`.
+    /// column past `p`; an aliased column of `x` on a fit with
+    /// [`Data::survey_weights`].
     Shape(ErrorMessage),
     /// A response outside the family's support: a non-finite `y`, a Poisson
-    /// or negative-binomial `y < 0`, a binomial `y` outside `[0, 1]`, a Gamma
-    /// or inverse-Gaussian `y <= 0`.
+    /// or negative-binomial `y < 0`, a binomial `y` outside `[0, 1]` (other
+    /// than 0 or 1 with [`Data::survey_weights`]), a Gamma or
+    /// inverse-Gaussian `y <= 0`.
     ResponseOutOfSupport(ErrorMessage),
     /// Prior weights of the wrong length, or not finite and `> 0`, also once
     /// raised to [`FitOptions::weight_power`]; a [`WeightPower::Estimate`]
     /// without weights or with weights all equal, or whose fit at the power
     /// found has a log-likelihood or β̂ that is not finite where a fit in the
-    /// search had a finite log-likelihood.
+    /// search had a finite log-likelihood. Survey weights
+    /// ([`Data::survey_weights`]) of the wrong length, outside
+    /// `[1/MAX_DATA_ABS, MAX_DATA_ABS]`,
+    /// with a level-2 weight that changes within a group, or given together
+    /// with prior weights.
     Weights(ErrorMessage),
     /// An offset of the wrong length, or not finite.
     Offset(ErrorMessage),
@@ -2087,16 +2179,23 @@ pub enum FitError {
     /// A warm start of the wrong width, with a non-finite entry, or with a
     /// dispersion that is not finite and `> 0`.
     Start(ErrorMessage),
-    /// A [`FitOptions`] value no model can use: an even or zero `nagq`, a
+    /// A [`FitOptions`] value no model can use: an even `nagq` other than 0, a
     /// held `dispersion` that is not finite and `> 0`, a [`SeFor::Only`]
-    /// column past `p`, a fixed `weight_power` that is not finite.
+    /// column past `p` or listed twice, a fixed `weight_power` that is not finite.
     OptionValue(ErrorMessage),
     /// A model the crate does not fit: a mixed inverse-Gaussian model,
     /// `nagq > 1` on a non-Gaussian mixed model outside the quadrature shapes
     /// (one grouping factor, at most 3 random effects per group), a second
     /// `NestedWithin` grouping, or a [`FitOptions::weight_power`] or
     /// [`FitOptions::se_type`] the model does not take (each message says
-    /// what to use instead).
+    /// what to use instead). With [`Data::survey_weights`]: no grouping
+    /// factor or more than two, grouping factors that are not nested or
+    /// that group the rows the same way, fewer than two units at the top
+    /// level, a family other than Gaussian, binomial logit and Poisson log,
+    /// `reml = Some(true)`, a `weight_power`, `se_type = Some(SeType::Model)`,
+    /// `nagq > 1` on a binomial or Poisson model with more than 3 random
+    /// effects over all levels, a start, or the `loop_advanced` workspace's
+    /// `fit_on`.
     Unsupported(ErrorMessage),
     /// A value past a fixed capacity of the kernels: `nagq` above
     /// [`MAX_NAGQ`](crate::limits::MAX_NAGQ), random effects with more than
@@ -2147,7 +2246,9 @@ impl std::error::Error for FitError {}
 /// aggregated trials pass their count in [`Data::weights`]. That aggregated
 /// form is supported on every (family, RE, solver) path, including AGQ
 /// (`nagq > 1`) on its binomial/Poisson/NB/Gamma shapes (see
-/// [`Data::weights`]'s support matrix).
+/// [`Data::weights`]'s support matrix). A `data` with
+/// [`Data::survey_weights`] is fitted by the survey path instead, which has
+/// its own refusals (listed there).
 ///
 /// # Errors
 ///
@@ -2190,8 +2291,35 @@ impl std::error::Error for FitError {}
 /// assert_eq!(err.to_string(), "Poisson response must be >= 0 (row 1)");
 /// ```
 pub fn fit(data: &Data<'_>, spec: &ModelSpec, opts: &FitOptions) -> Result<Fit, FitError> {
+    if data.design.survey.is_some() {
+        let mut fit = crate::survey::fit(data, spec, opts)?;
+        push_data_notes(&mut fit, data, spec);
+        #[cfg(debug_assertions)]
+        check_shape(&fit);
+        return Ok(fit);
+    }
     let resolved = validate(data, spec, None, opts)?;
     fit_resolved(data, spec, None, opts, resolved)
+}
+
+/// Adds the notes that read the data alone to a user fit of `data` on
+/// `spec`: [`Note::NonIntegerResponse`] and the identification notes. They
+/// are computed once per user fit, on the caller's design, so the aliased
+/// re-entry and the δ search skip them.
+///
+/// Non-integer counts are still fittable (the deviance and score are
+/// continuous in y), but the reported numbers describe a distribution that
+/// assumes integer counts, so R's `glm` warns instead of refusing — matched
+/// here rather than refused. Binomial's count is the derived successes
+/// `y·wᵢ`, not `y` itself.
+fn push_data_notes(fit: &mut Fit, data: &Data<'_>, spec: &ModelSpec) {
+    let rows = count_non_integer_response(data.y, spec.family, data.design.weights);
+    if rows > 0 {
+        fit.diagnostics
+            .notes
+            .push(Note::NonIntegerResponse { rows });
+    }
+    (fit.diagnostics.notes).extend(common::identification_notes(&data.design, data.y, spec));
 }
 
 /// [`fit`] from a warm start. One fit, one answer — the start only shortens
@@ -2203,10 +2331,12 @@ pub fn fit(data: &Data<'_>, spec: &ModelSpec, opts: &FitOptions) -> Result<Fit, 
 ///
 /// # Errors
 ///
-/// As [`fit`], plus [`FitError::Start`]: `start.beta.len()` outside `{0, p}`,
-/// `start.theta.len()` outside `{0, n_theta}` (the model's RE θ width), a
-/// non-finite entry in `start.beta` or `start.theta`, or a `start.dispersion`
-/// that is not finite and `> 0`.
+/// As [`fit`], plus [`FitError::Unsupported`] on a `data` with
+/// [`Data::survey_weights`], whatever the start, and [`FitError::Start`]:
+/// `start.beta.len()` outside `{0, p}`, `start.theta.len()` outside
+/// `{0, n_theta}` (the model's RE θ width), a non-finite entry in
+/// `start.beta` or `start.theta`, or a `start.dispersion` that is not finite
+/// and `> 0`.
 ///
 /// # Examples
 ///
@@ -2232,6 +2362,9 @@ pub fn fit_with_start(
     start: &StartValues,
     opts: &FitOptions,
 ) -> Result<Fit, FitError> {
+    if data.design.survey.is_some() {
+        return Err(FitError::Unsupported(crate::survey::START_REFUSED.into()));
+    }
     let resolved = validate(data, spec, Some(start), opts)?;
     fit_resolved(data, spec, Some(start), opts, resolved)
 }
@@ -2255,24 +2388,14 @@ fn fit_resolved(
         }
         WeightPower::Fixed(_) => {
             let mut fit = fit_checked(data, spec, start, opts)?;
+            if common::weight_power_not_estimated(spec, data, opts) {
+                fit.diagnostics.notes.push(Note::WeightPowerNotEstimated);
+            }
             fit.weight_power = power_used(data.design.weights, opts);
             fit
         }
     };
-    // Non-integer counts: still fittable (the deviance and score are
-    // continuous in y), but the reported numbers describe a distribution that
-    // assumes integer counts, so R's `glm` warns instead of refusing —
-    // matched here rather than refused. Binomial's count is the derived
-    // successes `y·wᵢ`, not `y` itself. This and the identification notes
-    // read the data alone, so they are computed once per user fit, on the
-    // caller's design, and the aliased re-entry and the δ search skip them.
-    let rows = count_non_integer_response(data.y, spec.family, data.design.weights);
-    if rows > 0 {
-        fit.diagnostics
-            .notes
-            .push(Note::NonIntegerResponse { rows });
-    }
-    (fit.diagnostics.notes).extend(common::identification_notes(&data.design, data.y, spec));
+    push_data_notes(&mut fit, data, spec);
     #[cfg(debug_assertions)]
     check_shape(&fit);
     Ok(fit)
@@ -2361,6 +2484,14 @@ pub(crate) fn fit_checked(
     start: Option<&StartValues>,
     opts: &FitOptions,
 ) -> Result<Fit, FitError> {
+    if opts.nagq == 0 {
+        // An automatic `nagq` off the survey fit is the Laplace approximation.
+        let opts = FitOptions {
+            nagq: 1,
+            ..opts.clone()
+        };
+        return fit_checked(data, spec, start, &opts);
+    }
     let Design { x, n, p, .. } = data.design;
     // Rank-deficiency salvage: drop fixed-effect columns aliased on earlier
     // columns and fit the reduced model (lme4 behavior — NA coefficient, still

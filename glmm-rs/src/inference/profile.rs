@@ -40,7 +40,7 @@ const MAX_EXPAND: usize = 30;
 const MAX_ROOT_EVALS: usize = 60;
 /// How close `|ζ|` comes to `z` at a bound; also how far `|ζ|` may fall from
 /// one expansion step to the next before the side is undetermined.
-const ZETA_TOL: f64 = 1e-6;
+pub(super) const ZETA_TOL: f64 = 1e-6;
 /// How far below the fit's deviance (kernel deviance units) a held minimum
 /// may come before it is a better optimum; smaller drops read as `ζ = 0`.
 const BETTER_OPTIMUM_TOL: f64 = 1e-6;
@@ -225,7 +225,8 @@ impl Fit {
     /// random effects, a family other than Gaussian, a design with an
     /// aliased column, or a fit whose [`Fit::weight_power`] was estimated or
     /// is a fixed value other than 1 (the profiles refit on the weights as
-    /// given); [`FitError::Shape`] when `data` has another `n` or `p`
+    /// given), and a survey-weighted fit or `data` with survey weights (a
+    /// pseudo-likelihood has no profile); [`FitError::Shape`] when `data` has another `n` or `p`
     /// than the fit, or `spec` another set of random-effect blocks; any error
     /// of [`crate::fit`] on `data` and `spec`. [`ProfileError::NotConverged`]
     /// when the ML fit does not converge, and
@@ -263,6 +264,9 @@ impl Fit {
                 )
                 .into());
             }
+        }
+        if self.survey.is_some() {
+            return Err(FitError::Unsupported(crate::survey::PSEUDO_LIKELIHOOD.into()).into());
         }
         weight_power_refusal(self.weight_power, self.weight_power_estimated)?;
         profile_on(data, spec, level, which)
@@ -348,6 +352,9 @@ pub(crate) fn profile_on(
     level: f64,
     which: Option<&[ProfileParam]>,
 ) -> Result<ProfileIntervals, ProfileError> {
+    if data.design.survey.is_some() {
+        return Err(FitError::Unsupported(crate::survey::PSEUDO_LIKELIHOOD.into()).into());
+    }
     if !(level > 0.0 && level < 1.0) {
         return Err(FitError::OptionValue(
             format!("level must be a number strictly between 0 and 1, got {level}").into(),

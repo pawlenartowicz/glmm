@@ -344,6 +344,14 @@ CALLS = {
     "singular": (False, lambda c: _flat(c.m.singular)),
     "stddev_corr": (True, lambda c: _stddev_corr(c.m)),
     "stddev_se": (True, lambda c: _flat(c.m.stddev_se)),
+    # None on every fit here: none has survey weights.
+    "survey": (True, lambda c: _flat((c.m.survey or {}).get("vcov"))),
+    "survey('n_groups')": (
+        False,
+        lambda c: _flat(list((c.m.survey or {}).get("n_groups", {}).values())),
+    ),
+    "survey('levels')": (False, lambda c: _none((c.m.survey or {}).get("levels"))),
+    "survey('scaling')": (False, lambda c: _none((c.m.survey or {}).get("scaling"))),
     "summary": (False, lambda c: _none(c.m.summary())),
     "summary_object": (True, lambda c: _summary_numbers(c.m)),
     "tau2": (True, lambda c: _flat(c.m.tau2)),
@@ -587,6 +595,19 @@ def test_no_fit_is_at_the_negative_binomial_shape_limit():
         c.label
         for c in fits
         if any(n["kind"] == "nb_shape_at_limit" for n in c.m.diagnostics["notes"])
+    ]
+    assert len(fits) == 39
+    assert not failures, "\n".join(failures)
+
+
+def test_no_fit_carries_the_weights_as_given_note():
+    # No row has weights, so the note on any of them is raised on a fit that
+    # had no weight power to fit.
+    fits = _fits()
+    failures = [
+        c.label
+        for c in fits
+        if any(n["kind"] == "weight_power_not_estimated" for n in c.m.diagnostics["notes"])
     ]
     assert len(fits) == 39
     assert not failures, "\n".join(failures)

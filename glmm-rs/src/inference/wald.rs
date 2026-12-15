@@ -69,6 +69,15 @@ pub enum LinearNote {
         /// The column, 0-based over all `p` columns.
         column: usize,
     },
+    /// On a survey fit's test of its survey parameters, a row of `L` has a
+    /// non-zero entry on this parameter, which the fit held fixed (a variance
+    /// at 0, or every entry of the random-effect covariance at a correlation
+    /// of ±1), so it has no sandwich variance: the hypothesis was not tested
+    /// and the statistic, `num_df` and p-value are NaN.
+    HeldParameter {
+        /// The parameter, 0-based in the order of the sandwich covariance.
+        column: usize,
+    },
     /// `L V Lᵀ` has rank `rank < rows`: the test is on the `rank` directions
     /// it spans.
     RankDeficientL {
@@ -135,9 +144,6 @@ pub enum LinearNote {
 /// When `rows` is 0, `beta`, `aliased` or a row of `vcov` does not have `p`
 /// entries, `vcov` does not have `p` rows, `l.len()` is not `rows·p`, or `l`
 /// is not finite.
-// Its callers (the per-term tests and the two-fit comparison) are in the
-// formula frontend, so a build without `formula` compiles it unused.
-#[cfg_attr(not(feature = "formula"), allow(dead_code))]
 pub(crate) fn wald_chisq(
     beta: &[f64],
     vcov: &[Vec<f64>],
@@ -173,9 +179,22 @@ pub(crate) fn wald_chisq(
         return untested(notes);
     }
     let kept: Vec<usize> = (0..p).filter(|&j| !aliased[j]).collect();
+    // A row or column of `vcov` no row of `L` touches is read as 0. That
+    // leaves `L V Lᵀ` unchanged, and a NaN outside a restricted `se_for`
+    // cannot reach the sum through a zero weight.
+    let touched: Vec<bool> = (0..p)
+        .map(|j| l.chunks(p).any(|row| row[j] != 0.0))
+        .collect();
     let (l, _) = unit_rows(l, p);
     let lk = Mat::from_fn(rows, kept.len(), |i, k| l[i * p + kept[k]]);
-    let vk = Mat::from_fn(kept.len(), kept.len(), |a, b| vcov[kept[a]][kept[b]]);
+    let vk = Mat::from_fn(kept.len(), kept.len(), |a, b| {
+        let (ja, jb) = (kept[a], kept[b]);
+        if touched[ja] && touched[jb] {
+            vcov[ja][jb]
+        } else {
+            0.0
+        }
+    });
     let lb: Vec<f64> = (0..rows)
         .map(|i| kept.iter().map(|&j| l[i * p + j] * beta[j]).sum())
         .collect();

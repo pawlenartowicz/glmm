@@ -432,10 +432,10 @@ pub(crate) mod bands {
     /// `k = 4` about 0.55, at `k = 3` about 11 (δ = 0). At δ = 0 the lower
     /// bound at α = 0.01 is 0.000, so a conservative error is caught only at
     /// 0.05 and 0.10.
-    pub(crate) const MC_LEVEL_K: f64 = 4.5;
+    pub(crate) const MC_LEVEL_K: f64 = crate::fit::common_tests::MC_SE_K;
     /// `mc_cover_k`: the same multiple on a coverage's miss rate, so the same
     /// widths around coverage 0.99, 0.95 and 0.90.
-    pub(crate) const MC_COVER_K: f64 = 4.5;
+    pub(crate) const MC_COVER_K: f64 = crate::fit::common_tests::MC_SE_K;
     /// `mc_asym_rel`: the margin δ of the methods calibrated only in the limit
     /// (GLMM Wald and LRT, the two mixtures, the Gaussian ML LRT), 0.0025,
     /// 0.0125 and 0.025 at α = 0.01, 0.05 and 0.10 before noise. Without it

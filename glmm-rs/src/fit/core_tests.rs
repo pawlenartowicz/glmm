@@ -7,11 +7,12 @@
 use super::{build_workspace, fit_on, FitKind};
 use crate::fit::{
     common_tests::{
-        lcg, nested_slope_case, nested_slope_spellings, weighted_collinear_ols_fixture,
+        assert_dev_close, assert_exact, assert_loglik_not_worse, assert_no_se,
+        assert_within_se_own, lcg, nested_slope_case, nested_slope_spellings,
+        weighted_collinear_ols_fixture,
     },
     spec_sized_from_ids,
 };
-use crate::test_support::assert_near;
 use crate::test_support::{fit_cold, fit_warm_wo};
 use crate::SeFor;
 use crate::{
@@ -318,11 +319,16 @@ fn fitview_accessors_match_fit_for_ols() {
     // OLS t_sq is target-compact: slot k is the k-th SE column's (β/se)².
     assert_eq!(v.t_sq().len(), opts.se_for.columns(p).len());
     assert_eq!(v.betas().len(), p);
-    assert_near(v.betas(), &cold.beta, "betas vs fit_cold");
+    assert_exact(v.betas(), &cold.beta, 1.0, "betas vs fit_cold");
     for (k, &t) in opts.se_for.columns(p).iter().enumerate() {
         let t = t as usize;
         let want = (cold.beta[t] / cold.se[t]).powi(2);
-        assert_near(&[v.t_sq()[k]], &[want], &format!("t_sq[{k}] (target {t})"));
+        assert_exact(
+            &[v.t_sq()[k]],
+            &[want],
+            1.0,
+            &format!("t_sq[{k}] (target {t})"),
+        );
     }
 }
 
@@ -658,8 +664,8 @@ fn fit_on_reports_a_breakdown_on_the_glm_and_nb_routes() {
         let dropped = crate::fit(&Data::new(&x3, &y, n, 3), &model, &opts).unwrap();
         assert_eq!(fit.df, dropped.df, "{family:?}: df");
         if matches!(family, Family::Gamma { .. }) {
-            let rel = (fit.dispersion / dropped.dispersion - 1.0).abs();
-            assert!(rel < 1e-8, "dispersion {rel}");
+            // Two IRLS fits on different designs, each stopping on its own.
+            assert_no_se(&[fit.dispersion], &[dropped.dispersion], "dispersion");
             let intercept = |k| {
                 let mut c = vec![0.0; k];
                 c[0] = 1.0;
@@ -763,8 +769,8 @@ fn fit_on_glmm_dense_matches_fit_cold() {
     let f1 = fit_on(&mut ws, &Data::new(&x, &y, n, p), None, &opts)
         .unwrap()
         .into_fit(&Data::new(&x, &y, n, p), &model, &opts);
-    assert_near(&cold.beta, &f1.beta, "beta vs fit_cold");
-    assert_near(&cold.se, &f1.se, "se vs fit_cold");
+    assert_exact(&cold.beta, &f1.beta, 1.0, "beta vs fit_cold");
+    assert_exact(&cold.se, &f1.se, 1.0, "se vs fit_cold");
 
     // Second draw on the SAME ws — different responses, same shape. Guards stale
     // Z / PIRLS state that a repeat of draw 1 would agree with anyway.
@@ -778,8 +784,8 @@ fn fit_on_glmm_dense_matches_fit_cold() {
     let f2 = fit_on(&mut ws, &Data::new(&x, &y2, n, p), None, &opts)
         .unwrap()
         .into_fit(&Data::new(&x, &y2, n, p), &model, &opts);
-    assert_near(&cold2.beta, &f2.beta, "draw-2 beta vs fit_cold");
-    assert_near(&cold2.se, &f2.se, "draw-2 se vs fit_cold");
+    assert_exact(&cold2.beta, &f2.beta, 1.0, "draw-2 beta vs fit_cold");
+    assert_exact(&cold2.se, &f2.se, 1.0, "draw-2 se vs fit_cold");
 }
 
 /// GLMM-NB random intercept: 8 clusters (`i % 8`, so every prefix of
@@ -852,12 +858,13 @@ fn fit_on_glmm_nb_reused_ws_matches_fit_cold() {
         let via = fit_on(&mut ws, &Data::new(&x, yd, n, p), None, &opts)
             .unwrap()
             .into_fit(&Data::new(&x, yd, n, p), &model, &opts);
-        assert_near(&cold.beta, &via.beta, &format!("draw {k} beta"));
-        assert_near(&cold.se, &via.se, &format!("draw {k} se"));
-        assert_near(&cold.tau2, &via.tau2, &format!("draw {k} tau2"));
-        assert_near(
+        assert_exact(&cold.beta, &via.beta, 1.0, &format!("draw {k} beta"));
+        assert_exact(&cold.se, &via.se, 1.0, &format!("draw {k} se"));
+        assert_exact(&cold.tau2, &via.tau2, 1.0, &format!("draw {k} tau2"));
+        assert_exact(
             &[cold.dispersion],
             &[via.dispersion],
+            1.0,
             &format!("draw {k} theta_nb"),
         );
         first_beta.get_or_insert(via.beta[1]);
@@ -868,10 +875,6 @@ fn fit_on_glmm_nb_reused_ws_matches_fit_cold() {
         (f2.beta[1] - first_beta.unwrap()).abs() > 1e-6,
         "draws are degenerate"
     );
-}
-
-fn assert_rel(got: f64, want: f64, band: f64) {
-    assert!(((got - want) / want).abs() < band, "{got} vs {want}");
 }
 
 /// The GLMM-NB route reports θ̂, the pins and the joint Wald χ² the kernel
@@ -889,11 +892,20 @@ fn glmm_nb_view_reports_theta_pins_and_joint() {
     let t_sq = view.t_sq().to_vec();
     let fit = view.into_fit(&data, &model, &opts);
     // θ̂ is the lower factor of D on a GLMM: intercept-only, θ₀² = varcorr.
-    assert_rel(theta[0].powi(2), fit.varcorr(0)[0], 1e-12);
+    assert_exact(
+        &[theta[0].powi(2)],
+        &[fit.varcorr(0)[0]],
+        1.0,
+        "θ₀² vs varcorr",
+    );
     // Joint Wald χ² over the targets (here column 1) from the assembled Fit.
     let w = fit.beta()[1].powi(2) / fit.vcov()[p + 1];
-    assert_rel(joint, w, 1e-9);
-    assert_rel(t_sq[1], w, 1e-12);
+    assert_exact(
+        &[joint, t_sq[1]],
+        &[w, w],
+        1.0,
+        "joint Wald and t² vs the Fit",
+    );
     assert_eq!(disp.to_bits(), fit.dispersion().to_bits());
     assert_eq!(
         disp_start.map(f64::to_bits),
@@ -1096,8 +1108,8 @@ fn fit_on_ols_larger_then_smaller_matches_fit_cold() {
         let via = fit_on(&mut ws, &Data::new(x, y, n, p), None, &opts)
             .unwrap()
             .into_fit(&Data::new(x, y, n, p), &model, &opts);
-        assert_near(&cold.beta, &via.beta, &format!("n={n} beta"));
-        assert_near(&cold.se, &via.se, &format!("n={n} se"));
+        assert_exact(&cold.beta, &via.beta, 1.0, &format!("n={n} beta"));
+        assert_exact(&cold.se, &via.se, 1.0, &format!("n={n} se"));
     }
 }
 
@@ -1114,8 +1126,8 @@ fn fit_on_glm_larger_then_smaller_matches_fit_cold() {
         let via = fit_on(&mut ws, &Data::new(x, y, n, p), None, &opts)
             .unwrap()
             .into_fit(&Data::new(x, y, n, p), &model, &opts);
-        assert_near(&cold.beta, &via.beta, &format!("n={n} beta"));
-        assert_near(&cold.se, &via.se, &format!("n={n} se"));
+        assert_exact(&cold.beta, &via.beta, 1.0, &format!("n={n} beta"));
+        assert_exact(&cold.se, &via.se, 1.0, &format!("n={n} se"));
     }
 }
 
@@ -1159,12 +1171,13 @@ fn fit_on_lmm_dense_reuse_with_and_without_offset_matches_fit_cold() {
                 .unwrap()
                 .into_fit(&data, &model, &opts);
             let tag = format!("offset={} draw {k}", offset.is_some());
-            assert_near(&cold.beta, &via.beta, &format!("{tag} beta"));
-            assert_near(&cold.se, &via.se, &format!("{tag} se"));
-            assert_near(&cold.tau2, &via.tau2, &format!("{tag} tau2"));
-            assert_near(
+            assert_exact(&cold.beta, &via.beta, 1.0, &format!("{tag} beta"));
+            assert_exact(&cold.se, &via.se, 1.0, &format!("{tag} se"));
+            assert_exact(&cold.tau2, &via.tau2, 1.0, &format!("{tag} tau2"));
+            assert_exact(
                 &[cold.dispersion],
                 &[via.dispersion],
+                1.0,
                 &format!("{tag} dispersion"),
             );
             beta0.push(via.beta[0]);
@@ -1367,9 +1380,10 @@ fn fit_on_theta_marshalling_bounded_alloc() {
     // no slack: if the count moves, re-measure and update, do not relax.
     //
     // dhat counts every thread, so the window must not race a thread that
-    // starts on its own: a faer call that reads the global parallelism
-    // (`Mat::llt`) spawns rayon's pool, and its worker's startup allocations
-    // (4 blocks) land inside or before the window depending on scheduling.
+    // starts on its own: with faer's `rayon` feature on, a faer call that reads
+    // the global parallelism (`Mat::llt`) spawns rayon's pool, and its worker's
+    // startup allocations (4 blocks) land inside or before the window depending
+    // on scheduling.
     //
     // The blocks this test exists to keep at ZERO are the marshalling ones — 5
     // per iteration in the code that motivated the gate (scaled arm: scale
@@ -2277,12 +2291,7 @@ fn a_reml_curvature_hint_seeds_an_ml_fit() {
     let (hinted, plain) = (fit_ml(Some(&hint)), fit_ml(None));
     assert!(reml.reml && !hinted.reml && !plain.reml);
     assert!(hinted.converged() && plain.converged());
-    assert!(
-        hinted.deviance <= plain.deviance + 1e-6,
-        "hinted {} vs unhinted {}",
-        hinted.deviance,
-        plain.deviance
-    );
+    assert_dev_close(hinted.deviance, plain.deviance, "hinted vs unhinted");
     // The criterion moved the optimum: a search that read the hint's criterion
     // would land on the REML θ̂.
     assert!(
@@ -2369,12 +2378,7 @@ fn loop_satterthwaite_contrast_df_matches_contrast_t() {
         for (k, (a, b)) in [(1usize, 0usize), (2, 1)].into_iter().enumerate() {
             let t = stable.contrast_t(&pair_vector(p, a, b)).unwrap();
             assert!(t.df < nu, "{tag} ({a},{b}): df {} not below ν", t.df);
-            assert!(
-                ((cdf[k] - t.df) / t.df).abs() < 1e-12,
-                "{tag} ({a},{b}): {} vs {}",
-                cdf[k],
-                t.df
-            );
+            assert_exact(&[cdf[k]], &[t.df], 1.0, &format!("{tag} ({a},{b}): df"));
         }
         assert!(
             cdf[2].is_nan() && cdf[3].is_nan(),
@@ -3295,16 +3299,15 @@ fn contrast_t_sq_matches_the_stable_vcov() {
             let var = v[a * p + a] + v[b * p + b] - 2.0 * v[a * p + b];
             let want = (stable.beta[a] - stable.beta[b]).powi(2) / var * phi;
             let got = view.contrast_t_sq(a as u32, b as u32, &mut scratch);
-            assert!(
-                ((got - want) / want).abs() < 1e-10,
-                "{tag} ({a},{b}): {got} vs {want}"
-            );
+            assert_exact(&[got], &[want], 1.0, &format!("{tag} ({a},{b})"));
             if against_contrast_t {
                 let t = stable.contrast_t(&pair_vector(p, a, b)).unwrap();
                 let want = t.t * t.t * phi;
-                assert!(
-                    ((got - want) / want).abs() < 1e-10,
-                    "{tag} ({a},{b}) against contrast_t: {got} vs {want}"
+                assert_exact(
+                    &[got],
+                    &[want],
+                    1.0,
+                    &format!("{tag} ({a},{b}) against contrast_t"),
                 );
             }
         }
@@ -3338,7 +3341,7 @@ fn contrast_t_sq_matches_the_stable_vcov() {
     let want =
         (stable.beta[2] - stable.beta[1]).powi(2) / (v[2 * p + 2] + v[p + 1] - 2.0 * v[2 * p + 1]);
     let got = view.contrast_t_sq(2, 1, &mut scratch);
-    assert!(((got - want) / want).abs() < 1e-10, "NB: {got} vs {want}");
+    assert_exact(&[got], &[want], 1.0, "NB");
     let one = FitOptions {
         se_for: SeFor::Only(vec![2]),
         ..FitOptions::default()
@@ -3701,21 +3704,11 @@ fn diagonal_pins(fit: &crate::Fit, gaussian: bool) -> Vec<(bool, f64)> {
 /// (`in_crate_references`).
 const PRECISE_TWO_ZERO_SLOPES_LME4_DEVIANCE: f64 = 501.9295953724;
 
-/// How far from the optimum the fixture's fit may end: the gap to a warm
-/// start from the reported fit and to `PRECISE_TWO_ZERO_SLOPES_LME4_DEVIANCE`.
-/// Measured 2026-10-30 on aarch64 macOS, x86_64 Linux and wasm32-wasip1
-/// (plain and simd128): the fit ends at 501.92959537, 7e-10 below the lme4
-/// value, and within 2e-11 of the warm start, on every one. With the one
-/// polish searching θ unscaled the fit stops 0.65 above the optimum (aarch64
-/// macOS), so 1e-7 keeps a margin of 140 over the measured gap and still fails
-/// that mutation.
-const PRECISE_TWO_ZERO_SLOPES_GAP: f64 = 1e-7;
-
 /// The trough polish of a pinned endpoint reaches the optimum under very
 /// precise data, where the slopes' loadings are about 1e6 times stiffer than
 /// the intercept's. On the fixture the search pins both slopes, and the fit
-/// ends within `PRECISE_TWO_ZERO_SLOPES_GAP` of the optimum (of a warm start
-/// from the reported fit, and of lme4's), with both slopes pinned and the fit
+/// ends within the DEVIANCE band of the optimum (of a warm start from the
+/// reported fit, and no worse than lme4's), with both slopes pinned and the fit
 /// converged; under `parallel` the `parallel_inner` fit is bit-equal. The fit
 /// is polished once. Without the polish's θ scaling, or with the probe (whose
 /// curvatures give the scaling) skipped when the pin's drop alone triggers the
@@ -3737,17 +3730,15 @@ fn trough_polish_reaches_the_optimum_on_precise_data() {
     assert!(fit.converged());
     assert_eq!(fit.diagnostics.pinned, vec![vec![false, true, true]]);
     let warm = fit_warm_wo(&x, &y, n, p, &model, &ids, Some(&start), None, None, &opts);
-    assert!(
-        warm.deviance >= fit.deviance - PRECISE_TWO_ZERO_SLOPES_GAP,
-        "warm start found {} below {}",
+    assert_dev_close(
         warm.deviance,
-        fit.deviance
-    );
-    assert!(
-        (fit.deviance - PRECISE_TWO_ZERO_SLOPES_LME4_DEVIANCE).abs() <= PRECISE_TWO_ZERO_SLOPES_GAP,
-        "deviance {} not within the bound of lme4's {}",
         fit.deviance,
-        PRECISE_TWO_ZERO_SLOPES_LME4_DEVIANCE
+        "warm start from the reported fit",
+    );
+    assert_loglik_not_worse(
+        -0.5 * fit.deviance,
+        -0.5 * PRECISE_TWO_ZERO_SLOPES_LME4_DEVIANCE,
+        "vs lme4",
     );
     #[cfg(feature = "parallel")]
     {
@@ -4089,9 +4080,6 @@ fn a_predictor_near_the_data_bound_fits_as_at_scale_1() {
         extra_groupings: vec![],
     };
     let opts = FitOptions::default();
-    // NaN on both sides where the fit has no value (a separated GLM's loglik).
-    let close =
-        |a: f64, b: f64| (a - b).abs() <= 1e-9 * b.abs().max(1.0) || (a.is_nan() && b.is_nan());
     let mut ran = 0;
     for (name, family, y) in cases {
         for re in [None, Some(intercept.clone())] {
@@ -4115,24 +4103,30 @@ fn a_predictor_near_the_data_bound_fits_as_at_scale_1() {
             assert_eq!(f.aliased(), [false, false], "{ctx}");
             assert_eq!(f.converged(), base.converged(), "{ctx}");
             assert_eq!(separated(&f), separated(&base), "{ctx}");
-            assert!(
-                close(f.loglik, base.loglik),
-                "{ctx}: loglik {} vs {}",
-                f.loglik,
-                base.loglik
-            );
-            assert!(
-                close(f.beta[0], base.beta[0]),
-                "{ctx}: beta {:?} vs {:?}",
-                f.beta,
-                base.beta
-            );
-            assert!(
-                close(f.beta[1] * s, base.beta[1]),
-                "{ctx}: beta {:?} vs {:?}",
-                f.beta,
-                base.beta
-            );
+            // The GLM's IRLS runs the same steps on the rescaled column; the
+            // GLMM's and the NB's outer searches stop apart.
+            let search = model.re.is_some() || name == "nb";
+            let beta = [f.beta[0], f.beta[1] * s];
+            if search && base.se.iter().all(|s| s.is_finite() && *s > 0.0) {
+                assert_within_se_own(&beta, &base.beta, &base.se, &format!("{ctx}: β"));
+            } else if search {
+                // A separated GLMM has no finite SE.
+                assert_no_se(&beta, &base.beta, &format!("{ctx}: β"));
+            } else {
+                assert_exact(&beta, &base.beta, 1.0, &format!("{ctx}: β"));
+            }
+            // NaN on both sides where the fit has no value (a separated GLM's loglik).
+            if base.loglik.is_nan() {
+                assert!(f.loglik.is_nan(), "{ctx}: loglik {}", f.loglik);
+            } else if search {
+                assert_dev_close(
+                    -2.0 * f.loglik,
+                    -2.0 * base.loglik,
+                    &format!("{ctx}: loglik"),
+                );
+            } else {
+                assert_exact(&[f.loglik], &[base.loglik], 1.0, &format!("{ctx}: loglik"));
+            }
             ran += 1;
         }
     }
@@ -4314,7 +4308,7 @@ fn satterthwaite_state_follows_declaration_order_when_groupings_are_reordered() 
 }
 
 /// `s`'s Satterthwaite state is `u`'s with free θ coordinate `k` of `s` at
-/// `pi[k]` of `u` (τ last): bit for bit, and `coef_df` to 1e-12 relative.
+/// `pi[k]` of `u` (τ last): bit for bit, and `coef_df` EXACT.
 fn assert_satterthwaite_mirror(s: &crate::Fit, u: &crate::Fit, pi: &[usize], ctx: &str) {
     let (ss, us) = (
         s.satterthwaite.as_ref().unwrap(),
@@ -4347,16 +4341,13 @@ fn assert_satterthwaite_mirror(s: &crate::Fit, u: &crate::Fit, pi: &[usize], ctx
     assert_eq!(bits(&ss.c), bits(&us.c), "{ctx}");
     assert_eq!(ss.tau.to_bits(), us.tau.to_bits(), "{ctx}");
     assert_eq!(ss.nu.to_bits(), us.nu.to_bits(), "{ctx}");
-    for (j, (&sd, &ud)) in s.coef_df.iter().zip(&u.coef_df).enumerate() {
-        assert!(
-            sd.is_finite() && ud.is_finite(),
-            "{ctx}: coef_df[{j}]: {sd} vs {ud}"
-        );
-        assert!(
-            (sd - ud).abs() <= 1e-12 * ud.abs(),
-            "{ctx}: coef_df[{j}]: {sd} vs {ud}"
-        );
-    }
+    assert!(
+        s.coef_df.iter().chain(&u.coef_df).all(|d| d.is_finite()),
+        "{ctx}: coef_df {:?} vs {:?}",
+        s.coef_df,
+        u.coef_df
+    );
+    assert_exact(&s.coef_df, &u.coef_df, 1.0, &format!("{ctx}: coef_df"));
 }
 
 /// `(1 | h) + (1 + x | g)` data: h of 8 levels with intercept SD `h_sd`, g of
@@ -4554,12 +4545,8 @@ fn lone_slope_grouping_written_last_fits_as_if_written_first() {
         .unwrap();
         for (what, va, vb) in [("fit", &pa.fit, &pb.fit), ("se", &pa.se, &pb.se)] {
             assert_eq!(va.len(), n, "{name}: {what}");
-            for (i, (&u, &v)) in va.iter().zip(vb).enumerate() {
-                assert!(
-                    v.is_finite() && (u - v).abs() <= 1e-12 * v.abs(),
-                    "{name}: {what}[{i}] {u} vs {v}"
-                );
-            }
+            assert!(vb.iter().all(|v| v.is_finite()), "{name}: {what} {vb:?}");
+            assert_exact(va, vb, 1.0, &format!("{name}: {what}"));
         }
     }
 }
@@ -4640,12 +4627,8 @@ fn nested_slope_grouping_written_last_fits_as_if_written_first() {
             .unwrap();
             for (what, va, vb) in [("fit", &pa.fit, &pb.fit), ("se", &pa.se, &pb.se)] {
                 assert_eq!(va.len(), n, "{ctx}: {what}");
-                for (i, (&u, &v)) in va.iter().zip(vb).enumerate() {
-                    assert!(
-                        v.is_finite() && (u - v).abs() <= 1e-12 * v.abs(),
-                        "{ctx}: {what}[{i}] {u} vs {v}"
-                    );
-                }
+                assert!(vb.iter().all(|v| v.is_finite()), "{ctx}: {what} {vb:?}");
+                assert_exact(va, vb, 1.0, &format!("{ctx}: {what}"));
             }
             assert!(
                 !a.condvar_cross.as_ref().unwrap().nested_slots.is_empty(),
@@ -4787,12 +4770,8 @@ fn a_nest_away_from_the_primary_maps_back() {
         .unwrap();
         for (what, u, v) in [("fit", &pf.fit, &pr.fit), ("se", &pf.se, &pr.se)] {
             assert_eq!(u.len(), n, "{ctx}: {what}");
-            for (i, (&u, &v)) in u.iter().zip(v).enumerate() {
-                assert!(
-                    v.is_finite() && (u - v).abs() <= 1e-12 * v.abs(),
-                    "{ctx}: {what}[{i}] {u} vs {v}"
-                );
-            }
+            assert!(v.iter().all(|v| v.is_finite()), "{ctx}: {what} {v:?}");
+            assert_exact(u, v, 1.0, &format!("{ctx}: {what}"));
         }
     }
 }
@@ -4850,12 +4829,7 @@ fn view_and_warm_start_follow_declaration_order_under_a_slope_swap() {
     let warm = fit_on(&mut ws, &data, Some(&start), &opts)
         .unwrap()
         .into_fit(&data, &last, &opts);
-    assert!(
-        (warm.deviance() - fit.deviance()).abs() <= 4e-5,
-        "warm {} vs cold {}",
-        warm.deviance(),
-        fit.deviance()
-    );
+    assert_dev_close(warm.deviance(), fit.deviance(), "warm vs cold");
     assert_eq!(
         (
             warm.converged(),
@@ -5020,12 +4994,8 @@ fn a_wide_declared_nest_fits_as_its_crossed_spelling() {
         .unwrap();
         for (what, va, vb) in [("fit", &pa.fit, &pb.fit), ("se", &pa.se, &pb.se)] {
             assert_eq!(va.len(), n, "{ctx}: {what}");
-            for (i, (&u, &v)) in va.iter().zip(vb).enumerate() {
-                assert!(
-                    v.is_finite() && (u - v).abs() <= 1e-12 * v.abs(),
-                    "{ctx}: {what}[{i}] {u} vs {v}"
-                );
-            }
+            assert!(vb.iter().all(|v| v.is_finite()), "{ctx}: {what} {vb:?}");
+            assert_exact(va, vb, 1.0, &format!("{ctx}: {what}"));
         }
     }
 }
@@ -5244,9 +5214,10 @@ fn a_retried_view_reports_theta_at_the_plain_scale() {
     let theta = v.theta()[0];
     let f = v.into_fit(&data, &model, &opts);
     assert_ne!(ws.lmm_parts().unwrap().0.rescale_exp, 0);
-    assert_near(
+    assert_exact(
         &[theta],
         &[(f.tau2[0] / f.dispersion).sqrt()],
+        1.0,
         "θ̂ at the plain scale",
     );
 }

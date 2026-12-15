@@ -781,6 +781,7 @@ pub(crate) fn lmm_view_to_fit(
             _ => None,
         },
         null_basis: Vec::new(),
+        survey: None,
     };
     // A capped (`MaxFunReached`) endpoint is reported as a point, not an
     // accepted optimum, even though `varcorr` is finite there — so the

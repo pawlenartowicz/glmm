@@ -32,15 +32,13 @@ weight power is estimated (a Gaussian fit with weights), `None` and
 fitted by maximum likelihood; `reml = Some(true)` there is ignored (the Python
 and R surfaces warn).
 
-Non-Gaussian mixed models (GLMM) are fit by **PIRLS + Laplace** by default
-(`nAGQ = 1`): `glmer`'s objective on the canonical links (logit, Poisson log),
-glmmTMB's on probit, cloglog, negative binomial and Gamma. Adaptive
-Gauss–Hermite quadrature is opt-in via `nagq`/`nAGQ` (an odd integer up to
-25), and is honored on binomial, Poisson, negative-binomial and Gamma GLMMs
-with a single grouping factor and up to 3 random effects per group; on any
-other mixed shape the Python and R surfaces warn and fall back to Laplace. See
-[`algorithms-glmm.md`](algorithms-glmm.md) for the PIRLS inner loop and the
-AGQ gate.
+A survey-weighted fit (`Data::survey_weights`) is ML only, and the default fits it by ML. In Rust `reml = Some(true)` is an error on every survey family. In the ports `REML = TRUE` (Python `reml=True`) is an error on a Gaussian survey fit, and on binomial and Poisson it is ignored with a warning, as on any non-Gaussian fit.
+
+Non-Gaussian mixed models (GLMM) are fit by **PIRLS + Laplace** by default (`nAGQ = NULL` in R, `nagq=None` in Python, automatic): `glmer`'s objective on the canonical links (logit, Poisson log), glmmTMB's on probit, cloglog, negative binomial and Gamma.
+
+Adaptive Gauss–Hermite quadrature is opt-in via `nagq`/`nAGQ` (an odd integer up to 25). It works on binomial, Poisson, negative-binomial and Gamma GLMMs with a single grouping factor and up to 3 random effects per group. With two or more grouping factors `nagq > 1` is an error. With more random effects per group the Python and R surfaces warn and fall back to Laplace; Rust refuses the model.
+
+Binomial and Poisson survey-weighted fits follow their own rule. They take two or three levels and use 25 nodes by default when the model has at most 3 random effects over all levels. Above that they use Laplace with the `agq_fallback` warning, and an explicit `nagq > 1` is an error. See [`algorithms-glmm.md`](algorithms-glmm.md) for the PIRLS inner loop and the AGQ gate.
 
 Negative binomial fits carry an extra **outer loop for the shape parameter**
 θ (not to be confused with the covariance θ above): the GLM path alternates a
@@ -92,6 +90,8 @@ For GLMM, two genuinely different Wald covariances are offered, selected by
   inverted directly from the factors PIRLS already left behind. This is
   cheaper but assumes β–θ orthogonality — exact for the Gaussian LMM, but
   anticonservative for a GLMM, where the IRLS weights couple β and θ.
+
+A survey-weighted fit (`Data::survey_weights`) uses neither. Its covariance of every parameter is the sandwich `V = I⁻¹JI⁻¹` of Rabe-Hesketh and Skrondal (2006). `I` is the negative Hessian of the pseudo-log-likelihood. `J = n/(n − 1)·Σ_j s_j s_jᵀ` sums over the scores `s_j` of the `n` top-level units: the groups at two levels, the schools when students are in classes in schools. Both `I` and `J` are exact from one hyper-dual pass up to 12 free parameters, and come from finite differences above that. The coefficient table gives z tests.
 
 Coefficient tables (the R and Python ports; see `tutorial-r.md` §3) report
 the test lmerTest, `lm` and `glm` report for the same model:
@@ -171,6 +171,8 @@ Two recipes, depending on what the weight means in your data:
   Gamma dispersion predictor is on the log-shape scale) and
   `~ offset(-0.5 * log(w))` for Gaussian (log σ scale).
 
+Survey weights are a separate argument (`Data::survey_weights`, R and Python `survey_weights`), not `weights`, and the two cannot be combined. A survey weight says how many units of the population a sampled row or group stands for; `weights` are not sampling weights. Survey weights need at least one grouping factor: a model without random effects takes none. See [`coming-from-wemix.md`](coming-from-wemix.md).
+
 ## Weight power and robust standard errors
 
 On a Gaussian model, `weight_power` (R `weight_power =`, Python
@@ -196,15 +198,9 @@ multi-df `anova` rows) and `predict` standard errors stay model-based on a
 robust fit, with a warning, because their formulas hold only with the
 model's covariance.
 
-**The default.** A weighted Gaussian REML fit with one grouping factor or
-none, at least 20 rows and weights not all equal estimates δ; its standard
-error is CR2 with a grouping factor and no random slope, HC2 without a
-grouping factor, and the model SE with a random slope. Every other call
-keeps the weights as given. `weight_power = 1` gives the result of glmm
-0.8.0 on any call. `compare(data, f0, f1)` with weights fits δ by ML in both
-models and tests the fixed part by the likelihood-ratio test; `anova(m0, m1)`
-refuses two fits whose powers differ, and two fits that estimated δ and
-differ only in their random part.
+On a survey-weighted fit `"robust"` is the CR1 sandwich of [Standard errors](#standard-errors), not CR2 or HC2, and `se_type = "model"` and `weight_power` are errors. There the tests of more than one df and the `predict` standard errors read the sandwich too, with no warning.
+
+**The default.** A weighted Gaussian REML fit with one grouping factor or none, at least 20 rows and weights not all equal estimates δ; its standard error is CR2 with a grouping factor and no random slope, HC2 without a grouping factor, and the model SE with a random slope. Every other call keeps the weights as given, and a fit that keeps them only because it has more than one grouping factor says so with the `weight_power_not_estimated` note. `weight_power = 1` gives the result of glmm 0.8.0 on any call. `compare(data, f0, f1)` with weights fits δ by ML in both models and tests the fixed part by the likelihood-ratio test; `anova(m0, m1)` refuses two fits whose powers differ, and two fits that estimated δ and differ only in their random part.
 
 **The summary** prints `Weight power: <δ̂> (estimated)`, or the fixed power
 when it is not 1; the line "The estimated weight power is outside [-1, 2],

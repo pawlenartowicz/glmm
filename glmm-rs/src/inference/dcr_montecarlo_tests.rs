@@ -122,6 +122,7 @@ fn type1_of_x(d: &DcrDesign, r: u64) -> Outcome {
         Some(d.w.clone()),
         None,
         None,
+        None,
         TermTest::Auto,
     )
     .map_err(|e| e.to_string())?;
@@ -155,6 +156,7 @@ fn lrt_null(d: &DcrDesign, r: u64) -> Outcome {
                 ..FitOptions::default()
             },
             Some(d.w.clone()),
+            None,
             None,
             None,
             TermTest::Auto,

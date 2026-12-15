@@ -115,7 +115,7 @@ build_family <- function(cell) {
 }
 
 do_fit <- function(data, formula, family, wald_se, nagq, reml, satterthwaite = TRUE,
-                   anova_test = "Wald") {
+                   anova_test = "Wald", survey = NULL) {
   # One fastglmm() call. weights and offset ride as DATA COLUMNS
   # (validation_wts, validation_off) referenced by name so fastglmm's
   # eval-in-data resolves them deterministically inside the fit call rather
@@ -126,6 +126,7 @@ do_fit <- function(data, formula, family, wald_se, nagq, reml, satterthwaite = T
   # `reml` is FALSE on a cell tagged `ml` and NULL (the default) otherwise.
   # `satterthwaite` is FALSE only for the timed samples (see the caller).
   # weight_power = 1: the weighted cells check the weights as given.
+  # `survey` names the survey-weight columns of a ports-only survey cell.
   # anova_test = "Wald" by default: the grid reads no likelihood-ratio table.
   # Pipeline mode passes "auto", the user's default, which makes none either
   # until anova() asks.
@@ -138,18 +139,22 @@ do_fit <- function(data, formula, family, wald_se, nagq, reml, satterthwaite = T
     if (has_w && has_o)
       fastglmm(formula, data, family, weights = validation_wts, weight_power = 1,
                offset = validation_off, wald.se = wald_se, nAGQ = nagq, REML = reml,
-               satterthwaite = satterthwaite, anova_test = anova_test, condvar = FALSE)
+               satterthwaite = satterthwaite, anova_test = anova_test, condvar = FALSE,
+               survey_weights = survey)
     else if (has_w)
       fastglmm(formula, data, family, weights = validation_wts, weight_power = 1,
                wald.se = wald_se, nAGQ = nagq, REML = reml,
-               satterthwaite = satterthwaite, anova_test = anova_test, condvar = FALSE)
+               satterthwaite = satterthwaite, anova_test = anova_test, condvar = FALSE,
+               survey_weights = survey)
     else if (has_o)
       fastglmm(formula, data, family, offset = validation_off,
                wald.se = wald_se, nAGQ = nagq, REML = reml,
-               satterthwaite = satterthwaite, anova_test = anova_test, condvar = FALSE)
+               satterthwaite = satterthwaite, anova_test = anova_test, condvar = FALSE,
+               survey_weights = survey)
     else
       fastglmm(formula, data, family, wald.se = wald_se, nAGQ = nagq, REML = reml,
-               satterthwaite = satterthwaite, anova_test = anova_test, condvar = FALSE)
+               satterthwaite = satterthwaite, anova_test = anova_test, condvar = FALSE,
+               survey_weights = survey)
   )
 }
 
@@ -231,6 +236,7 @@ fit_one <- function(cell) {
     # A cell tagged `ml` (an ML twin) is fitted by ML; every other cell keeps
     # the default estimator, as in common.rs::fit_cell.
     reml <- if ("ml" %in% unlist(cell[["tags"]])) FALSE else NULL
+    survey <- unlist(cell[["survey_weights"]])
 
     # Reading and typing the data frame stays outside the timed region: the
     # other engines of this grid are already holding a typed data frame when
@@ -247,7 +253,7 @@ fit_one <- function(cell) {
     if (env$pipeline) {
       grid_check_pipeline_cell(cell)
       timed <- grid_time(env, function() {
-        m <- do_fit(df, fml, fam, "hessian", k, reml, anova_test = "auto")
+        m <- do_fit(df, fml, fam, "hessian", k, reml, anova_test = "auto", survey = survey)
         list(fit = m, summary = summary(m), anova = anova(m))
       })
       if (!is.null(timed$wall_seconds)) rec$wall_seconds <- timed$wall_seconds
@@ -256,15 +262,17 @@ fit_one <- function(cell) {
       rec$term_ddf <- as.list(setNames(a[["DenDF"]], rownames(a)))
     } else {
       if (!is.null(env$timed)) {
-        timed <- grid_time(env, function() do_fit(df, fml, fam, "hessian", k, reml, FALSE))
+        timed <- grid_time(env, function() {
+          do_fit(df, fml, fam, "hessian", k, reml, FALSE, survey = survey)
+        })
         rec$wall_seconds <- timed$wall_seconds
       }
-      fh <- do_fit(df, fml, fam, "hessian", k, reml)
+      fh <- do_fit(df, fml, fam, "hessian", k, reml, survey = survey)
     }
     if (gaussian) {
       rec$se_rx <- nums(fh$se)
     } else {
-      fr <- do_fit(df, fml, fam, "rx", k, reml)
+      fr <- do_fit(df, fml, fam, "rx", k, reml, survey = survey)
       rec$se_hessian <- nums(fh$se); rec$se_rx <- nums(fr$se)
     }
     rec$coef_names <- as.list(names(fh$beta))

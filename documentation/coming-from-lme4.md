@@ -5,6 +5,8 @@ Migrating from `statsmodels` instead? See
 has its own shape (patsy formulas, a construct-then-fit API) and lives on its
 own page.
 
+lme4 has no sampling weights: its `weights` and fastglmm's are precision weights or trial counts. For survey weights at every level of a nested model, see [`coming-from-wemix.md`](coming-from-wemix.md).
+
 ## Call mapping
 
 | lme4 | fastglmm (R) | glmm (Python) |
@@ -58,15 +60,7 @@ four oracles (lme4, glmmTMB, MixedModels.jl, GLMMadaptive).
 
 ## Behavioral differences to watch
 
-- `nAGQ = k` only turns on adaptive quadrature for a binomial, Poisson,
-  negative-binomial or Gamma GLMM with a single grouping factor and up to 3
-  random effects per group (lme4 has no `nAGQ` for `glmer.nb` beyond what
-  `glmer` offers, and none for Gamma with φ estimated); any
-  other shape warns and falls back to Laplace instead of erroring the way
-  lme4 does — watch for the warning (`glmm-r/README.md`). A random slope without
-  a random intercept, `(0 + x | g)`, counts one random effect more than lme4
-  counts, since the kernel keeps the intercept column at zero variance, so
-  the limit of 3 is reached one slope sooner.
+- `nAGQ = k` only turns on adaptive quadrature for a binomial, Poisson, negative-binomial or Gamma GLMM with a single grouping factor and up to 3 random effects per group (lme4 has no `nAGQ` for `glmer.nb` beyond what `glmer` offers, and none for Gamma with φ estimated). With two or more grouping factors it is an error, as in lme4. With more than 3 random effects per group it warns and falls back to Laplace instead of erroring the way lme4 does — watch for the warning (`glmm-r/README.md`). A random slope without a random intercept, `(0 + x | g)`, counts one random effect more than lme4 counts, since the kernel keeps the intercept column at zero variance, so the limit of 3 is reached one slope sooner.
 - **`(f || g)` on a factor `f` keeps the factor's block correlated**, as in
   lme4, which expands it to `(1 | g) + (0 + f | g)`. glmm codes the factor
   with K − 1 dummies, so it fits the factor's term as `(1 + f | g)` and

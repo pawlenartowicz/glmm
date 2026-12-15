@@ -1,7 +1,11 @@
 //! Unit tests for `lmm::kernel` and `lmm` (dispatch, workspace, BOBYQA config, joint Wald).
 
 use super::*;
-use crate::fit::common_tests::lcg;
+use crate::fit::common_tests::{
+    assert_dev_close, assert_dev_not_worse, assert_exact, assert_exact_on_scale,
+    assert_loglik_not_worse, assert_no_se, assert_no_se_on_scale, assert_pin, assert_within_se,
+    assert_within_se_own, lcg, EXACT_REL,
+};
 use crate::test_support::{
     cluster_of_row, extra_level_of_row, intercept_only_spec, model_atom, profile_from_v, Sizing,
 };
@@ -43,9 +47,9 @@ fn hand_dataset() -> (Mat<f64>, Vec<f64>, Vec<u32>) {
 
 /// q=1 single-grouping deviance against the textbook n×n V oracle
 /// ([`brute_force_deviance`]) at nine θ from 0 to 100, under REML and ML;
-/// the balanced collapse arm against the general loop at the same θ
-/// (reassociation band, ≤ 1e-9 rel). The collapse precompute holds no
-/// criterion term, so it serves both criteria.
+/// the balanced collapse arm against the general loop at the same θ. Both on
+/// the scale `max(1, |deviance|)`. The collapse precompute holds no criterion
+/// term, so it serves both criteria.
 #[test]
 fn deviance_matches_brute_force_across_theta() {
     const THETAS: [f64; 9] = [0.0, 1e-4, 1e-2, 0.1, 0.5, 1.0, 2.0, 10.0, 100.0];
@@ -62,14 +66,18 @@ fn deviance_matches_brute_force_across_theta() {
             let dev_gen = reml_deviance(&[theta], &suff, &mut fit);
             let oracle = brute_force_deviance(&[theta], &x, &y, &[&ids], criterion);
             assert!(dev_gen.is_finite(), "{criterion:?} θ={theta}");
-            assert!(
-                (dev_gen - oracle).abs() <= 1e-8 * oracle.abs().max(1.0),
-                "{criterion:?} θ={theta}: general {dev_gen} vs oracle {oracle}"
+            assert_exact_on_scale(
+                &[dev_gen],
+                &[oracle],
+                &[oracle.abs().max(1.0)],
+                &format!("{criterion:?} θ={theta}: general vs oracle"),
             );
             let dev_c = reml_deviance(&[theta], &suff, &mut fit_c);
-            assert!(
-                (dev_c - dev_gen).abs() <= 1e-9 * dev_gen.abs().max(1.0),
-                "{criterion:?} θ={theta}: collapse {dev_c} vs general {dev_gen}"
+            assert_exact_on_scale(
+                &[dev_c],
+                &[dev_gen],
+                &[dev_gen.abs().max(1.0)],
+                &format!("{criterion:?} θ={theta}: collapse vs general"),
             );
         }
     }
@@ -132,54 +140,35 @@ fn maxfun_cap_reports_honest_endpoint() {
     // Pinned values are the deterministic truncated-BOBYQA endpoint (hand_dataset,
     // max_fun = npt+1) — a regression lock, not an external oracle: any solver-path
     // change that moves the honest cap-out endpoint should fail this test.
-    let rel = |got: f64, want: f64| (got - want).abs() / want.abs().max(1e-12);
-    assert!(
-        rel(fit.deviance, -62.08988134487164) < 1e-6,
-        "deviance = {}",
-        fit.deviance
+    // A deviance takes the DEVIANCE band off the anchor, not assert_pin's relative one.
+    #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+    assert_pin(&[fit.deviance], &[-62.08988134487164], None, "deviance");
+    #[cfg(not(all(target_arch = "x86_64", target_os = "linux")))]
+    assert_dev_close(fit.deviance, -62.08988134487164, "deviance");
+    assert_pin(&[fit.sigma_sq], &[0.16043347869402982], None, "sigma_sq");
+    assert_pin(&[fit.joint_t_sq], &[14.568949550460516], None, "joint_t_sq");
+    assert_pin(&ws.recovery.betas[..1], &[0.4691004480864937], None, "β0");
+    let se: Vec<f64> = ws.recovery.var_diag[1..].iter().map(|v| v.sqrt()).collect();
+    assert_pin(
+        &ws.recovery.betas[1..],
+        &[0.26391548909385104, -0.33307894295165125],
+        Some(&se),
+        "targets' β",
     );
-    assert!(
-        rel(fit.sigma_sq, 0.16043347869402982) < 1e-6,
-        "sigma_sq = {}",
-        fit.sigma_sq
-    );
-    assert!(
-        rel(fit.joint_t_sq, 14.568949550460516) < 1e-6,
-        "joint_t_sq = {}",
-        fit.joint_t_sq
-    );
-    let want_betas = [
-        0.4691004480864937,
-        0.26391548909385104,
-        -0.33307894295165125,
-    ];
-    for (j, &wb) in want_betas.iter().enumerate() {
-        assert!(
-            rel(ws.recovery.betas[j], wb) < 1e-6,
-            "betas[{j}] = {}, want {}",
-            ws.recovery.betas[j],
-            wb
-        );
-    }
 }
 
 /// End-to-end q=1 parity on the hand dataset: the general machine against
-/// frozen literal endpoints, at the tolerances (rel 1e-4, abs floors
-/// β̂ 1e-5 / stat 1e-4 — the measured Brent θ̂-placement-noise floor).
+/// frozen literal endpoints.
 ///
-/// `PINNED_BETAS`/`PINNED_STATS`/`PINNED_JOINT_T_SQ` are frozen reference
-/// outputs on `hand_dataset` (targets `[1, 2]`), pinned so `fit_lmm`'s
-/// general θ-search agrees with a fixed reference at the tolerances
-/// above.
+/// `PINNED_BETAS`/`PINNED_STATS`/`PINNED_JOINT_T_SQ` are frozen outputs of
+/// `fit_lmm` on `hand_dataset` (targets `[1, 2]`), pins of an iterative fit
+/// ([`assert_pin`]).
 #[test]
 fn fit_matches_pinned_q1_endpoint_on_hand_dataset() {
-    const PINNED_BETAS: [f64; 3] = [
-        4.699333343472561e-1,
-        2.5793782757575945e-1,
-        -3.2576278857950314e-1,
-    ];
-    const PINNED_STATS: [f64; 2] = [2.3733464018128823e0, 3.177463198588152e0];
-    const PINNED_JOINT_T_SQ: f64 = 1.3713656562170998e1;
+    // Frozen on the anchor with glmm 0.10.0.
+    const PINNED_BETAS: [f64; 3] = [0.4699332912194189, 0.2579381363725198, -0.3257631674432243];
+    const PINNED_STATS: [f64; 2] = [2.3733503555608366, 3.177468419823942];
+    const PINNED_JOINT_T_SQ: f64 = 13.713699654926357;
 
     let (x, y, ids) = hand_dataset();
     let targets: Vec<u32> = vec![1, 2];
@@ -190,29 +179,20 @@ fn fit_matches_pinned_q1_endpoint_on_hand_dataset() {
     assert!(fit.converged);
     assert!(fit.boundary_hit <= 1);
 
-    for (j, &want) in PINNED_BETAS.iter().enumerate() {
-        let (a, b) = (want, ws.recovery.betas[j]);
-        let d = (a - b).abs();
-        assert!(
-            d <= 1e-5 || d <= 1e-4 * a.abs().max(b.abs()),
-            "β[{j}]: {a} vs {b}"
-        );
-    }
-    for (idx, &tj) in targets.iter().enumerate() {
-        let a = PINNED_STATS[idx];
-        let b = ws.recovery.t_sq[tj as usize].sqrt();
-        let d = (a - b).abs();
-        assert!(
-            d <= 1e-4 || d <= 1e-4 * a.abs().max(b.abs()),
-            "stat[{tj}]: {a} vs {b}"
-        );
-    }
-    let (a, b) = (PINNED_JOINT_T_SQ, fit.joint_t_sq);
-    let d = (a - b).abs();
-    assert!(
-        d <= 1e-4 || d <= 1e-4 * a.abs().max(b.abs()),
-        "joint: {a} vs {b}"
+    assert_pin(&ws.recovery.betas[..1], &PINNED_BETAS[..1], None, "β0");
+    let se: Vec<f64> = ws.recovery.var_diag[1..].iter().map(|v| v.sqrt()).collect();
+    assert_pin(
+        &ws.recovery.betas[1..],
+        &PINNED_BETAS[1..],
+        Some(&se),
+        "targets' β",
     );
+    let stats: Vec<f64> = targets
+        .iter()
+        .map(|&tj| ws.recovery.t_sq[tj as usize].sqrt())
+        .collect();
+    assert_pin(&stats, &PINNED_STATS, None, "stat");
+    assert_pin(&[fit.joint_t_sq], &[PINNED_JOINT_T_SQ], None, "joint");
 }
 
 /// Rank deficiency is DETECTED, not refused, at kernel level: x2 = 0.1·x1
@@ -268,32 +248,35 @@ fn rank_deficient_design_is_flagged_not_refused() {
 
 /// A truth-started fit (`theta_start: Some`) reaches the same answer as the
 /// blind fit on the same bytes — and Some(0.0) exercises the
-/// THETA_TRUTH_FLOOR clamp rather than starting on the 0 boundary.
-/// Bands are the floors: two BOBYQA runs from different
-/// starts each place θ̂ within the rho_end band of the same minimum.
+/// THETA_TRUTH_FLOOR clamp rather than starting on the 0 boundary. Two
+/// BOBYQA runs from different starts on one objective: twin fits.
 #[test]
 fn theta_start_some_matches_blind_fit() {
     let (x, y, ids) = hand_dataset();
-    let targets: Vec<u32> = vec![1, 2];
+    let targets: Vec<u32> = vec![0, 1, 2];
 
     let mut ws_blind = LmmWorkspace::new(3, 6);
     ws_blind.suff_mut().add_rows(x.as_ref(), &y, &ids);
     let blind = fit_lmm_unhinted(&mut ws_blind, &targets, None, ColumnScaling::IDENTITY);
     assert!(blind.converged);
+    let se: Vec<f64> = ws_blind
+        .recovery
+        .var_diag
+        .iter()
+        .map(|v| v.sqrt())
+        .collect();
 
     for start in [[0.0], [0.6]] {
         let mut ws = LmmWorkspace::new(3, 6);
         ws.suff_mut().add_rows(x.as_ref(), &y, &ids);
         let fit = fit_lmm_unhinted(&mut ws, &targets, Some(&start), ColumnScaling::IDENTITY);
         assert!(fit.converged, "start {start:?}");
-        for j in 0..3 {
-            let (a, b) = (ws_blind.recovery.betas[j], ws.recovery.betas[j]);
-            let d = (a - b).abs();
-            assert!(
-                d <= 1e-5 || d <= 1e-4 * a.abs().max(b.abs()),
-                "start {start:?} β[{j}]: blind {a} vs started {b}"
-            );
-        }
+        assert_within_se_own(
+            &ws.recovery.betas,
+            &ws_blind.recovery.betas,
+            &se,
+            &format!("start {start:?}: started vs blind β"),
+        );
     }
 
     // THETA_TRUTH_FLOOR clamp, directly: two raw starts on opposite sides of
@@ -623,10 +606,9 @@ fn canonicalize_pinned_blocks_folds_preserves_sigma_and_is_idempotent() {
     assert!(canonicalize_pinned_blocks(&g2, &mut th2, PivotFloor::Trace));
     assert_eq!(th2[0], 0.0);
     assert_eq!(th2[1], 0.0); // column 0 zeroed outright
-    assert!((th2[2] - 0.8172902747418043).abs() <= 1e-15); // mass on λ11
-    for (got, want) in sigma_vech(&th2, 2).iter().zip(&sig2) {
-        assert!((got - want).abs() <= 1e-15 * want.abs().max(1.0));
-    }
+    assert_exact(&th2[2..], &[0.8172902747418043], 1.0, "mass on λ11");
+    let scale: Vec<f64> = sig2.iter().map(|w| w.abs().max(1.0)).collect();
+    assert_exact_on_scale(&sigma_vech(&th2, 2), &sig2, &scale, "q = 2: Σ preserved");
     let again = th2;
     assert!(!canonicalize_pinned_blocks(
         &g2,
@@ -660,14 +642,8 @@ fn canonicalize_pinned_blocks_folds_preserves_sigma_and_is_idempotent() {
     assert!(canonicalize_pinned_blocks(&g3, &mut th3, PivotFloor::Trace));
     assert_eq!(&th3[..3], &[0.0, 0.0, 0.0]); // pinned column 0 gone
     assert!(th3[3] > PIN_THETA); // its variance re-emerges on λ11
-    for (got, want) in sigma_vech(&th3, 3).iter().zip(&sig3) {
-        assert!(
-            (got - want).abs() <= 1e-14 * want.abs().max(1.0),
-            "Σ moved: {:?} vs {:?}",
-            sigma_vech(&th3, 3),
-            sig3
-        );
-    }
+    let scale: Vec<f64> = sig3.iter().map(|w| w.abs().max(1.0)).collect();
+    assert_exact_on_scale(&sigma_vech(&th3, 3), &sig3, &scale, "q = 3: Σ preserved");
     let again3 = th3;
     assert!(!canonicalize_pinned_blocks(
         &g3,
@@ -762,17 +738,24 @@ fn pin_endpoint_leaves_no_zero_diagonal_above_a_live_entry() {
         let mut at = 0;
         for c in 0..3 {
             for r in c..3 {
-                let drop = if flags & (1 << r | 1 << c) != 0 {
-                    PIN_THETA * sig0[Q3_DIAG[r]].max(sig0[Q3_DIAG[c]]).sqrt()
+                let scale = sig0[at].abs().max(1.0);
+                if flags & (1 << r | 1 << c) != 0 {
+                    // A bound, not a band: the pins drop at most this much.
+                    let drop = PIN_THETA * sig0[Q3_DIAG[r]].max(sig0[Q3_DIAG[c]]).sqrt();
+                    assert!(
+                        (sig1[at] - sig0[at]).abs() <= drop + EXACT_REL * scale,
+                        "Σ({r},{c}) {} vs {}",
+                        sig1[at],
+                        sig0[at]
+                    );
                 } else {
-                    0.0
-                };
-                assert!(
-                    (sig1[at] - sig0[at]).abs() <= drop + 1e-15 * sig0[at].abs().max(1.0),
-                    "Σ({r},{c}) {} vs {}",
-                    sig1[at],
-                    sig0[at]
-                );
+                    assert_exact_on_scale(
+                        &[sig1[at]],
+                        &[sig0[at]],
+                        &[scale],
+                        &format!("Σ({r},{c})"),
+                    );
+                }
                 at += 1;
             }
         }
@@ -784,7 +767,7 @@ fn pin_endpoint_leaves_no_zero_diagonal_above_a_live_entry() {
     let mut th = cases[1].0;
     pin_endpoint(&g, &mut th, None);
     assert_eq!(&th[..5], &[0.0; 5]);
-    assert!((th[5] - 0.38f64.sqrt()).abs() <= 1e-15);
+    assert_exact(&th[5..], &[0.38f64.sqrt()], 1.0, "λ₂₂");
 }
 
 /// On a pinned block that `pin_fold_pin` leaves with no zero diagonal above a
@@ -851,14 +834,8 @@ fn suff_stats_multi_accumulators() {
     // Intercept-row sum of `s` = row count per level, on EVERY RE column
     // (primary, nested children, crossed) — a wrong scatter into any one of
     // them would otherwise slip past a check of column 0 alone.
-    for col in 0..22 {
-        assert!(
-            (suff.s[(0, col)] - suff.counts[col]).abs() < 1e-12,
-            "col {col}: s[(0,{col})] = {}, counts = {}",
-            suff.s[(0, col)],
-            suff.counts[col]
-        );
-    }
+    let s0: Vec<f64> = (0..22).map(|col| suff.s[(0, col)]).collect();
+    assert_exact(&s0, &suff.counts[..22], 1.0, "s[(0, col)] vs counts");
 }
 
 /// Textbook deviance on the explicit n×n V under `criterion` (see
@@ -912,22 +889,26 @@ fn assert_deviance_matches_oracle(with_nested: bool, thetas: &[Vec<f64>]) {
             let dev = reml_deviance(th, &suff, &mut fit);
             let oracle = brute_force_deviance(th, &x, &y, &groups, criterion);
             assert!(dev.is_finite(), "{criterion:?} θ={th:?}");
-            let tol = 1e-8 * oracle.abs().max(1.0);
-            assert!(
-                (dev - oracle).abs() <= tol,
-                "{criterion:?} θ={th:?}: family-blocked {dev} vs oracle {oracle}"
+            let scale = [oracle.abs().max(1.0)];
+            assert_exact_on_scale(
+                &[dev],
+                &[oracle],
+                &scale,
+                &format!("{criterion:?} θ={th:?}: family-blocked vs oracle"),
             );
-            // Collapse arm: same θ through the balanced path; reassociation
-            // band vs the loop, oracle band absolute.
+            // Collapse arm: same θ through the balanced path.
             let dev_c = reml_deviance(th, &suff, &mut fit_c);
-            let band = 1e-9 * dev.abs().max(1.0);
-            assert!(
-                (dev_c - dev).abs() <= band,
-                "{criterion:?} θ={th:?}: collapse {dev_c} vs loop {dev}"
+            assert_exact_on_scale(
+                &[dev_c],
+                &[dev],
+                &[dev.abs().max(1.0)],
+                &format!("{criterion:?} θ={th:?}: collapse vs loop"),
             );
-            assert!(
-                (dev_c - oracle).abs() <= tol,
-                "{criterion:?} θ={th:?}: collapse vs oracle"
+            assert_exact_on_scale(
+                &[dev_c],
+                &[oracle],
+                &scale,
+                &format!("{criterion:?} θ={th:?}: collapse vs oracle"),
             );
         }
     }
@@ -1004,15 +985,11 @@ fn nested_regime_b_deviance_matches_brute_force() {
     for th in [[0.6, 0.4], [1.0, 1.0], [0.2, 0.0], [0.0, 0.0]] {
         let dev = reml_deviance(&th, &suff, &mut fit);
         let oracle = brute_force_deviance(&th, &x, &y, &[&pid, &cid], Criterion::Reml);
-        let tol = 1e-8 * oracle.abs().max(1.0);
-        assert!((dev - oracle).abs() <= tol, "θ={th:?}: {dev} vs {oracle}");
-        // Collapse arm — reassociation band vs the loop incl. the θ=0 edge.
+        let what = format!("θ={th:?}");
+        assert_exact_on_scale(&[dev], &[oracle], &[oracle.abs().max(1.0)], &what);
+        // Collapse arm against the loop, the θ=0 edge included.
         let dev_c = reml_deviance(&th, &suff, &mut fit_c);
-        let band = 1e-9 * dev.abs().max(1.0);
-        assert!(
-            (dev_c - dev).abs() <= band,
-            "θ={th:?}: collapse {dev_c} vs {dev}"
-        );
+        assert_exact_on_scale(&[dev_c], &[dev], &[dev.abs().max(1.0)], &what);
     }
 }
 
@@ -1115,7 +1092,7 @@ fn balanced_collapse_applicability() {
 fn balanced_collapse_weighted_fit_invariant() {
     let (x, y, ids) = hand_dataset(); // balanced: 6 clusters × 8 rows
     let n = x.nrows();
-    let targets: Vec<u32> = vec![1, 2];
+    let targets: Vec<u32> = vec![0, 1, 2];
     let w = vec![2.0f64; n];
 
     let mut ws_w = LmmWorkspace::new(3, 6);
@@ -1143,33 +1120,23 @@ fn balanced_collapse_weighted_fit_invariant() {
     let fit_u = fit_lmm_unhinted(&mut ws_u, &targets, None, ColumnScaling::IDENTITY);
     assert!(fit_u.converged);
 
-    // Two independent BOBYQA runs agree to the rho_end floor, not machine
-    // precision — same 1e-6 relative band as the fit.rs invariance tests.
-    for j in 0..3 {
-        let (a, b) = (ws_u.recovery.betas[j], ws_w.recovery.betas[j]);
-        assert!(
-            (a - b).abs() / a.abs() < 1e-6,
-            "β[{j}] unweighted {a} vs w≡2 {b}"
-        );
-    }
-    for &tj in &targets {
-        let (a, b) = (
-            ws_u.recovery.var_diag[tj as usize].sqrt(),
-            ws_w.recovery.var_diag[tj as usize].sqrt(),
-        );
-        assert!(
-            (a - b).abs() / a < 1e-6,
-            "se[{tj}] unweighted {a} vs w≡2 {b}"
-        );
-    }
+    // Two independent BOBYQA runs (θ̃ = √2·θ moves the search's path): twin
+    // fits.
+    let se =
+        |ws: &LmmWorkspace| -> Vec<f64> { ws.recovery.var_diag.iter().map(|v| v.sqrt()).collect() };
+    let se_u = se(&ws_u);
+    assert_within_se_own(
+        &ws_w.recovery.betas,
+        &ws_u.recovery.betas,
+        &se_u,
+        "w≡2 vs unweighted β",
+    );
+    assert_no_se(&se(&ws_w), &se_u, "w≡2 vs unweighted se");
     let (tu, tw) = (
         ws_u.theta[0] * ws_u.theta[0] * fit_u.sigma_sq,
         ws_w.theta[0] * ws_w.theta[0] * fit_w.sigma_sq,
     );
-    assert!(
-        (tu - tw).abs() / tu < 1e-6,
-        "tau2 unweighted {tu} vs w≡2 {tw}"
-    );
+    assert_no_se(&[tw], &[tu], "w≡2 vs unweighted tau2");
 }
 
 /// Two crossed factors — the dense cross-factor coupling block.
@@ -1226,15 +1193,11 @@ fn two_crossed_factors_deviance_matches_brute_force() {
     for th in [[0.5, 0.4, 0.3], [1.0, 1.0, 1.0], [0.3, 0.0, 0.8]] {
         let dev = reml_deviance(&th, &suff, &mut fit);
         let oracle = brute_force_deviance(&th, &x, &y, &[&pid, &e0, &e1], Criterion::Reml);
-        let tol = 1e-8 * oracle.abs().max(1.0);
-        assert!((dev - oracle).abs() <= tol, "θ={th:?}: {dev} vs {oracle}");
-        // Collapse arm — reassociation band vs the loop.
+        let what = format!("θ={th:?}");
+        assert_exact_on_scale(&[dev], &[oracle], &[oracle.abs().max(1.0)], &what);
+        // Collapse arm against the loop.
         let dev_c = reml_deviance(&th, &suff, &mut fit_c);
-        let band = 1e-9 * dev.abs().max(1.0);
-        assert!(
-            (dev_c - dev).abs() <= band,
-            "θ={th:?}: collapse {dev_c} vs {dev}"
-        );
+        assert_exact_on_scale(&[dev_c], &[dev], &[dev.abs().max(1.0)], &what);
     }
 }
 
@@ -1317,12 +1280,14 @@ fn crossed_nested_fit_recovers_betas() {
     assert!((ws.recovery.betas[1] - 0.4).abs() < 0.15);
     assert!((ws.recovery.betas[2] + 0.2).abs() < 0.15);
     // Deterministic regression lock (lcg-seeded multi_dataset) alongside the
-    // planted-value recovers-check above, which documents intent.
-    assert!(
-        (ws.recovery.betas[1] - 0.40829926961384383).abs() / 0.40829926961384383_f64.abs() < 1e-6
-    );
-    assert!(
-        (ws.recovery.betas[2] - -0.2916210839321183).abs() / 0.2916210839321183_f64.abs() < 1e-6
+    // planted-value recovers-check above, which documents intent. Frozen on
+    // the anchor with glmm 0.10.0.
+    let se: Vec<f64> = ws.recovery.var_diag[1..].iter().map(|v| v.sqrt()).collect();
+    assert_pin(
+        &ws.recovery.betas[1..],
+        &[0.4082992704703924, -0.29162108516746343],
+        Some(&se),
+        "targets' β",
     );
     assert!(ws.recovery.t_sq[1].is_finite() && ws.recovery.t_sq[2].is_finite());
     assert!(fit.joint_t_sq.is_finite() && fit.joint_t_sq > 0.0);
@@ -1377,7 +1342,7 @@ fn lmm_fit_general_warm_path_bounded_alloc() {
 // -----------------------------------------------------------------------
 // Standalone primary slopes: q_p×q_p primary block, oracle deviance,
 // diagonal-only pin. The kernel and the brute force read the same f64 data,
-// so the 1e-8 band covers round-off only.
+// so they agree to round-off.
 // -----------------------------------------------------------------------
 
 /// n=64, p=2 (intercept + x1), 8 clusters, y carries u₀ + u₁·x1.
@@ -1496,29 +1461,34 @@ fn check_slope_routes_against_brute_force(
             );
             let d_loop = reml_deviance(th, &suff, &mut loop_fit);
             let d_route = reml_deviance(th, &suff, &mut route_fit);
-            for dev in [d_loop, d_route] {
-                assert!(dev.is_finite(), "{criterion:?} θ={th:?}");
-                assert!(
-                    (dev - oracle).abs() <= 1e-8 * oracle.abs().max(1.0),
-                    "{criterion:?} θ={th:?}: {dev} vs {oracle}"
-                );
-            }
+            assert!(
+                d_loop.is_finite() && d_route.is_finite(),
+                "{criterion:?} θ={th:?}"
+            );
+            let scale = oracle.abs().max(1.0);
+            assert_exact_on_scale(
+                &[d_loop, d_route],
+                &[oracle; 2],
+                &[scale; 2],
+                &format!("{criterion:?} θ={th:?}: loop, route vs oracle"),
+            );
             // The tails, [X y]′V⁻¹[X y], agree to rounding of the Gram they
             // are built from. Not the factors entrywise: at θ near THETA_HI
             // the family loop's `[X y]′[X y] − ΣB′B` cancels to ~1e-9 relative.
+            let (mut route, mut lp, mut scale) = (vec![], vec![], vec![]);
             for j in 0..=p {
                 for i in j..=p {
-                    let (a, b) = (
-                        route_fit.tail[j * (p + 1) + i],
-                        loop_fit.tail[j * (p + 1) + i],
-                    );
-                    let scale = (suff.c[(i, i)] * suff.c[(j, j)]).sqrt();
-                    assert!(
-                        (a - b).abs() <= 1e-12 * scale,
-                        "{criterion:?} θ={th:?} tail ({i},{j}): {a} vs {b}"
-                    );
+                    route.push(route_fit.tail[j * (p + 1) + i]);
+                    lp.push(loop_fit.tail[j * (p + 1) + i]);
+                    scale.push((suff.c[(i, i)] * suff.c[(j, j)]).sqrt());
                 }
             }
+            assert_exact_on_scale(
+                &route,
+                &lp,
+                &scale,
+                &format!("{criterion:?} θ={th:?}: tail, route vs loop"),
+            );
         }
     }
 }
@@ -1565,7 +1535,7 @@ fn multislope_deviance_matches_brute_force() {
 /// kernel at the analytic θ̂ = √(τ̂²/σ̂²) gives σ̂² to round-off. The
 /// optimizer's θ̂ is accurate only to `RHO_END`, so it enters through its
 /// deviance (equal to the analytic one: the gap is second order in δθ) and
-/// through σ̂² and τ̂² in a 1e-5 band.
+/// through σ̂² and τ̂² as searched variance components.
 #[test]
 fn balanced_one_way_matches_the_anova_estimators() {
     let (a, m) = (6usize, 5usize);
@@ -1591,7 +1561,6 @@ fn balanced_one_way_matches_the_anova_estimators() {
         .map(|g| m as f64 * (g - mean).powi(2))
         .sum();
     let (msw, msb) = (ssw / (n - a) as f64, ssb / (a - 1) as f64);
-    let rel = |got: f64, want: f64| (got - want).abs() / want.abs();
     for (criterion, tau2) in [
         (Criterion::Reml, (msb - msw) / m as f64),
         (
@@ -1608,14 +1577,17 @@ fn balanced_one_way_matches_the_anova_estimators() {
             unreachable!("LmmWorkspace::new builds the dense kernel")
         };
         let d_analytic = reml_deviance(&[theta], suff, fit);
-        assert!(
-            rel(fit.sigma_sq, msw) <= 1e-10,
-            "{criterion:?}: σ̂² {} vs MSW {msw}",
-            fit.sigma_sq
+        assert_exact(
+            &[fit.sigma_sq],
+            &[msw],
+            1.0,
+            &format!("{criterion:?}: σ̂² vs MSW"),
         );
-        assert!(
-            rel(theta * theta * fit.sigma_sq, tau2) <= 1e-10,
-            "{criterion:?}: τ̂² vs {tau2}"
+        assert_exact(
+            &[theta * theta * fit.sigma_sq],
+            &[tau2],
+            1.0,
+            &format!("{criterion:?}: τ̂²"),
         );
 
         let lf = fit_lmm_unhinted(&mut ws, &[0], None, ColumnScaling::IDENTITY);
@@ -1625,18 +1597,20 @@ fn balanced_one_way_matches_the_anova_estimators() {
             unreachable!()
         };
         let d_opt = reml_deviance(&[theta_opt], suff, fit);
-        assert!(
-            (d_opt - d_analytic).abs() <= 1e-10 * d_analytic.abs().max(1.0),
-            "{criterion:?}: deviance at the optimizer's θ̂ {d_opt} vs analytic {d_analytic}"
+        assert_dev_close(
+            d_opt,
+            d_analytic,
+            &format!("{criterion:?}: deviance at the optimizer's θ̂ vs analytic"),
         );
-        assert!(
-            rel(lf.sigma_sq, msw) <= 1e-5,
-            "{criterion:?}: optimizer σ̂² {} vs {msw}",
-            lf.sigma_sq
+        assert_no_se(
+            &[lf.sigma_sq],
+            &[msw],
+            &format!("{criterion:?}: optimizer σ̂²"),
         );
-        assert!(
-            rel(theta_opt * theta_opt * lf.sigma_sq, tau2) <= 1e-5,
-            "{criterion:?}: optimizer τ̂² vs {tau2}"
+        assert_no_se(
+            &[theta_opt * theta_opt * lf.sigma_sq],
+            &[tau2],
+            &format!("{criterion:?}: optimizer τ̂²"),
         );
     }
 }
@@ -1688,12 +1662,14 @@ fn slope_fit_converges_interior() {
         "slope {}",
         ws.recovery.betas[1]
     );
-    // Deterministic regression lock alongside the bands above.
-    assert!(
-        (ws.recovery.betas[0] - 0.46265883331118085).abs() / 0.46265883331118085_f64.abs() < 1e-6
-    );
-    assert!(
-        (ws.recovery.betas[1] - 0.20152611939449563).abs() / 0.20152611939449563_f64.abs() < 1e-6
+    // Deterministic regression lock alongside the bands above. Frozen on the
+    // anchor with glmm 0.10.0.
+    assert_pin(&ws.recovery.betas[..1], &[0.46265881779774093], None, "β0");
+    assert_pin(
+        &ws.recovery.betas[1..],
+        &[0.2015260682669553],
+        Some(&[ws.recovery.var_diag[1].sqrt()]),
+        "β1",
     );
     assert_eq!(
         fit.pinned_components, 0,
@@ -1741,15 +1717,15 @@ fn multislope_fit_pins_rank_deficient_slope_block() {
         ws.recovery.betas[1] > ws.recovery.betas[2],
         "x1 slope must exceed x2 slope"
     );
-    // Deterministic regression lock alongside the bands above.
-    assert!(
-        (ws.recovery.betas[0] - 0.5129839426148501).abs() / 0.5129839426148501_f64.abs() < 1e-6
-    );
-    assert!(
-        (ws.recovery.betas[1] - 0.6442611282130077).abs() / 0.6442611282130077_f64.abs() < 1e-6
-    );
-    assert!(
-        (ws.recovery.betas[2] - 0.28355377896623535).abs() / 0.28355377896623535_f64.abs() < 1e-6
+    // Deterministic regression lock alongside the bands above. Frozen on the
+    // anchor with glmm 0.10.0.
+    assert_pin(&ws.recovery.betas[..1], &[0.5129839429126665], None, "β0");
+    let se: Vec<f64> = ws.recovery.var_diag[1..].iter().map(|v| v.sqrt()).collect();
+    assert_pin(
+        &ws.recovery.betas[1..],
+        &[0.6442611303035937, 0.28355377953932803],
+        Some(&se),
+        "targets' β",
     );
     assert_eq!(fit.pinned_components, 0b100, "only λ₂₂ pins");
     let x2_row = ws.theta[2].hypot(ws.theta[4]);
@@ -1757,15 +1733,11 @@ fn multislope_fit_pins_rank_deficient_slope_block() {
         x2_row > 0.1,
         "x2 slope variance collapsed: |Λ row 2| = {x2_row}"
     );
-    // Recorded from glmm's own output. lme4 2.0-6 reaches the same optimum:
-    // its REMLcrit 154.045763924748 is this plus (n − p)(1 + ln 2π).
-    // Equal-or-better passes.
-    const DEV_OPT: f64 = -109.876_803_251_320_7;
-    assert!(
-        fit.deviance <= DEV_OPT + 1e-9,
-        "deviance {} above the optimum {DEV_OPT}",
-        fit.deviance
-    );
+    // lme4 2.0-6's REMLcrit on this data; the kernel's deviance drops the
+    // constant (n − p)(1 + ln 2π).
+    const LME4_REMLCRIT: f64 = 154.045763924748;
+    let lme4_dev = LME4_REMLCRIT - 93.0 * (1.0 + (2.0 * std::f64::consts::PI).ln());
+    assert_loglik_not_worse(-0.5 * fit.deviance, -0.5 * lme4_dev, "deviance vs lme4");
     let mut off = ws.theta.clone();
     off[5] = 0.01;
     let dev_off = ws.kernel.deviance(&off);
@@ -1781,7 +1753,7 @@ fn multislope_fit_pins_rank_deficient_slope_block() {
 // intercept-only crossed (1 | item) / nested (1 | g:sub) extra. The
 // family-blocked deviance must match a brute-force V = I + Z_p D_p Z_p′ +
 // τ_e² Z_e Z_e′. The kernel and the oracle read the same f64 data, so the
-// 1e-8 band covers round-off only.
+// two agree to round-off.
 // -----------------------------------------------------------------------
 
 /// n=80, p=2 (intercept + x1), 8 primary clusters crossed with 5 items;
@@ -1940,8 +1912,8 @@ fn sparse_ws(
     .unwrap()
 }
 
-/// Slope + crossed: the composed deviance matches the brute-force oracle to
-/// 1e-8 — the slope-composition gate. zx_slope carries the slope↔crossed
+/// Slope + crossed: the composed deviance matches the brute-force oracle —
+/// the slope-composition gate. zx_slope carries the slope↔crossed
 /// coupling; the primary 2×2 block and the item intercept block are coupled
 /// through the shared family-blocked tail.
 #[test]
@@ -1966,9 +1938,11 @@ fn composed_deviance_matches_brute_force() {
         let dev = reml_deviance(&th, &suff, &mut fit);
         let oracle = brute_force_composed_deviance(&th, &x, &y, &pid, &iid);
         assert!(dev.is_finite(), "θ={th:?}");
-        assert!(
-            (dev - oracle).abs() <= 1e-8 * oracle.abs().max(1.0),
-            "θ={th:?}: {dev} vs {oracle}"
+        assert_exact_on_scale(
+            &[dev],
+            &[oracle],
+            &[oracle.abs().max(1.0)],
+            &format!("θ={th:?}"),
         );
     }
 }
@@ -1976,7 +1950,7 @@ fn composed_deviance_matches_brute_force() {
 /// CROSSED SLOPES (the headline lme4-agreement case):
 /// `y ~ x1 + (1+x1 | primary) + (1+x1 | item)` — both grouping factors carry a
 /// random slope on x1, so the design routes to the sparse kernel. Its deviance
-/// must match the explicit-V oracle to 1e-7 across θ, including the
+/// must match the explicit-V oracle across θ, including the
 /// primary-slope↔crossed-slope coupling (the x1² weighted co-occurrence).
 #[test]
 fn crossed_slope_deviance_matches_brute_force() {
@@ -2042,9 +2016,11 @@ fn crossed_slope_deviance_matches_brute_force() {
             Criterion::Reml,
         );
         assert!(dev.is_finite(), "θ={th:?}");
-        assert!(
-            (dev - oracle).abs() <= 1e-7 * oracle.abs().max(1.0),
-            "θ={th:?}: {dev} vs {oracle}"
+        assert_exact_on_scale(
+            &[dev],
+            &[oracle],
+            &[oracle.abs().max(1.0)],
+            &format!("θ={th:?}"),
         );
     }
 }
@@ -2054,7 +2030,7 @@ fn crossed_slope_deviance_matches_brute_force() {
 /// the sparse kernel runs with a nested factor of q_n = 2. The marginal V is
 /// grouping-agnostic (Σ_g Z_g D_g Z_gᵀ over rows sharing a level id), so the
 /// oracle takes the GLOBAL nested child id as the extra level. Matches the
-/// explicit-V oracle to 1e-7 across θ.
+/// explicit-V oracle across θ.
 #[test]
 fn nested_slope_deviance_matches_brute_force() {
     let n_per_parent = 3u32;
@@ -2122,9 +2098,11 @@ fn nested_slope_deviance_matches_brute_force() {
             Criterion::Reml,
         );
         assert!(dev.is_finite(), "θ={th:?}");
-        assert!(
-            (dev - oracle).abs() <= 1e-7 * oracle.abs().max(1.0),
-            "θ={th:?}: {dev} vs {oracle}"
+        assert_exact_on_scale(
+            &[dev],
+            &[oracle],
+            &[oracle.abs().max(1.0)],
+            &format!("θ={th:?}"),
         );
     }
 }
@@ -2134,7 +2112,7 @@ fn nested_slope_deviance_matches_brute_force() {
 /// crossed↔crossed slope coupling (c1's slope column against c2's, the x1²
 /// weighted co-occurrence between two distinct crossed factors) — the part
 /// neither the composed nor single-crossed test reaches. Matches the
-/// explicit-V oracle to 1e-7.
+/// explicit-V oracle.
 #[test]
 fn two_crossed_slopes_deviance_matches_brute_force() {
     let cluster = SizedSpec {
@@ -2215,9 +2193,11 @@ fn two_crossed_slopes_deviance_matches_brute_force() {
             Criterion::Reml,
         );
         assert!(dev.is_finite(), "θ={th:?}");
-        assert!(
-            (dev - oracle).abs() <= 1e-7 * oracle.abs().max(1.0),
-            "θ={th:?}: {dev} vs {oracle}"
+        assert_exact_on_scale(
+            &[dev],
+            &[oracle],
+            &[oracle.abs().max(1.0)],
+            &format!("θ={th:?}"),
         );
     }
 }
@@ -2320,45 +2300,31 @@ fn crossed_slope_fit_matches_lme4_golden() {
         &pid,
         std::slice::from_ref(&eid),
     )));
-    let fit = fit_lmm_unhinted(&mut ws, &[1], None, ColumnScaling::IDENTITY);
+    let fit = fit_lmm_unhinted(&mut ws, &[0, 1], None, ColumnScaling::IDENTITY);
     assert!(fit.converged, "golden fit must converge");
     let s2 = fit.sigma_sq;
 
-    // Fixed effects + residual variance.
-    assert!(
-        (ws.recovery.betas[0] - G_BETA0).abs() < 1e-4,
-        "β0 {} vs {G_BETA0}",
-        ws.recovery.betas[0]
-    );
-    assert!(
-        (ws.recovery.betas[1] - G_BETA1).abs() < 1e-4,
-        "β1 {} vs {G_BETA1}",
-        ws.recovery.betas[1]
-    );
-    assert!(
-        (s2 - G_SIGMA2).abs() <= 1e-3 * G_SIGMA2,
-        "σ² {s2} vs {G_SIGMA2}"
-    );
+    // Fixed effects (in units of glmm's own SE; the golden carries none) and
+    // the residual variance.
+    let se: Vec<f64> = ws.recovery.var_diag.iter().map(|v| v.sqrt()).collect();
+    assert_within_se(&ws.recovery.betas, &[G_BETA0, G_BETA1], &se, "β vs lme4");
+    assert_no_se(&[s2], &[G_SIGMA2], "σ² vs lme4");
 
     // D_g = σ̂²·Λ_gΛ_gᵀ from θ̂ (primary vech θ[0..3], crossed vech θ[3..6]).
     let dblock = |t: &[f64]| {
         let (a, b, c) = (t[0], t[1], t[2]);
-        (s2 * a * a, s2 * (b * b + c * c), s2 * a * b) // (v0, v1, cov)
+        [s2 * a * a, s2 * (b * b + c * c), s2 * a * b] // (v0, v1, cov)
     };
-    let (pv0, pv1, pcov) = dblock(&ws.theta[0..3]);
-    let (ev0, ev1, ecov) = dblock(&ws.theta[3..6]);
-    let close = |got: f64, want: f64, name: &str| {
-        assert!(
-            (got - want).abs() <= 2e-3 * want.abs().max(1e-3),
-            "{name}: {got} vs {want}"
-        );
-    };
-    close(pv0, G_PID_V0, "pid var0");
-    close(pv1, G_PID_V1, "pid var1");
-    close(pcov, G_PID_COV, "pid cov");
-    close(ev0, G_EID_V0, "eid var0");
-    close(ev1, G_EID_V1, "eid var1");
-    close(ecov, G_EID_COV, "eid cov");
+    assert_no_se(
+        &dblock(&ws.theta[0..3]),
+        &[G_PID_V0, G_PID_V1, G_PID_COV],
+        "pid (var0, var1, cov) vs lme4",
+    );
+    assert_no_se(
+        &dblock(&ws.theta[3..6]),
+        &[G_EID_V0, G_EID_V1, G_EID_COV],
+        "eid (var0, var1, cov) vs lme4",
+    );
 }
 
 /// Slope + NESTED: `(1 + x1 | g) + (1 | g:sub)` — the composed deviance with
@@ -2429,9 +2395,11 @@ fn composed_nested_deviance_matches_brute_force() {
         let dev = reml_deviance(&th, &suff, &mut fit);
         let oracle = brute_force_composed_deviance(&th, &x, &y, &pid, &cid);
         assert!(dev.is_finite(), "θ={th:?}");
-        assert!(
-            (dev - oracle).abs() <= 1e-8 * oracle.abs().max(1.0),
-            "θ={th:?}: {dev} vs {oracle}"
+        assert_exact_on_scale(
+            &[dev],
+            &[oracle],
+            &[oracle.abs().max(1.0)],
+            &format!("θ={th:?}"),
         );
     }
 }
@@ -3013,13 +2981,7 @@ fn joint_wald_matches_single_target_t_sq() {
     assert!(fit.converged);
     let want = ws.recovery.t_sq[1];
     assert!(want.is_finite());
-    let band = 1e-9 * want.abs().max(1.0);
-    assert!(
-        (fit.joint_t_sq - want).abs() <= band,
-        "joint {} vs t_sq[1] {}",
-        fit.joint_t_sq,
-        want
-    );
+    assert_exact(&[fit.joint_t_sq], &[want], 1.0, "joint vs t_sq[1]");
 }
 
 /// A near-exact-duplicate design (x2 = x1 + 1e-12·noise) is so ill-conditioned
@@ -3240,9 +3202,11 @@ fn check_pg_gradient(
         };
         for (kernel, name) in ["route", "sparse"].into_iter().enumerate() {
             let fk = eval(kernel, th);
-            assert!(
-                (fk - f0).abs() <= 1e-8 * f0.abs().max(1.0),
-                "{criterion:?} θ={th:?} {name}: {fk} vs route {f0}"
+            assert_exact_on_scale(
+                &[fk],
+                &[f0],
+                &[f0.abs().max(1.0)],
+                &format!("{criterion:?} θ={th:?} {name} vs route"),
             );
             for i in (0..n).filter(|i| g.structural_theta().binary_search(i).is_err()) {
                 let h = 1e-5 * th[i].abs().max(1.0);
@@ -3250,10 +3214,11 @@ fn check_pg_gradient(
                 tp[i] += h;
                 tm[i] -= h;
                 let fd = (eval(kernel, &tp) - eval(kernel, &tm)) / (2.0 * h);
-                assert!(
-                    (grad[i] - fd).abs() <= 2e-5 * fd.abs().max(1.0),
-                    "{criterion:?} θ={th:?} {name} ∂{i}: analytic {} vs FD {fd}",
-                    grad[i]
+                assert_no_se_on_scale(
+                    &[grad[i]],
+                    &[fd],
+                    &[fd.abs().max(1.0)],
+                    &format!("{criterion:?} θ={th:?} {name} ∂{i}: analytic vs FD"),
                 );
                 checks += 1;
             }
@@ -3396,10 +3361,9 @@ fn pg_gradient_spans_solve_blocks() {
     }
 }
 
-/// Under ML the BFGS route's endpoint is equal to or better than the BOBYQA
-/// route's on the same data: its deviance is at most BOBYQA's `+ 1e-6`
-/// (absolute), the band of
-/// `glmm::tests::gradient_route_matches_or_beats_the_bobyqa_route`. Each
+/// Under ML the BFGS route's endpoint is the BOBYQA route's on the same data:
+/// its deviance within the DEVIANCE band of BOBYQA's, as in
+/// `glmm::tests::gradient_route_matches_the_bobyqa_route`. Each
 /// search runs from the blind start through [`search_theta`], as `fit_lmm`
 /// drives it: once with the per-group route armed
 /// (`precompute_group_regressions`, so BFGS at `n_θ ≥ 3`) and once unarmed
@@ -3407,7 +3371,7 @@ fn pg_gradient_spans_solve_blocks() {
 /// itself is pinned by `pg_gradient_matches_finite_differences` (and its
 /// weighted and `pg_gradient_spans_solve_blocks` twins).
 #[test]
-fn ml_bfgs_route_matches_or_beats_the_bobyqa_route() {
+fn ml_bfgs_route_matches_the_bobyqa_route() {
     let nc = 30usize;
     for q in [2usize, 3, 4] {
         let (x, y, ids, _) = pg_dataset(q, nc, 10, 53 + q as u64);
@@ -3471,9 +3435,6 @@ fn ml_bfgs_route_matches_or_beats_the_bobyqa_route() {
             out.f
         };
         let (f_bfgs, f_bobyqa) = (search(true), search(false));
-        assert!(
-            f_bfgs <= f_bobyqa + 1e-6,
-            "q={q}: BFGS route {f_bfgs} vs BOBYQA {f_bobyqa}"
-        );
+        assert_dev_not_worse(f_bfgs, f_bobyqa, &format!("q={q}: BFGS route vs BOBYQA"));
     }
 }

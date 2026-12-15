@@ -1,7 +1,7 @@
 # GLMM — non-Gaussian mixed models
 
 This is the GLMM leaf of the algorithm map: a non-Gaussian `family` with
-`re: Some(..)`. It documents what `fit`/`fit_with_start` actually run once the
+`re: Some(..)`, on data without survey weights (a binomial or Poisson fit with `Data::survey_weights` takes its own search, [survey-weighted fits](algorithms.md#survey-weighted-fits)). It documents what `fit`/`fit_with_start` actually run once the
 dispatch in [`algorithms.md`](algorithms.md) has selected the GLMM path — the
 penalized-IRLS inner loop, the Laplace/AGQ objective, the dense/sparse solver
 split, the Negative-Binomial outer θ-loop, workspace reuse, and standard errors.
@@ -49,7 +49,7 @@ of the dispatch match in `build_workspace` (`src/fit/core.rs`); `check_model_sha
 `classify_design` returns `Solver::NoZ` (the dense clustered kernel) or `Solver::Sparse`. A design routes **Sparse** when it is over the dense envelope (`q_p > 8`, more than 6 extra groupings, or any extra grouping with `1 + slopes.len() > 4`), when *any* extra grouping carries a random slope, or when the structured layout's `e × e` crossed-tail buffers (`schur_blk`, the exact β-profile's `tail_inv`, the conditional variances' `sinv` and its packed lower triangle, counted as four) would pass `DENSE_TAIL_MAX_BYTES` (1 GiB, 256 MiB on wasm32: more than 5,792 crossed levels, 2,896 on wasm32); otherwise it stays **NoZ**. A GLMM has no crossed-level cap below that bound, and `condvar` does not change its layout. (For a slope-carrying extra `Solver::Sparse` is not a speed choice: only the packed-row `A`-layout applies a full `q_g×q_g` Λ block per extra level.)
 Before this check the fit picks the reading and order of the groupings from the ids: a nest keeps its nested reading up to 5 children per parent, only the readings that land on the blocked or structured layout are kept when any does, and the grouping with the most columns goes first ([dispatch map](algorithms.md#full-dispatch-map)).
 On the non-Gaussian side `classify_design`'s answer selects the
-`A`-layout, not a separate driver — every family reaches the same entry point:
+`A`-layout, not a separate driver — every family reaches the same entry point (a survey-weighted fit never reaches it, since it leaves before `validate`: [survey-weighted fits](algorithms.md#survey-weighted-fits)):
 
 ```mermaid
 flowchart TD
@@ -81,7 +81,7 @@ reaches the `family` diamond above; it faults before `build_workspace`
 allocates anything, and is otherwise a fixed-only GLM family (see
 [`algorithms.md`](algorithms.md#full-dispatch-map)). Prior weights are **not**
 a rejection anywhere on this path — `Data::weights` is honored on every
-GLMM shape, AGQ included (see the weights paragraph in the PIRLS section).
+GLMM shape, AGQ included (see the weights paragraph in the PIRLS section). Only a survey-weighted fit refuses them, since `Data::weights` and `Data::survey_weights` cannot be combined.
 
 **Validation:** the NoZ binomial/Poisson/Gamma path is pinned by cbpp
 (`fit_glmm_cbpp_matches_lme4`), grouseticks
@@ -200,7 +200,7 @@ NB-log) use `PIRLS_TOL_REL_NONCANON = 1e-8`, a decade looser. That value rests
 on the accuracy grid: with the Newton step at 1e-8, the wide probit, cloglog,
 Gamma/log and NB/log cells that stall under Fisher scoring (5e-5 to 5e-3
 deviance units above glmmTMB), the 30000-row Gamma/log cell that stalled at its
-start, and every other non-canonical mixed cell land within `dev_eps` (4e-5) of
+start, and every other non-canonical mixed cell land within 4e-5 of
 glmmTMB's deviance; a 1e-10 band measured no better there and cost 0–60% more
 wall.
 
@@ -290,7 +290,7 @@ construction by `GlmmWorkspace.outer_search: OuterSearch` and
 `exact_profile_shape` (`src/glmm/mod.rs`).
 
 The outer search over θ (and β) picks one of three routes, fixed per shape and
-never mixed within a fit:
+never mixed within a fit. A binomial or Poisson survey-weighted fit takes none of them: it runs one joint BOBYQA over `[θ | β̃]` with the `Joint` route's radii, outside `fit_glmm`, with no PIRLS and no β profile, on one joint mode per top-level unit and a nested quadrature rule at two or three levels ([survey-weighted fits](algorithms.md#survey-weighted-fits)).
 
 - **`Joint`** runs a single BOBYQA over `[θ | β]` directly. Every objective
   eval holds β fixed (`BetaStep::Fixed`), so PIRLS solves only for ũ(β). This
@@ -800,8 +800,8 @@ check and second pass (`JOINT_RECHECK_TOL`, see
 does; on a Laplace shape the finish is the fit's result. Where the working
 weights span decades, the design-metric β̃ that leaves the joint BOBYQA search
 short leaves BFGS short too, with an endpoint its certificate accepts; the
-second pass is what reaches the optimum there. On AGQ a second pass is
-followed by one more information-metric pass, from the check's
+second pass is what reaches the optimum there. A second pass, on Laplace as
+on AGQ, is followed by one more information-metric pass, from the check's
 re-solved β at the second pass's θ and at `GLMM_RHO_BEGIN`, and the lower of
 the two passes is kept. Where the working weights span many decades (|f| near
 1e10) the deviance's rounding noise defeats BOBYQA's local model at small
@@ -814,7 +814,7 @@ on aarch64 two fits of the fourteen-decade regression test ended their second
 pass 1.65 and 8.77 units high after step 3. Measured 2026-10-18 over 420
 decade designs (8 to 14 decades), fits more than one unit above the exact
 profile fell from 16 to 3 on aarch64 and from 17 to 4 on x86_64, none worse,
-at about 40 evaluations more where the pass runs. A fit whose check finds no lower point runs no extra pass.
+at about 40 evaluations more where the pass runs. A fit whose check finds no lower point runs no extra pass. On the packed Laplace layout over twelve decades (LCG seed 3) the second pass alone ended 0.445 units above the exact profile, and the extra pass ends 0.001 below it, at 35 evaluations more (measured 2026-12-07).
 
 A warm fit whose θ start has a diagonal above `GRAD_WARM_THETA_MAX = 10` takes
 the BOBYQA route: from such far starts the joint search ended in a worse local
@@ -860,8 +860,8 @@ reuses them.
 **Validation:** `gradient_at_mode_matches_the_re_solve_gradient` and
 `gradient_at_mode_matches_finite_differences_across_theta_regimes` (the
 gradient, every routed family × link × layout, the sparse Schur arm included),
-`gradient_route_matches_or_beats_the_bobyqa_route` (every routed gate cell,
-cold and warm, at or below the BOBYQA route's deviance within `1e-6`; on AGQ
+`gradient_route_matches_the_bobyqa_route` (every routed gate cell,
+cold and warm, within the DEVIANCE band of the BOBYQA route's deviance; on AGQ
 logit, probit and Poisson random intercepts at 7 nodes, logit at 11, and
 `sim_binomial_zerosd` at 7, whose cold fit the polish finishes; the warm fits
 of the Poisson case and `sim_binomial_zerosd`, whose optima are at θ = 0, keep
@@ -1744,6 +1744,8 @@ gradient `agq_gradient::assemble` (gate `agq_gradient::covers`) in
 `packed_fd_hessian_cov` and `packed_schur_fill` in `src/glmm/se.rs`;
 `FD_STEP_BASE = 1e-2` and `PIRLS_TOL_REL_FD = 1e-8` in `src/glmm/mod.rs` (both
 scoped to the FD arm only); `SPARSE_FD_STEP_REL = 1e-4` in `src/glmm/se.rs`.
+
+A survey-weighted binomial or Poisson fit takes none of this: its SEs come from the sandwich covariance ([survey-weighted fits](algorithms.md#survey-weighted-fits)).
 
 Two genuinely different Wald covariances are offered, selected by `WaldSe`:
 

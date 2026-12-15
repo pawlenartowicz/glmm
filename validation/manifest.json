@@ -702,6 +702,301 @@
       ],
       "r_formula": "y ~ 1 + x + (1 | g1/g2) + (1 | c1)",
       "//": "No jl_formula and no MixedModels.jl leg: the accuracy grid's oracles_of (grid/gen_manifest.R) gives MixedModels.jl only the logit and probit binomial links, so this cloglog cell is fitted by lme4 and glmmTMB there; tools/common.rs lowers the rung from r_formula for the bit-identity dump. Rung 21 (sim_nested_crossed_mix)'s design (g1/g2 nested, c1 crossed) with a cloglog Bernoulli response in place of the gaussian one -- the one non-canonical link paired with a structured-extras shape that combines a nested and a crossed grouping in the same model, on the bit-identity tripwire from here on."
+    },
+    {
+      "name": "svy_ss_int",
+      "source": "sim",
+      "family": "gaussian",
+      "reml": false,
+      "factors": [
+        "Subject"
+      ],
+      "r_formula": "Reaction ~ Days + (1 | Subject)",
+      "survey_weights": [
+        "W1",
+        "W2"
+      ],
+      "tier": "survey"
+    },
+    {
+      "name": "svy_ss_slope",
+      "source": "sim",
+      "family": "gaussian",
+      "reml": false,
+      "factors": [
+        "Subject"
+      ],
+      "r_formula": "Reaction ~ Days + (1 + Days | Subject)",
+      "survey_weights": [
+        "W1",
+        "W2"
+      ],
+      "tier": "survey"
+    },
+    {
+      "name": "svy_gau_int",
+      "source": "sim",
+      "family": "gaussian",
+      "reml": false,
+      "factors": [
+        "g"
+      ],
+      "r_formula": "y ~ x + (1 | g)",
+      "survey_weights": [
+        "w1",
+        "w2"
+      ],
+      "tier": "survey"
+    },
+    {
+      "name": "svy_gau_slope",
+      "source": "sim",
+      "family": "gaussian",
+      "reml": false,
+      "factors": [
+        "g"
+      ],
+      "r_formula": "y ~ x + (1 + x | g)",
+      "survey_weights": [
+        "w1",
+        "w2"
+      ],
+      "tier": "survey"
+    },
+    {
+      "name": "svy_bin_int",
+      "source": "sim",
+      "family": "binomial",
+      "reml": null,
+      "factors": [
+        "g"
+      ],
+      "r_formula": "y ~ x + (1 | g)",
+      "survey_weights": [
+        "w1",
+        "w2"
+      ],
+      "nagq": 13,
+      "tier": "survey"
+    },
+    {
+      "name": "svy_bin_slope",
+      "source": "sim",
+      "family": "binomial",
+      "reml": null,
+      "factors": [
+        "g"
+      ],
+      "r_formula": "y ~ x + (1 + x | g)",
+      "survey_weights": [
+        "w1",
+        "w2"
+      ],
+      "nagq": 13,
+      "tier": "survey"
+    },
+    {
+      "name": "svy_poi_int",
+      "source": "sim",
+      "family": "poisson",
+      "reml": null,
+      "factors": [
+        "g"
+      ],
+      "r_formula": "y ~ x + (1 | g)",
+      "survey_weights": [
+        "w1",
+        "w2"
+      ],
+      "nagq": 13,
+      "tier": "survey"
+    },
+    {
+      "name": "svy_poi_slope",
+      "source": "sim",
+      "family": "poisson",
+      "reml": null,
+      "factors": [
+        "g"
+      ],
+      "r_formula": "y ~ x + (1 + x | g)",
+      "survey_weights": [
+        "w1",
+        "w2"
+      ],
+      "nagq": 13,
+      "tier": "survey"
+    },
+    {
+      "name": "svy3_gau_int",
+      "source": "sim",
+      "family": "gaussian",
+      "reml": false,
+      "factors": [
+        "class",
+        "school"
+      ],
+      "r_formula": "y ~ x + (1 | class) + (1 | school)",
+      "survey_weights": [
+        "w1",
+        "w2",
+        "w3"
+      ],
+      "tier": "survey"
+    },
+    {
+      "name": "svy3_gau_slope3",
+      "source": "sim",
+      "family": "gaussian",
+      "reml": false,
+      "factors": [
+        "class",
+        "school"
+      ],
+      "r_formula": "y ~ x + (1 | class) + (1 + x | school)",
+      "survey_weights": [
+        "w1",
+        "w2",
+        "w3"
+      ],
+      "tier": "survey"
+    },
+    {
+      "name": "svy3_gau_slope2",
+      "source": "sim",
+      "family": "gaussian",
+      "reml": false,
+      "factors": [
+        "class",
+        "school"
+      ],
+      "r_formula": "y ~ x + (1 + x | class) + (1 | school)",
+      "survey_weights": [
+        "w1",
+        "w2",
+        "w3"
+      ],
+      "tier": "survey"
+    },
+    {
+      "name": "svy3_ss",
+      "source": "sim",
+      "family": "gaussian",
+      "reml": false,
+      "factors": [
+        "Subject",
+        "Group"
+      ],
+      "r_formula": "Reaction ~ Days + (1 | Subject) + (1 + Days | Group)",
+      "survey_weights": [
+        "W1",
+        "W2",
+        "W3"
+      ],
+      "tier": "survey"
+    },
+    {
+      "name": "svy3_bin_agq",
+      "source": "sim",
+      "family": "binomial",
+      "reml": null,
+      "factors": [
+        "class",
+        "school"
+      ],
+      "r_formula": "y ~ x + (1 | class) + (1 | school)",
+      "survey_weights": [
+        "w1",
+        "w2",
+        "w3"
+      ],
+      "nagq": 13,
+      "wemix_conditional": [
+        "c1",
+        "c2",
+        "c3"
+      ],
+      "tier": "survey"
+    },
+    {
+      "name": "svy3_poi_agq",
+      "source": "sim",
+      "family": "poisson",
+      "reml": null,
+      "factors": [
+        "class",
+        "school"
+      ],
+      "r_formula": "y ~ x + (1 | class) + (1 | school)",
+      "survey_weights": [
+        "w1",
+        "w2",
+        "w3"
+      ],
+      "nagq": 13,
+      "wemix_conditional": [
+        "c1",
+        "c2",
+        "c3"
+      ],
+      "tier": "survey"
+    },
+    {
+      "name": "svy3_poi_lap",
+      "source": "sim",
+      "family": "poisson",
+      "reml": null,
+      "factors": [
+        "class",
+        "school"
+      ],
+      "r_formula": "y ~ x + (1 | class) + (1 | school)",
+      "survey_weights": [
+        "w1",
+        "w2",
+        "w3"
+      ],
+      "nagq": 1,
+      "tier": "survey"
+    },
+    {
+      "name": "svy4_gau_int",
+      "source": "sim",
+      "family": "gaussian",
+      "reml": false,
+      "factors": [
+        "class",
+        "school",
+        "district"
+      ],
+      "r_formula": "y ~ x + (1 | class) + (1 | school) + (1 | district)",
+      "survey_weights": [
+        "w1",
+        "w2",
+        "w3",
+        "w4"
+      ],
+      "tier": "survey"
+    },
+    {
+      "name": "svy4_gau_slope",
+      "source": "sim",
+      "family": "gaussian",
+      "reml": false,
+      "factors": [
+        "class",
+        "school",
+        "district"
+      ],
+      "r_formula": "y ~ x + (1 + x | class) + (1 | school) + (1 | district)",
+      "survey_weights": [
+        "w1",
+        "w2",
+        "w3",
+        "w4"
+      ],
+      "tier": "survey",
+      "//": "The slope on x is at level 2 (class)."
     }
   ],
   "//large_theta_rungs": "Rungs 44-46 + the two sim_binomial_bigsd_agq_k* goldens: the large-theta-hat regime. Rung 44 sim_binomial_bigsd is Bernoulli, scalar (1|g), 300 groups x 6 obs, fitted theta-hat 4.5106 -- 3.4x the corpus's previous GLMM maximum (1.339, VerbAgg); rung 45 sim_poisson_bigsd is the count-family counterpart at 2.9716. The accuracy grid fits both at Laplace; the bit-identity dump fits them at their `agq` order 7 (rung 44 also at nAGQ = 1). Rung 46 sim_sparse_binomial_bigsd is the SPARSE arm of the same regime -- one primary grouping g1 (300 groups x 12) plus seven crossed intercept-only extras c1-c7, fitted theta-hat(g1) 3.9076 -- added because rungs 44-45 are both dense-routed scalar (1|g), so the sparse solver's large-theta-hat behavior was untested rather than merely uncalibrated; the accuracy grid fits it with lme4, glmmTMB and MixedModels.jl (see its own '//' comment above). Their data comes from prep/gen_large_theta_data.R. THE THIRD DATASET OF THAT SCRIPT, sim_binomial_zerosd (theta = 0 exactly), IS DELIBERATELY NOT A RUNG: what it exists to gate is a FLAG divergence, not a number -- lme4 warns 'boundary (singular) fit' while glmm pins the component and reports converged = true with singular = true, and BOTH land on a bit-exact 0.0 stddev, so a numeric comparison would see nothing. It is gated in-crate instead, by glmm_zerosd_boundary_reports_converged_and_singular in src/fit/glmm_tests.rs, which needs no reference JSON; the accuracy grid also fits it, as a read-in cell (grid/gen_manifest.R). Verified 2026-07-30 that rel_max(0.0, 0.0) = 0 on this dataset, i.e. the two engines do not straddle rel_max's 1e-12 denominator floor.",
@@ -1723,6 +2018,7 @@
       "r_formula": "y ~ 1 + x1 + x2 + (1 + x1 | g) + (0 + x2 | g)"
     }
   ],
+  "//survey_tier": "SURVEY validation suite: fits with survey weights at every level (two, three or four levels), held to WeMix 4.0.3. Its references are goldens/survey/<name>.json, written only by tools/goldens_survey.R (WeMix::mix, nQuad = the row's `nagq` on the binomial and Poisson rows); VALIDATION_ONLY=<name> writes one, and a bare run rewrites all 17, a deliberate act. The data come from tools/prep/survey_cells.R. Conventions: `factors` lists the grouping factors lowest level first; `survey_weights` names the unconditional weight columns, one per level, lowest level first (rows, then each grouping), as WeMix's `weights` argument takes them; `wemix_conditional`, on a three-level binomial or Poisson row at nagq > 1, names the conditional columns (w1/w2, w2/w3, w3) WeMix is fitted on with cWeights = TRUE, because its cWeights = FALSE route weights those fits' rows by w1 w3 / w2; glmm fits the same model, from either set of columns; `nagq` is the quadrature order WeMix used and glmm fits at, absent on the Gaussian rows, which both engines fit in closed form; the goldens of rows above two levels also record `lnlf`, WeMix's likelihood function at its estimates, which the deviance gates against; the Gaussian rows are maximum likelihood (`reml` false), the only estimator WeMix has. The rows carry no `rung`. tools/goldens_survey.R runs on performance cores only on a hybrid CPU, where an efficiency core changes the last digits.",
   "//weights_tier": "WEIGHTS validation suite (rungs 29-43). Its references are goldens/weights/<name>.json, written only by tools/goldens_weights.R (lm, glm and MASS::glm.nb for the fixed-only rows, lmer and glmer at nAGQ = 1 for the mixed ones); VALIDATION_ONLY=<name> writes one, and a bare run rewrites all 15, a deliberate act. Each records its fitter as `engine` (stats::lm, stats::glm or MASS::glm.nb on a fixed-only row, lme4 on a mixed one) and that fitter's version as `engine_version` (R's own, as R-<version>, for stats). The 8 fixed-only references are at the R and MASS pins: a rerun of their rows under R 4.5.3 and MASS 7.3-65 reproduces every estimate byte for byte (their `timing` blocks are the original run's). The 7 mixed ones were written under lme4 1.1.38 and stay frozen when the lme4 pin moves: a rerun of tools/goldens_weights.R under lme4 2.0-6 on Mac arm64 (2026-10-29) fits all 15 at the lme4, MASS and numDeriv pins (on R 4.5.2, before the script checked the R pin), reproduces glm_binomial_agg exactly, 7 more within 1e-14 relative and 4 within 6e-11, and moves glmm_poisson by up to 7e-7, glmm_binomial by up to 5e-5 (n_eval 423 to 406) and lmm_crossed by up to 6e-5 (a random-effect correlation). Each of the 7 mixed rows declares that version as `frozen_under`, read by tests/golden_provenance.rs as for an `m3_goldens` entry. Conventions on top of the main manifest: `weights_col` names a plain per-row prior-weight CSV column (mutually exclusive with the aggregated-binomial `weights` field); `jl_formula` is optional: a row without it is lowered from r_formula by tools/common.rs, and grid/gen_manifest.R derives the Julia spelling for its accuracy-grid cell, whose oracles are picked by family and link (oracles_of), not by the field; `gate` marks the two fit-time special gates (dropped_rows, checked by tools/goldens_weights.R before it writes the reference; unit_identity, checked by tests/validation_oracle.rs's unit_weights_reproduce_the_unweighted_fit: the fit with the row's unit weights must equal the fit without weights bit for bit).",
   "//inference_references": "Inference reference JSONs (lmerTest tests, RLRT, ANOVA tables, predictions, pairwise comparisons, effect sizes, extended-precision GLM fits, profile-likelihood confidence intervals) for the inference layer. One tree, goldens/inference/{lmertest,rlrt,anova,predict,posthoc,effectsize,conditioning,profile,cr2,cr2_hp,cr2_df}/<name>.json, and this one block; an entry's `kind` (lmertest, rlrt, anova, predict, posthoc, effectsize, conditioning, profile, cr2, cr2_hp or cr2_df) picks its directory. Entry fields: `name`; `kind`; `data`, the CSV path relative to validation/ (e.g. data/simulated/lmm_intercept.csv, data/empirical/Dyestuff2.csv; a rung dataset is cited by its CSV path, not by its `datasets` name), or null for a fit-free entry, one with no model fit, whose `r_formula` is null too; `r_formula`; optional `factors`, the `data` columns read as factors (as an `m3_goldens` entry's `factors`; each must be a column of the CSV; absent means none); `generator`, the bare file name of the script under tools/ that writes the JSON (e.g. goldens_rlrt.R, not a path; an R generator sources tools/inference_common.R); optional `pending_reference`, a non-empty reason, set while the JSON does not exist yet (generate it with VALIDATION_ONLY=<name> and drop the field in the same change); any further field is kind-specific and owned by the generator that reads it. A predict, posthoc, effectsize or profile entry carries `members`, the fits in the anova member shape (`fun`, `formula`, `family`, `link`, `REML`, `nAGQ`, `weights`, `tolPwrss`), fitted by inference_common.R's fit_member; its `r_formula` is the first member's formula. A profile entry also carries `level`, the confidence level its generator hands to lme4's profile intervals (confint with method = \"profile\"), and an optional `beta_method`: absent or \"lme4_profile\" takes every row from that confint call; \"offset_refit\" takes the variance rows from it and computes each coefficient's interval in the generator from ML refits with the coefficient held through an offset, because lme4 2.0.6's fixed-effect profile on a prior-weighted LMM warns and comes out far narrower than the Wald interval. A conditioning entry's `data` is one CSV per design and family, its `r_formula` is null and its `fits` hold the sweep, one `label` and `r_formula` per fit; its generator is a Python script (goldens_glm_band.py) that writes its own provenance keys (python_version, packages, mp_dps, generator). These are never rows in `datasets` (nor in `m3_goldens`), so the accuracy grid's read-in cells, the bit-identity dump and goldens_agq.R see nothing new. Names are unique across kinds and disjoint from the `datasets` and `m3_goldens` names. A cr2 entry (CR2 and HC2 references, goldens/inference/cr2/) names one of four R generators: goldens_cr2.R (dense CR2 at the CSV's working model, `oracle` cr2 or cr2_phi of tools/cr2/), goldens_hc2.R (clubSandwich on stats::lm with prior weights `weights`, one cluster per row), goldens_cr2_lme.R (clubSandwich on nlme lme or gls, `weight_power` fixed or estimated) and goldens_cr2_cells.R (the fit-free f1_reps: the first `reps` replications of `cells` from `source`, a file outside the repo, and the `designs` written to data/inference/dcr_cells/). A cr2_hp entry (goldens/inference/cr2_hp/) is written by goldens_cr2_hp.py from make_data(`G`, `nk`, `spread`, `re`, seed 7) at `prec_bits`, with Python provenance keys (python_version, packages, prec_bits, generator). A cr2_df entry (goldens/inference/cr2_df/) is written by goldens_cr2_df.py, at 50 digits, from data written by tools/prep/gen_cr2_df_data.py; `tau2` is the working model's Phi_k = I + tau2·11' and `cluster` the CSV column of the clusters (absent: one per row); its provenance keys are those of a conditioning entry. Checked by tests/inference_references.rs.",
   "inference_references": [

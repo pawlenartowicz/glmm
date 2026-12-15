@@ -3,7 +3,7 @@
 #
 # SIDE EFFECT, read before running: this installs into the FIRST entry of
 # .libPaths() (the user library) and REPLACES whatever version of lme4 / glmmTMB /
-# GLMMadaptive is there, and of the inference reference generators' pins
+# GLMMadaptive / WeMix is there, and of the inference reference generators' pins
 # (INFERENCE_PKGS: lmerTest / RLRsim / car / numDeriv / MASS / jsonlite / afex /
 # emmeans / performance / effectsize / insight / pbkrtest / reformulas / nlme /
 # clubSandwich). MASS and nlme ship with R, so the loop skips them when the system
@@ -50,7 +50,7 @@ if (is.na(have_rcpp) || have_rcpp < RCPP_FLOOR) {
   utils::install.packages("Rcpp", lib = lib, repos = REPO)
 }
 
-PKGS <- c("lme4", "glmmTMB", "GLMMadaptive")
+PKGS <- c("lme4", "glmmTMB", "GLMMadaptive", "WeMix")
 # afex is installed here and asserted by tools/inference_common.R's
 # assert_inference_versions(), but the generators do not attach it, so the
 # INFERENCE_PKGS of tools/inference_common.R leaves it out on purpose: keep the

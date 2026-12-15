@@ -22,15 +22,17 @@
 per-term table.}
 
 \item{test}{for one fit, the test of the per-term rows: \code{"auto"} (the
-default) gives the likelihood-ratio rows on a Poisson model with random
-effects and the Wald chi-squared (or F) rows on every other fit;
+default) gives the Wald chi-squared rows on a survey fit
+(\code{survey_weights}) of any family, the likelihood-ratio rows on any other
+Poisson model with random effects, and the Wald chi-squared (or F) rows
+on every other fit;
 \code{"Wald"} the Wald chi-squared rows; \code{"LRT"} the likelihood-ratio rows.
 The likelihood-ratio rows are an error on a fit made with
 \code{anova_test = "Wald"}, and are made on the first call that needs them on
 any other (see \code{anova_test} in \code{\link[=fastglmm]{fastglmm()}}). On a fit whose rows are F
 tests (a Gaussian model,
 a Gamma or inverse-Gaussian GLM with an estimated dispersion), \code{"Wald"}
-and \code{"LRT"} are errors.}
+and \code{"LRT"} are errors. On a survey fit \code{"LRT"} is an error.}
 
 \item{nsim}{for two fits, the number of draws of the exact test's null
 distribution: \code{NULL} (10000) or a whole number from 1 to 1000000.}
@@ -54,11 +56,11 @@ crate built when the model was fitted; only likelihood-ratio rows can need a
 refit (see below).
 Type III by default, built the way lmerTest builds it, so it does not depend
 on the contrast coding; Type II with \code{type = "II"}. A Gaussian mixed model
-gets lmerTest's F with Satterthwaite's denominator df (columns \verb{Sum Sq},
+that is not survey-weighted gets lmerTest's F with Satterthwaite's denominator df (columns \verb{Sum Sq},
 \verb{Mean Sq}, \code{NumDF}, \code{DenDF}, \verb{F value}, \verb{Pr(>F)}); OLS and the Gamma and
 inverse-Gaussian GLMs with an estimated dispersion get the F on the residual
 df \code{n - p}; every other fit (binomial, Poisson and negative-binomial GLMs,
-every GLMM) gets the Wald chi-squared test (columns \code{Chisq}, \code{Df},
+every GLMM, every survey fit) gets the Wald chi-squared test (columns \code{Chisq}, \code{Df},
 \verb{Pr(>Chisq)}), but a Poisson model with random effects the likelihood-ratio
 test, in the same columns (below). There are no random-effect rows: random
 effects are tested by comparing two models.
@@ -97,7 +99,8 @@ stands, and \code{anova()} stops with the reason.
 With two fits, \code{anova(m0, m1)} compares them as they are, with no refit and
 without reading their data: the two fits must have the same rows, the same
 response, weights, offset, family, link and held dispersion, and one
-formula must be nested in the other. The fits can be given in either
+formula must be nested in the other. A survey fit (\code{survey_weights}) is
+refused, since its pseudo-likelihood has no likelihood-ratio test. The fits can be given in either
 order; the table lists the smaller model first, under its label (\code{m0} is
 the first fit given). The test depends on the pair:
 \itemize{
