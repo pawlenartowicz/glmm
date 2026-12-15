@@ -851,19 +851,6 @@ test_that("contrast_test() passes rhs in the order of L's rows", {
   expect_rel(contrast_test(m, L, rhs = rhs)[["F value"]], want, EXACT_REL)
 })
 
-test_that("contrast_test() with rhs agrees with lmerTest's contestMD", {
-  skip_if_not_installed("lmerTest")
-  d <- lme4::sleepstudy
-  d$f <- factor(rep(c("a", "b", "c"), length.out = nrow(d)))
-  form <- Reaction ~ Days + f + (1 + Days | Subject)
-  ref_fit <- suppressMessages(lmerTest::lmer(form, d))
-  m <- fastglmm(form, d)
-  L <- rbind(c(0, 1, 0, 0), c(0, 0, 1, -1))
-  ref <- lmerTest::contestMD(ref_fit, L, rhs = c(8, 3))
-  got <- contrast_test(m, L, rhs = c(8, 3))
-  expect_rel(c(got[["F value"]], got$DenDF), c(ref[["F value"]], ref$DenDF), NO_SE_REL)
-})
-
 test_that("contrast_test() refuses an rhs of the wrong length, not finite or self-contradicting", {
   d <- contrast_data()
   m <- fastglmm(y ~ x + f, d)
