@@ -232,6 +232,13 @@ fn max_abs_node(nodes: &[f64]) -> f64 {
     nodes.iter().fold(0.0f64, |m, z| m.max(z.abs()))
 }
 
+/// An upper bound on the row buffer any node-sum kernel here asks for on `n`
+/// rows in `s` clusters: `4n + 4s` ([`scalar_sums`]), `6n` ([`probit_sums`]),
+/// at most `6n + s` ([`vector_sums`], `q ≤ 3`).
+pub(super) fn row_buf_max(n: usize, s: usize) -> usize {
+    6 * n + 4 * s
+}
+
 /// Split the row-constant buffer: `a | p | s | h` (`m` each), then `extra`.
 fn split_rows(buf: &mut Vec<f64>, m: usize, extra: usize) -> [&mut [f64]; 5] {
     let need = 4 * m + extra;
@@ -308,7 +315,7 @@ fn log1p_tile(r: &mut [f64], l: &mut [f64]) {
 /// `agq_deviance`'s node loop leave in `sum` (its doc gives the form of
 /// `x_cj`). `eta`/`prob` are the PIRLS mode the center term was read at,
 /// `a_excess` each cluster's `A_c − 1`; `dl` and `acc` are `s`-long scratch.
-/// With a cluster index the sums run cluster-outer (rayon under `parallel`),
+/// With a cluster index the sums run cluster-outer,
 /// without one node-outer, bit-identical to each other as the generic arms
 /// are.
 #[allow(clippy::too_many_arguments)]
@@ -507,15 +514,6 @@ pub(crate) fn scalar_sums(
             }
             *sum_c = acc_sum;
         };
-        #[cfg(all(feature = "parallel", not(target_arch = "wasm32")))]
-        {
-            use rayon::prelude::*;
-            sum[..s]
-                .par_iter_mut()
-                .enumerate()
-                .for_each(|(c, sc)| per_cluster(c, sc));
-        }
-        #[cfg(not(all(feature = "parallel", not(target_arch = "wasm32"))))]
         for (c, sc) in sum[..s].iter_mut().enumerate() {
             per_cluster(c, sc);
         }
@@ -629,8 +627,8 @@ fn split_probit_rows(buf: &mut Vec<f64>, n: usize) -> [&mut [f64]; 6] {
 /// its fast term is exactly 0, and is added back per node through
 /// `family::dev_resid_eta`, as the generic loop computes it. At the node
 /// `z = 0` the shift is exactly 0, so every fast row adds exactly 0 there.
-/// Same arms, same per-accumulator order and the same `parallel` structure as
-/// [`scalar_sums`]: cluster-outer and node-outer agree bit for bit.
+/// Same arms and same per-accumulator order as [`scalar_sums`]: cluster-outer
+/// and node-outer agree bit for bit.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn probit_sums(
     y: &[f64],
@@ -788,15 +786,6 @@ pub(crate) fn probit_sums(
             }
             *sum_c = acc_sum;
         };
-        #[cfg(all(feature = "parallel", not(target_arch = "wasm32")))]
-        {
-            use rayon::prelude::*;
-            sum[..s]
-                .par_iter_mut()
-                .enumerate()
-                .for_each(|(c, sc)| per_cluster(c, sc));
-        }
-        #[cfg(not(all(feature = "parallel", not(target_arch = "wasm32"))))]
         for (c, sc) in sum[..s].iter_mut().enumerate() {
             per_cluster(c, sc);
         }
@@ -850,11 +839,8 @@ pub(crate) fn probit_sums(
 /// `k^q·(q+1)` product-grid table (z-vector, then the product weight `W_j`);
 /// `a_excess` holds each cluster's `A_c − I` as `a_blocks` holds `L_c`. Row
 /// constants are laid out in the CSR order of `idx`, so a cluster's rows are
-/// contiguous;
-/// its node shifts are evaluated a tile at a time (several nodes per tile on
-/// a small cluster). With `parallel` set the clusters split over rayon under
-/// the `parallel` feature; otherwise, and in any other build, they run serially.
-/// Each cluster writes only its own slot, so both loops give the same bits.
+/// contiguous; its node shifts are evaluated a tile at a time (several nodes
+/// per tile on a small cluster).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn vector_sums(
     kind: Kind,
@@ -877,7 +863,6 @@ pub(crate) fn vector_sums(
     rows_buf: &mut Vec<f64>,
     sum: &mut [f64],
     idx: &ClusterRowIndex,
-    parallel: bool,
 ) {
     let s = sum.len();
     let qz = q - 1;
@@ -1046,17 +1031,6 @@ pub(crate) fn vector_sums(
         }
         *sum_c = acc_sum;
     };
-    #[cfg(all(feature = "parallel", not(target_arch = "wasm32")))]
-    if parallel {
-        use rayon::prelude::*;
-        sum[..s]
-            .par_iter_mut()
-            .enumerate()
-            .for_each(|(c, sc)| per_cluster(c, sc));
-        return;
-    }
-    #[cfg(not(all(feature = "parallel", not(target_arch = "wasm32"))))]
-    let _ = parallel;
     for (c, sc) in sum[..s].iter_mut().enumerate() {
         per_cluster(c, sc);
     }

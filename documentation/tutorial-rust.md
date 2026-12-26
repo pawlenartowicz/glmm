@@ -112,14 +112,14 @@ Points worth knowing at this layer:
   gradient search ended: `n_grad`, `outer_stop`, `outer_decrement`) lives on
   `fit.diagnostics()`, with `converged()`/`singular()`/`aliased()` kept as
   forwarding accessors for the three most-read ones.
-- **Experimental: in-fit parallelism.** Building with the `parallel` cargo
-  feature *and* setting `opts.parallel_inner = true` runs the AGQ
-  cluster loop and the FD-Hessian SE grid on rayon threads. Both default to
-  off — the flag alone does nothing in a default build, and the feature alone
-  spawns nothing until the flag is set. Results are bit-identical to serial;
-  the kernels are new and their performance envelope isn't characterized yet,
-  so treat this as opt-in experimentation only. Leave it off if you run your
-  own parallel loop over many fits (the outer loop should own the cores).
+- **Experimental: several cores in one fit.** In a build with the `parallel`
+  cargo feature, an adaptive-quadrature fit (`nagq > 1`) of more than 256 rows
+  runs on several cores. `opts.max_cores` sets how many: `None` (the default)
+  uses the caller's rayon pool, `Some(1)` one core, `Some(n)` a pool of at most
+  `n` threads of its own. The results are the same bits at every value, and
+  `fit.diagnostics().cores_used` says how many cores the fit used. Inside your
+  own rayon loop over many fits, `None` shares that loop's pool, so no extra
+  threads start. Every other fit runs on one core.
 - **The envelope.** The dense ("NoZ") solver has capacity limits:
   `re.slopes.len() + 1 <= 8` (primary width) and up to 6 extra groupings
   (`glmm::limits::{MAX_PRIMARY_Q, MAX_EXTRA_GROUPINGS}`).
@@ -132,7 +132,7 @@ fit, with no refit, on by default (`FitOptions::satterthwaite`). They give t
 tests where `se` alone gives only z:
 
 ```rust
-use glmm::inference::contrast::{ContrastError, NoDfReason};
+use glmm::inference::{ContrastError, NoDfReason};
 
 // Satterthwaite df of each target coefficient: the `df` column of lmerTest's
 // `summary()`.
@@ -341,7 +341,7 @@ divide it by φ̂, which `view.dispersion()` returns.
 
 `fit_on` panics rather than misroutes: the design shape (rows, predictors) and
 the options frozen at build (`nagq`, the criterion `reml` resolves to on an
-LMM, the number of SE columns, `parallel_inner`) must match the workspace
+LMM, the number of SE columns, `max_cores`) must match the workspace
 every call, and a `Data` with ids panics. On a mixed workspace every draw has
 the row count you built with; on a fixed-only one row counts may vary below
 it. Weights and offsets may change from call to call. Its one `Err` is

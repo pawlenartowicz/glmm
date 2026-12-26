@@ -177,7 +177,6 @@ fn ks_null_matches_rlrsim() {
         let cfg = RlrtConfig {
             nsim: B,
             seed: 20261021 + index as u64,
-            parallel_inner: true,
         };
         let null = rlrt_null(&d, &cfg);
         let total = start.elapsed();
@@ -322,7 +321,6 @@ fn rlrt_observed_matches_rlrsim() {
         let cfg = RlrtConfig {
             nsim: B,
             seed: 20261021 + index as u64,
-            parallel_inner: true,
         };
         let (statistic, _) = lr_statistic(reduced.loglik, full.loglik, pinned);
         let res = exact_rlrt(&ds.counts, &ds.s, &ds.c, statistic, &cfg)

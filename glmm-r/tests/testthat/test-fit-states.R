@@ -110,7 +110,7 @@ fs_data <- function(row) {
 # calls, or the error that refused it.
 fs_context <- function(row) {
   d <- fs_data(row)
-  fit <- suppressWarnings(fastglmm(fs_formula(row), d, family = fs_family(row)))
+  fit <- suppressWarnings(fastglmm(fs_formula(row), d, family = fs_family(row), condvar = TRUE))
   reduced <- tryCatch(
     suppressWarnings(fastglmm(fs_reduced_formula(row), d, family = fs_family(row))),
     error = identity)
@@ -178,7 +178,6 @@ fs_calls <- list(
   glance = list(estimate = TRUE, run = function(ctx) {
     fs_columns(glance(ctx$fit), c("logLik", "AIC", "BIC", "deviance", "df.residual"))
   }),
-  isSingular = list(estimate = FALSE, run = function(ctx) isSingular(ctx$fit)),
   logLik = list(estimate = TRUE, run = function(ctx) as.numeric(logLik(ctx$fit))),
   model.frame = list(estimate = FALSE, run = function(ctx) model.frame(ctx$fit)),
   nobs = list(estimate = FALSE, run = function(ctx) c(nobs(ctx$fit), ctx$fit$nobs)),
@@ -236,6 +235,8 @@ fs_calls <- list(
   outer_stop = fs_field("outer_stop", FALSE),
   # The gradient search's own stopping measure, a diagnostic of the search.
   outer_decrement = fs_field("outer_decrement", FALSE),
+  cores_allowed = fs_field("cores_allowed", FALSE),
+  cores_used = fs_field("cores_used", FALSE),
   loglik = fs_field("loglik", TRUE),
   df = fs_field("df", FALSE),
   reml = fs_field("reml", FALSE),
@@ -510,7 +511,7 @@ test_that("every public method and field of a fit is called or skipped", {
   public <- union(methods, grep("^\\.", fields, value = TRUE, invert = TRUE))
   listed <- c(grep("(", names(fs_calls), fixed = TRUE, value = TRUE, invert = TRUE),
               names(fs_skip))
-  expect_gte(length(methods), 26L)
+  expect_gte(length(methods), 25L)
   not_called <- setdiff(public, listed)
   not_public <- setdiff(listed, public)
   fs_expect_none(not_called)

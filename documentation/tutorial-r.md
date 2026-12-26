@@ -4,8 +4,8 @@ One page, four sections. The first walks the single entry point — `fastglmm()`
 end to end; the next two go deeper into the knobs and the object it returns; the
 fourth is a short note on warm starts. The R surface is deliberately small:
 **one function** — `fastglmm()` — plus the `"fastglmm"` object it returns, read
-through lme4-shaped accessors (`summary`, `fixef`, `vcov`, `VarCorr`, `confint`,
-`isSingular`). There is no `lmer`/`glmer` split — `fastglmm()` dispatches on the
+through lme4-shaped accessors (`summary`, `fixef`, `vcov`, `VarCorr`,
+`confint`). There is no `lmer`/`glmer` split — `fastglmm()` dispatches on the
 family the way the kernel does. Three more calls test hypotheses: `anova()`,
 on one fit or two, `compare()`, on one data set and two formulas, and
 `pairwise()`, on the levels of one factor (§3).
@@ -176,6 +176,7 @@ The knobs:
   intervals with the same message, and `fit$df_method` is `"disabled"`. OLS
   and the Gamma and inverse-Gaussian GLMs keep their residual df `n - p`
   whatever it says; no other family reads it.
+- `condvar`: `FALSE` (default) skips the conditional variances of the random effects, which on a crossed model with many levels can take about as long as the fit. `TRUE` computes them: the `postVar` attribute of `ranef(fit)`, and `predict()` with `se.fit = TRUE` or `future = TRUE` and the random effects, need it. See [`coming-from-lme4.md`](coming-from-lme4.md#predictions-simulation-and-conditional-variances) for the models that have none.
 - `REML`: `NULL` (default) or `TRUE` fits a Gaussian mixed model by REML, except a survey fit,
   `FALSE` by maximum likelihood, as `lmer(REML = FALSE)`. The summary of an ML
   fit is titled "Linear mixed model fit by maximum likelihood", prints the
@@ -199,6 +200,7 @@ The knobs:
   rows; `"Wald"` never makes them. They cost one refit per reduced model, and
   under `"auto"` one more for the fit itself; the fit itself is the same under
   every value.
+- `max_cores`: how many cores an adaptive quadrature fit (`nAGQ` above 1, not a survey fit) may use; every other fit uses one. The results are the same on any number of cores. `-1` (default) is every core the R process may use, but at most the smallest of these limits that is set: `getOption("mc.cores")`, the environment variable `OMP_THREAD_LIMIT`, and 2 inside an `R CMD check` that limits cores. A whole number of at least 1 is at most that many cores, whatever these limits say, and any other value is an error. In webR a fit always uses one core. `compare()` takes the argument too, and the refits of `anova()`, `r2()` and `icc()` use it.
 - `start` — warm start; see §4.
 - `init.theta` — negative-binomial shape seed, named for
   `MASS::glm.nb(init.theta=)`: the starting value of the shape search, the
@@ -237,11 +239,11 @@ shaped like lme4's. These **work**:
 | `vcov(fit)` | full `p × p` Wald covariance of β̂. |
 | `VarCorr(fit)` | variance components on the **SD/correlation** scale, one covariance per grouping, lme4-shaped; a `Residual` row (= `sigma()`) is printed for a gaussian mixed fit. Groups are listed in the order they appear in the formula — lme4's own `VarCorr` instead sorts by decreasing number of levels. |
 | `confint(fit)` | Wald intervals off `vcov()` that follow `summary()` row by row: the t quantile on the row's df where the summary tests with t (Satterthwaite df on a Gaussian mixed model, `n - p` as `confint.lm` on OLS and the dispersion GLMs), the normal quantile where it tests with z. `parm` and `level` as in `stats::confint`. The Python port's `fit.confint()` gives the same intervals. `confint(fit, method = "profile")` gives lme4's profile-likelihood intervals of a Gaussian mixed model, variance parameters included, named as lme4 names them (see [`hypothesis-tests.md`](hypothesis-tests.md#profile-likelihood-intervals)); `method = "boot"` is not available and says so. |
-| `isSingular(fit)` | boundary-fit flag — lme4's condition, computed by the kernel. |
+| `fit$singular` | boundary-fit flag — lme4's condition, computed by the kernel. With lme4 loaded, `lme4::isSingular(fit)` returns the same flag. |
 | `sigma(fit)` | residual SD for gaussian fits, `sqrt(phi)` for Gamma/inverse-Gaussian; `1` for binomial/Poisson/negative-binomial (fixed scale, as in lme4). |
 | `nobs`, `formula`, `family`, `model.frame`, `print` | the usual; `formula()` returns the model formula as given, as a formula object, so `update(m, . ~ . + z)` works (the parser is Rust-side, so there is no R `terms` object to hand back). |
-| `ranef(fit)` | conditional modes (BLUPs), one data frame per grouping, lme4-shaped. With `condVar = TRUE` (the default) each data frame carries lme4's `postVar` attribute, terms × terms × levels; a fit on the sparse route has none. |
-| `predict(fit, newdata)` | predictions on new rows (the training rows without `newdata`), on the link scale by default; `re.form = NA` for the population prediction, `se.fit = TRUE` for standard errors and intervals. A level the fit did not see gets a random effect of 0 and a `fastglmm_new_grouping_levels` warning. See [`coming-from-lme4.md`](coming-from-lme4.md). |
+| `ranef(fit)` | conditional modes (BLUPs), one data frame per grouping, lme4-shaped. On a fit made with `condvar = TRUE` each data frame carries lme4's `postVar` attribute, terms × terms × levels; a fit on the sparse route has none. |
+| `predict(fit, newdata)` | predictions on new rows (the training rows without `newdata`), on the link scale by default; `re.form = NA` for the population prediction, `se.fit = TRUE` for standard errors and intervals (on a mixed model without `re.form = NA`, only on a fit made with `condvar = TRUE`). A level the fit did not see gets a random effect of 0 and a `fastglmm_new_grouping_levels` warning. See [`coming-from-lme4.md`](coming-from-lme4.md). |
 | `simulate(fit, nsim, seed)` | `nsim` simulated responses on the rows the fit used, one column each; the same `seed` gives the same draws on every platform. |
 | `fitted(fit)` | conditional means per row, including the random-effect contribution and any offset. |
 | `residuals(fit)` | `type = "response"` (default, `y - fitted`) or `type = "pearson"`. Deviance and working residuals are not offered. |
@@ -255,6 +257,7 @@ shaped like lme4's. These **work**:
 | `anova(m0, m1)` | two fits compared as they are, with no refit; see the end of this section. |
 | `pairwise(fit, "f")` | every pairwise comparison of the levels of a factor of the fixed part, emmeans' `pairs(emmeans(fit, ~ f))` with Holm's adjustment by default (emmeans' default is Tukey); `confint()` of the table gives the intervals. See the end of this section. |
 | `r2(fit)`, `icc(fit)` | a mixed model's marginal and conditional R-squared and its adjusted and unadjusted ICC, as `performance::r2_nakagawa` and `performance::icc` compute them. They are computed when called; on a Poisson or negative binomial GLMM each call refits the null model once. `summary()` prints the R-squared pair and the adjusted ICC in one line, or, on a Poisson or negative binomial GLMM, a line that points to `r2()` and `icc()`. |
+| `fit$cores_allowed`, `fit$cores_used` | the number of cores `max_cores` came to on this machine, and how many the fit used (1 on a fit without adaptive quadrature). |
 | `fit$offset` | the offset the model was fitted with, `NULL` without one. |
 | `fit$diagnostics` | list with `converged`, `singular`, `aliased`, `boundary`, `pinned`, `notes` — the solver's own report; the top-level `fit$converged`/`fit$singular`/`fit$aliased` are unchanged and mirror the same values. |
 

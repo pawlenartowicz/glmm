@@ -251,6 +251,7 @@ pub(crate) fn coupling_len(rows: usize, s: usize, q_core: usize, e: usize) -> us
 /// cached sparse Schur factor and the test-only dense-Schur switch. `f64`
 /// workspace only: the dual passes read this same pattern rather than carrying
 /// a twin.
+#[derive(Default)]
 pub(crate) struct StructuredPattern {
     /// max_n · G_cap row-major; its crossed-block-local index b (0..e)
     pub cross_col: Vec<u32>,
@@ -399,8 +400,7 @@ pub struct PackedSparse {
 /// (`SupernodalThreshold::AUTO`; `sparse::logdet_llt` reads both arms). Every
 /// GLMM sparse factor comes through here — the packed `A`
 /// ([`PackedSparse::build`]) and the crossed-Schur factor
-/// ([`StructuredSchur::new`], refactored per FD worker by `clone_scratch`) — so
-/// a worker's pattern lands on the same elimination tree as the fit's.
+/// ([`StructuredSchur::new`]).
 fn symbolic_llt(
     axx: &SparseColMat<usize, f64>,
 ) -> Result<SymbolicCholesky<usize>, faer::sparse::FaerError> {
@@ -754,10 +754,9 @@ fn unscale(qr: &crate::lmm::DesignQr, scale: &[f64], beta: &mut [f64]) {
 }
 
 /// The finite-difference pass's seed state, set by `joint_hessian_cov` before
-/// its grid and restored on every exit; every field is `m`-sized or scalar,
-/// so a worker workspace takes it by `clone`. `m = n_theta + p`, the `[θ | β]`
-/// block the SE grid covers (never the NB slot).
-#[derive(Clone)]
+/// its grid and restored on every exit; every field is `m`-sized or scalar.
+/// `m = n_theta + p`, the `[θ | β]` block the SE grid covers (never the NB
+/// slot).
 pub(crate) struct FdState {
     /// length m; converged γ̂ snapshot restored each return
     pub fd_saved: Vec<f64>,
@@ -964,27 +963,26 @@ pub struct GlmmWorkspace {
     /// binomial/Poisson/negative-binomial/Gamma AGQ paths — scalar intercept (`agq::agq_deviance`) or vector RE
     /// with `q_p ∈ 2..=3` (`agq::agq_deviance_vec`); ignored otherwise.
     pub nagq: u8,
-    /// FitOptions::parallel_inner, copied per fit by the fit.rs adapter (the
-    /// nb_theta pattern). Runtime gate for the parallel kernels in `parallel`
-    /// builds: when false the fit hands no ClusterRowIndex to the AGQ kernels,
-    /// so scalar AGQ runs the node-outer loop and vector AGQ its serial
-    /// cluster loop, and the FD-Hessian grids stay serial.
-    pub parallel_inner: bool,
-    /// Per-cluster row CSR for the cluster-outer AGQ loop — rayon's
-    /// work-splitting substrate. Built once per fit in fit_glmm (cluster_ids
-    /// is fit-fixed) when the `parallel` feature is compiled in and
-    /// `nagq > 1 && parallel_inner`, where `Some` selects the rayon arms. A
-    /// build without `parallel` builds it for vector AGQ only, which is
-    /// cluster-outer on every build; its scalar AGQ stays node-outer, because
-    /// cluster-outer serially regresses many-tiny-cluster shapes (see the
-    /// build site in fit_glmm). None otherwise.
-    pub(crate) cluster_rows: Option<super::agq::ClusterRowIndex>,
+    /// The cores an AGQ fit's blocks (`agq_blocks`) run on, from
+    /// `FitOptions::max_cores` at build (`fit::core::build_workspace`);
+    /// serial on a Laplace fit, and unused on a fit without blocks.
+    pub(crate) cores: super::agq_blocks::AgqCores,
+    /// Per-cluster row CSR of the vector AGQ kernel's cluster loop, built once
+    /// (cluster_ids is fit-fixed) on an AGQ fit without blocks. Empty on
+    /// every other fit; scalar AGQ then runs its node-outer loop (the build
+    /// site in `start::seed_start` says why).
+    pub(crate) cluster_rows: super::agq::ClusterRowIndex,
     /// The exact AGQ gradient's row index and buffers, shared by the gradient
     /// route's search (`fit_glmm`) and the SE step's gradient-difference
     /// Hessian (`se::agq_gradient_difference_hessian`), built on the first fit
     /// or SE call on a covered AGQ shape that needs it, its index rebuilt by
     /// each. `None` everywhere else.
     pub(crate) agq_gd: Option<Box<super::agq_gradient::AgqGd>>,
+    /// The blocks an AGQ fit of more than one block is evaluated by, set by
+    /// `AgqBlocks::prepare` at each fit's start; `None` on every other fit.
+    pub(crate) agq_blocks: Option<Box<super::agq_blocks::AgqBlocks>>,
+    /// The row count `agq_blocks` was planned for, 0 before the first fit.
+    pub(crate) agq_blocks_n: usize,
     /// total RE columns (groupings.k_total)
     pub k: usize,
     /// fixed-effect predictors
@@ -1304,6 +1302,20 @@ impl GlmmWorkspace {
         out
     }
 
+    /// Hand the AGQ blocks this workspace's rows with the design `x`
+    /// (`AgqBlocks::load`); a no-op on a fit without blocks.
+    pub(crate) fn load_agq_blocks(&mut self, x: MatRef<f64>, y: &[f64], n: usize) {
+        if let Some(b) = self.agq_blocks.as_deref_mut() {
+            b.load(
+                x,
+                y,
+                &self.prior_w[..n],
+                self.offset.as_deref(),
+                &self.z_buf,
+            );
+        }
+    }
+
     /// Build the GLMM workspace for a Glm+cluster spec. `slope_cols` are the
     /// x_full indices of the primary slopes (`spec.cluster_slope_design_cols`).
     /// Test-only: production callers go through [`Self::for_cluster_spec_ext`],
@@ -1363,9 +1375,7 @@ impl GlmmWorkspace {
     /// Build the workspace from an already-constructed `LmmGroupings` (+ family).
     /// The extracted tail of `for_cluster_spec` — everything past the groupings
     /// build depends only on `(groupings, family, p, max_n, nagq)`, never on the
-    /// `ModelSpec` or `slope_cols` themselves. Split out so a per-thread FD-Hessian
-    /// worker can reconstruct a fresh, identically-sized workspace from a live one's
-    /// cloned groupings without re-threading the spec (`fd_worker_ws`).
+    /// `ModelSpec` or `slope_cols` themselves.
     pub(crate) fn from_groupings(
         groupings: LmmGroupings,
         family: crate::Family,
@@ -1594,9 +1604,11 @@ impl GlmmWorkspace {
             gamma_phi_start: None,
             nb_groups: Vec::new(),
             nagq,
-            parallel_inner: false,
-            cluster_rows: None,
+            cores: Default::default(),
+            cluster_rows: Default::default(),
             agq_gd: None,
+            agq_blocks: None,
+            agq_blocks_n: 0,
             k,
             p,
             n_theta,
@@ -1759,95 +1771,6 @@ impl GlmmWorkspace {
             packed_asm: None,
         }
     }
-}
-
-/// Fresh workspace for one FD-Hessian worker thread: an independently-sized clone
-/// of `src` carrying everything an FD deviance eval reads or mutates, so a rayon
-/// grid thread never aliases the live workspace. Bit-identity rests on `fd_eval`
-/// restoring `params` from `fd_saved` and seeding û from the frozen `u_seed` every
-/// eval — each grid cell is a pure function of `(fd_saved, fd_steps, u_seed,
-/// design)`, identical whichever workspace computes it.
-///
-/// Construction reuses `from_groupings` (fresh scratch, correctly sized) on a
-/// CLONE of `src`'s groupings, then copies the load-bearing state the fresh
-/// constructor zeroes: the built design (`z`, `z_buf`), the structured crossed
-/// factor (rebuilt as its own per-thread scratch — see `StructuredSchur::
-/// clone_scratch`), and the `FdState` seed `joint_hessian_cov` set before the grid.
-/// A missed field is a silent aliasing bug; the knob-on-vs-off bit-identity test
-/// in `glmm/tests.rs` is the enforcement.
-///
-/// `coup_mask` is deliberately left `None` (the fresh constructor's value): the
-/// worker rebuilds its own coupling CSR on the first structured eval, matching the
-/// serial path's per-fit rebuild. `nb_theta`/`gamma_phi`/`force_dense_schur` are copied because
-/// the deviance reads them; `cluster_rows` stays `None` — on the AGQ path the
-/// node-outer fallback it triggers is bit-identical to the cluster-outer loop.
-///
-/// The source already factored both patterns, so only an allocation failure
-/// can make a rebuild fail: that is the `Err`.
-#[cfg(all(feature = "parallel", not(target_arch = "wasm32")))]
-pub(crate) fn fd_worker_ws(
-    src: &GlmmWorkspace,
-    n: usize,
-) -> Result<GlmmWorkspace, crate::FitError> {
-    let mut w = GlmmWorkspace::from_groupings(
-        src.groupings.clone(),
-        src.family,
-        src.p,
-        n,
-        src.nagq,
-        src.layout,
-    );
-    // Built design (`fill_packed_cols` / `fill_z_f64` output — constant across the
-    // FD grid). src may be sized for max_n >= n (reusable-workspace surface); only
-    // the first n rows are live, and both fills are row-major, so a prefix slice is
-    // correct.
-    let cols = w.packed.m_cols.len();
-    w.packed.m_cols.copy_from_slice(&src.packed.m_cols[..cols]);
-    // The sparse factor's pattern is a function of `m_cols`, so the worker
-    // rebuilds its own over the copied columns whenever the source uses one;
-    // the symbolic analysis is deterministic, so the worker's evaluations are
-    // bit-identical to the source's. `set_factor` sizes the worker's dense
-    // `a`/`a_chol` to the same choice as the source's (`from_groupings`
-    // allocates neither), so a dense-factored source gets dense-factored
-    // workers and a sparse-factored one never holds a dense `k×k` per worker.
-    let width = w.packed.width;
-    let sparse = match src.packed.sparse {
-        Some(_) => Some(Box::new(PackedSparse::build(
-            &w.packed.m_cols[..n * width],
-            n,
-            width,
-            w.k,
-            w.p,
-        )?)),
-        None => None,
-    };
-    let k = w.k;
-    w.packed.set_factor(sparse, k);
-    let len = w.z_buf.len();
-    w.z_buf.copy_from_slice(&src.z_buf[..len]);
-    w.prior_w[..n].copy_from_slice(&src.prior_w[..n]);
-    w.weighted = src.weighted;
-    // Crossed-Schur factor: fresh per-thread scratch over the same symbolic pattern.
-    w.pattern.structured_schur = src
-        .pattern
-        .structured_schur
-        .as_ref()
-        .map(|ss| ss.clone_scratch())
-        .transpose()?;
-    #[cfg(test)]
-    {
-        w.pattern.force_dense_schur = src.pattern.force_dense_schur;
-    }
-    w.nb_theta = src.nb_theta;
-    w.gamma_phi = src.gamma_phi;
-    w.gamma_phi_held = src.gamma_phi_held;
-    w.gamma_phi_start = src.gamma_phi_start;
-    // FD seed state (joint_hessian_cov sets these before the grid).
-    w.params.copy_from_slice(&src.params);
-    w.fd = src.fd.clone();
-    w.u_seed.copy_from_slice(&src.u_seed);
-    w.offset = src.offset.clone();
-    Ok(w)
 }
 
 // Kernel — written as borrow-split FREE fns so `bobyqa_route::Stage1Objective::eval` can call
@@ -2164,8 +2087,7 @@ impl StructuredSchur {
         // that override's doc carries the measurement), so the panel buffers are
         // never touched — size them to 0. Mirrors the `qc != 1` filter in that
         // override — change together: widening the route without resizing
-        // slices zero-length buffers and panics. `clone_scratch` follows
-        // automatically (it mirrors these lengths).
+        // slices zero-length buffers and panics.
         let panel_ef = if qc == 1 { 0 } else { max_ef };
         let mut cols_ptr = vec![0u32; s + 1];
         for (f, v) in cols_of.iter().enumerate() {
@@ -2203,38 +2125,6 @@ impl StructuredSchur {
             inv_out: vec![0.0f64; maxc * maxc],
             inv_mem: tail_inverse_mem(maxc),
         }))
-    }
-
-    /// Per-thread clone for an FD-Hessian worker: shares nothing mutable with
-    /// `self`. The symbolic pattern (`axx`) is copied and RE-factorized here rather
-    /// than cloned — `SymbolicCholesky` is not `Clone`, but `factorize_symbolic_
-    /// cholesky` on the same pattern with the same (deterministic AMD) ordering
-    /// reproduces it bit-for-bit, so the per-eval numeric refactor lands on the
-    /// identical elimination tree as `self`'s. `l_values`/scratch are fresh (their
-    /// contents are overwritten every refactor). Mirrors `new`'s tail exactly.
-    /// The pattern factored once already, so only an allocation failure is
-    /// the `Err`.
-    #[cfg(all(feature = "parallel", not(target_arch = "wasm32")))]
-    pub(crate) fn clone_scratch(&self) -> Result<StructuredSchur, crate::FitError> {
-        let axx = self.axx.clone();
-        let symbolic =
-            symbolic_llt(&axx).map_err(|err| crate::sparse::pattern_too_large(axx.nrows(), err))?;
-        let (l_values, fac_mem, solve_mem) =
-            crate::sparse::numeric_buffers(&symbolic, axx.nrows(), 1)?;
-        Ok(StructuredSchur {
-            symbolic,
-            axx,
-            l_values,
-            fac_mem,
-            solve_mem,
-            y_panel: vec![0.0f64; self.y_panel.len()],
-            dd_temp: vec![0.0f64; self.dd_temp.len()],
-            comp_ptr: self.comp_ptr.clone(),
-            comp_cols: self.comp_cols.clone(),
-            inv_blk: vec![0.0f64; self.inv_blk.len()],
-            inv_out: vec![0.0f64; self.inv_out.len()],
-            inv_mem: tail_inverse_mem(self.inv_blk.len().isqrt()),
-        })
     }
 }
 

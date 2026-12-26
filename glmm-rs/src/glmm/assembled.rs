@@ -460,8 +460,8 @@ pub(super) fn mode_solve_f64(
 }
 
 /// Working-set ceiling of the packed-row route, in bytes: above it the layout
-/// keeps its finite-difference stencil, which allocates one worker workspace
-/// per thread and no `k×k` dual matrix at all.
+/// keeps its finite-difference stencil, which allocates no `k×k` dual matrix
+/// at all.
 ///
 /// The footprint is a function of the shape alone, so this is arithmetic and
 /// not a measurement. Writing `d = (1 + MAX_DUAL_N)·8` for one `Dual` element,
@@ -1467,7 +1467,7 @@ fn block_dual_step<T: Scalar>(
 /// clusters, each closed once it holds at least `block_rows` rows, into
 /// `blocks` (cleared first). Returns the largest block's row and cluster
 /// counts.
-fn plan_row_blocks(
+pub(super) fn plan_row_blocks(
     idx: &super::agq::ClusterRowIndex,
     s: usize,
     block_rows: usize,

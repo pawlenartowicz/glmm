@@ -573,6 +573,133 @@ fn gaussian_unit_weights_match_ml_deviance() {
     assert_exact(&[prof.sigma2], &[ml.dispersion()], 1.0, "σ̂²(θ̂)");
 }
 
+/// 30 groups of 2 rows with 12 columns of `x`, the intercept first: `x`, `y`
+/// (multiples of 2⁻²⁰, of SD about 40) and the ids. The kernel keeps a group's
+/// rows of `E` as they are here, and as a triangle on `sleepstudy`.
+fn pairs_many_columns() -> (Vec<f64>, Vec<f64>, GroupIds) {
+    let mut st = 11u64;
+    let (mut x, mut y, mut ids) = (vec![], vec![], vec![]);
+    for j in 0..30u32 {
+        let u = 20.0 * lcg(&mut st);
+        for _ in 0..2 {
+            let row: Vec<f64> = (0..11).map(|_| lcg(&mut st)).collect();
+            let v = u + (30.0 + 10.0 * u.signum()) * row[0] + 40.0 * lcg(&mut st);
+            y.push((v * 1_048_576.0).round() / 1_048_576.0);
+            x.push(1.0);
+            x.extend(row);
+            ids.push(j);
+        }
+    }
+    (x, y, GroupIds::new(ids))
+}
+
+/// The terms and their β scores at two θ against the closed form summed
+/// directly over the rows of `x` (`p` columns, the intercept first), a random
+/// intercept and slope on column 1 with unequal weights and an offset: with `U_i = z_iᵀΛ`, `M = I + Σ_i a_iU_iᵀU_i` and `c = Σ_i a_iU_iᵀe_i`,
+/// `T_j = −½w_j[A_j ln 2πσ² + ln|M| + (Σ_i a_ie_i² − cᵀM⁻¹c)/σ²]` and
+/// `∂T_j/∂β = w_j/σ²·Σ_i a_ix_i(e_i − U_iM⁻¹c)`. At the profile's β̂ and σ̂²
+/// the terms sum to its `−2ℓ`.
+fn assert_terms_match_rows(x: &[f64], y: &[f64], p: usize, ids: &GroupIds, what: &str) {
+    let n = y.len();
+    let (w1, w2) = unequal_weights(&ids.primary);
+    let offset: Vec<f64> = (0..n).map(|i| 7.0 * (i % 5) as f64).collect();
+    let levels = [w1.clone(), w2.clone()];
+    let d = Data::new(x, y, n, p)
+        .ids(ids)
+        .offset(&offset)
+        .survey_weights(&levels);
+    let g = Groups::new(&d, &slope_model(), ColumnScaling::IDENTITY);
+    let lay = Layout::new(&slope_model(), ids);
+    let lift = |v: &[f64]| v.iter().map(|&x| H12::from_f64(x)).collect::<Vec<H12>>();
+    for theta in [[0.9, 0.1, 0.25], [0.3, -0.2, 0.6]] {
+        let prof = gaussian_terms(&g, &lay, &theta);
+        let s2 = prof.sigma2;
+        let mut beta = lift(&prof.beta);
+        for (l, b) in beta.iter_mut().enumerate() {
+            b.d[l] = 1.0;
+        }
+        let mut out = vec![H12::ZERO; g.n_groups()];
+        let lam = lift(&lay.lambda(&theta));
+        gaussian_terms_at(&g, &lam, &beta, H12::from_f64(s2), &mut out);
+        let (mut terms, mut scores) = (vec![], vec![]);
+        for j in 0..g.n_groups() {
+            let rows: Vec<usize> = (0..n).filter(|&i| ids.primary[i] as usize == j).collect();
+            let a = |i: usize| w1[i] / w2[i];
+            let xb = |i: usize| (0..p).map(|l| x[i * p + l] * prof.beta[l]).sum::<f64>();
+            let e = |i: usize| y[i] - offset[i] - xb(i);
+            let u = |i: usize| [theta[0] + theta[1] * x[i * p + 1], theta[2] * x[i * p + 1]];
+            let sum = |f: &dyn Fn(usize) -> f64| rows.iter().map(|&i| a(i) * f(i)).sum::<f64>();
+            let m00 = 1.0 + sum(&|i| u(i)[0] * u(i)[0]);
+            let m10 = sum(&|i| u(i)[1] * u(i)[0]);
+            let m11 = 1.0 + sum(&|i| u(i)[1] * u(i)[1]);
+            let (c0, c1) = (sum(&|i| u(i)[0] * e(i)), sum(&|i| u(i)[1] * e(i)));
+            let det = m00 * m11 - m10 * m10;
+            let v = [(m11 * c0 - m10 * c1) / det, (m00 * c1 - m10 * c0) / det];
+            let r = sum(&|i| e(i) * (e(i) - u(i)[0] * v[0] - u(i)[1] * v[1]));
+            let w = w2[rows[0]];
+            let ln2pis = (std::f64::consts::TAU * s2).ln();
+            terms.push(-0.5 * w * (sum(&|_| 1.0) * ln2pis + det.ln() + r / s2));
+            let score = |l: usize| {
+                w / s2 * sum(&|i| x[i * p + l] * (e(i) - u(i)[0] * v[0] - u(i)[1] * v[1]))
+            };
+            scores.push((0..p).map(score).collect::<Vec<f64>>());
+        }
+        let what = format!("{what}, θ = {theta:?}");
+        let got: Vec<f64> = out.iter().map(|t| t.v).collect();
+        assert_exact(&got, &terms, 1.0, &format!("{what}: T_j"));
+        let dev = -2.0 * terms.iter().sum::<f64>();
+        assert_exact(&[prof.neg2ll], &[dev], 1.0, &format!("{what}: −2ℓ"));
+        for l in 0..p {
+            let got: Vec<f64> = out.iter().map(|t| t.d[l]).collect();
+            let want: Vec<f64> = scores.iter().map(|s| s[l]).collect();
+            let largest = want.iter().fold(0.0_f64, |m, v| m.max(v.abs()));
+            let scale = vec![largest; want.len()];
+            assert_exact_on_scale(&got, &want, &scale, &format!("{what}: ∂T_j/∂β_{l}"));
+        }
+    }
+}
+
+#[test]
+fn gaussian_terms_match_sums_over_rows() {
+    let s = sleepstudy();
+    assert_terms_match_rows(&s.x, &s.y, 2, &s.ids, "sleepstudy");
+    let (x, y, ids) = pairs_many_columns();
+    assert_terms_match_rows(&x, &y, 12, &ids, "pairs");
+}
+
+/// 2²⁰ added to every response moves only the intercept: the profile's `−2ℓ`
+/// and σ̂² and the terms are those of the responses as given (EXACT).
+#[test]
+fn gaussian_terms_keep_their_digits_at_a_large_response() {
+    let s = sleepstudy();
+    let (x, y, ids) = pairs_many_columns();
+    for (what, x, y, p, ids) in [
+        ("sleepstudy", &s.x, &s.y, 2, &s.ids),
+        ("pairs", &x, &y, 12, &ids),
+    ] {
+        let (w1, w2) = unequal_weights(&ids.primary);
+        let levels = [w1, w2];
+        let at = |y: &[f64]| {
+            let d = Data::new(x, y, y.len(), p).ids(ids);
+            terms_at(
+                &d.survey_weights(&levels),
+                &slope_model(),
+                &[0.9, 0.1, 0.25],
+            )
+        };
+        let large: Vec<f64> = y.iter().map(|v| v + 1_048_576.0).collect();
+        let ((want, want_prof), (got, prof)) = (at(y), at(&large));
+        assert_exact(&got, &want, 1.0, &format!("{what}: T_j"));
+        let pair = |p: &GaussProfile| [p.neg2ll, p.sigma2];
+        assert_exact(
+            &pair(&prof),
+            &pair(&want_prof),
+            1.0,
+            &format!("{what}: −2ℓ and σ̂²"),
+        );
+    }
+}
+
 #[test]
 fn gaussian_level1_only_matches_brute_force() {
     let x1 = [0.2, -0.5, 1.0, 0.7, -1.1, 0.3];

@@ -61,7 +61,7 @@ test_that("re.form = NA is X beta plus the offset", {
 
 test_that("se.fit returns the fit, its se and the interval", {
   d <- predict_data()
-  m <- quiet_fit(y ~ x + (1 | g), d)
+  m <- quiet_fit(y ~ x + (1 | g), d, condvar = TRUE)
   out <- predict(m, d, se.fit = TRUE)
   expect_named(out, c("fit", "se.fit", "lower", "upper"))
   expect_identical(out$fit, predict(m, d))
@@ -144,7 +144,7 @@ test_that("simulate is seeded and has one row per fitted row", {
 
 test_that("ranef(condVar = TRUE) carries a postVar of terms x terms x levels", {
   d <- predict_data()
-  m <- quiet_fit(ys ~ x + (1 + x | g), d)
+  m <- quiet_fit(ys ~ x + (1 + x | g), d, condvar = TRUE)
   re <- ranef(m, condVar = TRUE)$g
   pv <- attr(re, "postVar")
   expect_identical(dim(pv), c(2L, 2L, nrow(re)))
@@ -157,18 +157,18 @@ test_that("a fit without conditional variances raises a clear error", {
   d <- predict_data()
   # Two groupings with slopes route to the sparse solver, which forms no
   # conditional variances.
-  m <- quiet_fit(ys ~ x + (1 + x | g) + (1 + x | h), d)
+  m <- quiet_fit(ys ~ x + (1 + x | g) + (1 + x | h), d, condvar = TRUE)
   expect_error(ranef(m, condVar = TRUE), "no conditional variances")
   expect_null(attr(ranef(m)$g, "postVar"))
   expect_length(predict(m), nrow(d))
   expect_error(predict(m, se.fit = TRUE), "no conditional variances")
 })
 
-test_that("condvar = FALSE skips the conditional variances", {
+test_that("a default fit skips the conditional variances", {
   d <- predict_data()
-  on <- quiet_fit(ys ~ x + (1 + x | g), d)
-  off <- quiet_fit(ys ~ x + (1 + x | g), d, condvar = FALSE)
-  expect_null(attr(ranef(off)$g, "postVar"))
+  on <- quiet_fit(ys ~ x + (1 + x | g), d, condvar = TRUE)
+  off <- quiet_fit(ys ~ x + (1 + x | g), d)
+  expect_null(attr(expect_silent(ranef(off))$g, "postVar"))
   expect_identical(unclass(ranef(off)$g), unclass(ranef(on, condVar = FALSE)$g))
   expect_error(ranef(off, condVar = TRUE), "condvar = FALSE")
   expect_error(predict(off, se.fit = TRUE), "condvar off")
@@ -176,7 +176,7 @@ test_that("condvar = FALSE skips the conditional variances", {
 
 test_that("a crossed fit keeps its stored covariances through saveRDS", {
   d <- predict_data()
-  m <- quiet_fit(yc ~ x + (1 | g) + (1 | h), d)
+  m <- quiet_fit(yc ~ x + (1 | g) + (1 | h), d, condvar = TRUE)
   path <- tempfile(fileext = ".rds")
   saveRDS(m, path)
   back <- readRDS(path)

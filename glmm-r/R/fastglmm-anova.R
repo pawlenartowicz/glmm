@@ -210,6 +210,7 @@ anova.fastglmm <- function(object, ..., type = c("III", "II"), test = c("auto", 
 #'   number from 1 to 1000000 (default 10000), `seed` `NULL` for the fixed
 #'   default or a whole number from 0 to 2^53 (exact as a double; a larger or
 #'   fractional seed is an error).
+#' @param max_cores as in [fastglmm()], for both fits.
 #' @param weight_power,se_type as in [fastglmm()], for both fits.
 #'   `weight_power = NULL` resolves as in [fastglmm()] with this function's
 #'   own estimator in place of `REML`: to `"estimate"` when both models take
@@ -226,7 +227,8 @@ anova.fastglmm <- function(object, ..., type = c("III", "II"), test = c("auto", 
 #'   `anova_test = "Wald"` (see [fastglmm()]): they store no likelihood-ratio
 #'   tables, so `anova()` of a Poisson model with random effects among them
 #'   needs `test = "Wald"`. For the likelihood-ratio rows, fit the formula with
-#'   `fastglmm(..., anova_test = "LRT")`.
+#'   `fastglmm(..., anova_test = "LRT")`. Both fits have no conditional
+#'   variances (`condvar = FALSE` in [fastglmm()]).
 #' @seealso [anova()][anova.fastglmm]
 #' @examples
 #' set.seed(1)
@@ -238,7 +240,7 @@ anova.fastglmm <- function(object, ..., type = c("III", "II"), test = c("auto", 
 #' @export
 compare <- function(data, f0, f1, ..., family = gaussian(), weights = NULL,
                     offset = NULL, nAGQ = 1L, nsim = NULL, seed = NULL,
-                    weight_power = NULL, se_type = NULL) {
+                    weight_power = NULL, se_type = NULL, max_cores = -1) {
   if (inherits(data, "fastglmm") || (!missing(f0) && inherits(f0, "fastglmm")) ||
       (!missing(f1) && inherits(f1, "fastglmm"))) {
     stop("compare() takes data and two formulas, never fits: compare(data, f0, f1). ",
@@ -301,7 +303,8 @@ compare <- function(data, f0, f1, ..., family = gaussian(), weights = NULL,
     f0 = f_strs[[1L]], f1 = f_strs[[2L]], numeric = cols$numeric, factors = cols$factors,
     family = fam$name, link = fam$link, nagq = nAGQ, weights = .optional(w),
     offset = .optional(o), nsim = nsim, seed = seed, weight_power = weight_power,
-    se_type = se_type, row_index = row_index, row_base = 1L))
+    se_type = se_type, max_cores = .max_cores(max_cores), row_index = row_index,
+    row_base = 1L))
   call <- match.call()
   # Each fit keeps the columns of its own formula, the weights and the
   # offset, as fastglmm() keeps them; the rows are the shared ones.
@@ -311,7 +314,8 @@ compare <- function(data, f0, f1, ..., family = gaussian(), weights = NULL,
     own <- c(.formula_columns(f_strs[[i]], frame)$used,
              intersect(c("(weights)", "(offset)"), names(frame)))
     .fit_object(r, s, fam$object, f_strs[[i]], frame[own],
-                cols$factors[names(cols$factors) %in% own], row_index, call, data_name)
+                cols$factors[names(cols$factors) %in% own], row_index, call, data_name,
+                max_cores)
   }
   fit0 <- fit(res$fit0, 1L)
   fit1 <- fit(res$fit1, 2L)
@@ -800,6 +804,7 @@ print.fastglmm_pairwise_ci <- function(x, ...) print.fastglmm_pairwise(x, ...)
       warm_start = a$start,
       # satterthwaite, condvar, reml: no chi-squared fit reads them
       satterthwaite = FALSE, condvar = FALSE,
+      max_cores = .max_cores(object$.max_cores %||% -1),
       anova_test = if (identical(object$term_test_auto$test, "lrt")) "auto" else "LRT",
       row_index = object$.row_index %||% seq_len(object$nobs), row_base = 1L)))
     cache$tables <- r[c("term_table_type3_lrt", "term_table_type2_lrt")]

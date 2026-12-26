@@ -145,6 +145,8 @@ pub fn lower_grid_cell(cell: &Value, grid_dir: &str) -> (Lowered, FitOptions, bo
         lo.survey = Some(names.iter().map(col).collect());
     }
     let mut fit_opts = FitOptions::default();
+    // One core, so times and memory do not depend on the machine's core count.
+    fit_opts.max_cores = std::num::NonZeroUsize::new(1);
     // The weighted cells check the weights as given against the oracles; a
     // survey fit refuses any weight power.
     if lo.survey.is_none() {

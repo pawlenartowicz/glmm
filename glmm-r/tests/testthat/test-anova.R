@@ -471,7 +471,7 @@ test_that("the fit stores the offset, the objective and both per-term results", 
   expect_identical(m$term_table_type3$ss_type, "III")
   expect_identical(m$term_table_type2$ss_type, "II")
   b <- benchmark_data(seed = 325, family = "binomial")
-  g5 <- fastglmm(y ~ t + (1 | g), b, family = binomial(), nAGQ = 5)
+  g5 <- fastglmm(y ~ t + (1 | g), b, family = binomial(), nAGQ = 5, max_cores = 2)
   expect_identical(c(g5$objective, as.character(g5$objective_nodes)), c("agq", "5"))
 })
 
@@ -567,7 +567,7 @@ test_that("the tables of the first anova() are those the fit would have made", {
   f <- y ~ t + d + (1 | g)
   cases <- list(
     list(f, d, poisson(), offset = d$off),
-    list(f, d, poisson(), nAGQ = 3L),
+    list(f, d, poisson(), nAGQ = 3L, max_cores = 2),
     list(f, d, poisson(), weights = d$w),
     list(f, d, poisson(), start = list(beta = c(0.5, 0.1, 0.1))),
     list(y ~ t + d, d, poisson(), weights = d$w),

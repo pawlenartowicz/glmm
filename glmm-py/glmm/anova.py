@@ -25,6 +25,7 @@ from glmm import (
     Fit,
     _check_call,
     _fit_from_native,
+    _max_cores,
     _native,
     _prepare_columns,
 )
@@ -535,6 +536,7 @@ def compare(
     seed=None,
     weight_power=None,
     se_type=None,
+    max_cores=-1,
 ):
     """Fit two nested formulas on the same rows of `data` and compare them; a
     `Comparison` with the `table` and the two fits (`fit0`, `fit1`).
@@ -544,14 +546,16 @@ def compare(
     differs (the model with no random effects fitted with `reml=True`) and ML
     fits when the fixed part differs, alone or with the random part. A GLM or
     GLMM is fitted by ML. `family`, `link`, `weights`, `offset` and `nagq` are
-    given once and used for both fits, as `glmm.fit` takes them. A row with a
+    given once and used for both fits, as `glmm.fit` takes them, and so is
+    `max_cores`, which each of the two fits may use in turn. A row with a
     missing value in any column either formula uses, in the weights or in the
     offset is dropped from both fits. The two formulas can be given in either
     order; the table lists the smaller model first. `nsim` and `seed` are as in
     `glmm.anova`. Both fits are made with `anova_test="Wald"`: they store no
     likelihood-ratio tables, so `glmm.anova` of a Poisson model with random
     effects among them needs `test="Wald"`. For the likelihood-ratio rows, fit
-    the formula with `glmm.fit(..., anova_test="LRT")`.
+    the formula with `glmm.fit(..., anova_test="LRT")`. Both fits have no
+    conditional variances (`condvar=False` in `glmm.fit`).
 
     `weight_power` and `se_type` are as in `glmm.fit`, given once and used for
     both fits. `weight_power=None` resolves as in `glmm.fit` with this
@@ -592,6 +596,7 @@ def compare(
         "weights": None if weights is None else weights.tobytes(),
         "offset": None if offset is None else offset.tobytes(),
         "row_index": row_index,
+        "max_cores": max_cores,
     }
     r = _native.call(
         "compare",
@@ -609,6 +614,7 @@ def compare(
             "seed": seed,
             "weight_power": weight_power,
             "se_type": se_type,
+            "max_cores": _max_cores(max_cores),
             "row_index": row_index,
             "row_base": 0,
         },

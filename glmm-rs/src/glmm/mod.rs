@@ -395,6 +395,7 @@ pub struct GlmmFit {
 }
 
 mod agq;
+pub(crate) mod agq_blocks;
 mod agq_fast;
 mod agq_gradient;
 mod assembled;
@@ -1004,6 +1005,8 @@ pub fn fit_glmm(
         start_point,
         groupings,
         cluster_rows,
+        agq_blocks,
+        cores,
         layout,
         prior_w,
         prior_w_phi,
@@ -1046,6 +1049,9 @@ pub fn fit_glmm(
     // per-solve M fill runs MatRef-free. `se.rs`'s `joint_hessian_cov` mirrors
     // this same hoist for its own FD deviance evals.
     fill_z_f64(groupings, x, z, z_buf, n);
+    if let Some(b) = agq_blocks.as_deref_mut() {
+        b.load(x, y, &prior_w[..n], offset, z_buf);
+    }
     // Read-only design view every `laplace_deviance` call below shares — see
     // [`FitData`]. Borrows `groupings`/`z_buf`/`prior_w` only for the lifetime
     // of this destructure's borrow of the workspace; the pinned γ̂ re-evaluation
@@ -1076,7 +1082,9 @@ pub fn fit_glmm(
         beta_rhs,
         beta_prof,
         exact_prof,
-        cluster_rows: cluster_rows.as_ref(),
+        cluster_rows,
+        agq_blocks: agq_blocks.as_deref_mut(),
+        cores,
     };
 
     // NB marginal objective: `dev(θ_RE, β, θ_NB) − 2·nb_profile_loglik(y, y, θ_NB, w)`,

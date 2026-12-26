@@ -2,7 +2,7 @@ mod common;
 
 use std::collections::HashMap;
 
-use common::{f64s, factor, field, fit_args, rec, sleepstudy, text};
+use common::{available, clustered, f64s, factor, field, fit_args, rec, sleepstudy, text};
 use glmm::formula::anova::TermTest;
 use glmm::{Family, FitOptions};
 use glmm_bind::{call, Port, Record, Value};
@@ -908,7 +908,6 @@ fn compare_and_compare_fits_match_run_compare() {
     let mut kinds = Vec::new();
     for (data, [f0, f1], nagq, reml) in cases {
         let mut opts = FitOptions::default();
-        opts.condvar = true;
         opts.nagq = nagq;
         let direct = glmm::orchestrate::run_compare(
             f0,
@@ -940,6 +939,7 @@ fn compare_and_compare_fits_match_run_compare() {
             assert_eq!(f64s(field(r, "beta")), fit.beta.as_slice(), "{f1} {side}");
             same(field(r, "loglik"), fit.loglik, side);
             same(field(r, "nobs"), fit.nobs as f64, side);
+            assert!(f64s(field(r, "condvar")).is_empty(), "{f1} {side}");
         }
 
         let stored = |f: &str| {
@@ -1015,6 +1015,7 @@ fn predict_through_call_matches_predict() {
 
         let parts = glmm::orchestrate::StoredParts {
             beta: f.beta.clone(),
+            aliased: f.aliased.clone(),
             vcov: f.vcov.clone(),
             model_vcov: f.model_vcov.clone(),
             varcorr: f.varcorr.clone(),
@@ -1159,6 +1160,7 @@ fn effect_sizes_through_call_match_effect_sizes() {
 
         let parts = glmm::orchestrate::StoredParts {
             beta: f.beta.clone(),
+            aliased: f.aliased.clone(),
             vcov: f.vcov.clone(),
             model_vcov: f.model_vcov.clone(),
             varcorr: f.varcorr.clone(),
@@ -1183,6 +1185,7 @@ fn effect_sizes_through_call_match_effect_sizes() {
             f.objective,
             false,
             true,
+            None,
         )
         .unwrap() else {
             panic!("{formula}: no values")
@@ -1280,4 +1283,126 @@ fn term_tables_match_term_columns() {
         }
     }
     assert_eq!(checked, 6, "two Gaussian tables, four binomial");
+}
+
+/// `max_cores` as a port sends it: absent or -1 is every core the process may
+/// use, a whole number is cut to those, and the record carries the result as
+/// `cores_allowed`. Anything else is refused by each call that takes it.
+#[test]
+fn max_cores_is_checked_and_reported() {
+    let (reaction, days, _) = sleepstudy();
+    let numeric = rec(vec![
+        ("Reaction", Value::Vec(reaction)),
+        ("Days", Value::Vec(days)),
+    ]);
+    let fit = |max_cores: Value| {
+        let mut args = fit_args("Reaction ~ Days", numeric.clone(), Record::new(), 0);
+        args.push("max_cores", max_cores);
+        call(Port::Python, "fit", args)
+    };
+    let all = available();
+    for (given, want) in [
+        (Value::Null, all),
+        (Value::I64(-1), all),
+        (Value::Vec(vec![-1.0]), all),
+        (Value::I64(1), 1),
+        (Value::F64(2.0), all.min(2)),
+        (Value::I64(all as i64 + 1), all),
+        (Value::F64(1e300), all),
+    ] {
+        let out = fit(given.clone()).unwrap();
+        same(
+            field(&out, "cores_allowed"),
+            want as f64,
+            &format!("{given:?}"),
+        );
+    }
+
+    let refused = |e: glmm_bind::BindError, ctx: &str| {
+        assert_eq!(e.code, "invalid_argument", "{ctx}");
+        assert!(
+            e.message.starts_with(
+                "max_cores must be -1 (every available core) or a whole number of at least 1, got "
+            ),
+            "{ctx}: {}",
+            e.message
+        );
+    };
+    for bad in [
+        Value::I64(0),
+        Value::I64(-2),
+        Value::F64(1.5),
+        Value::F64(f64::NAN),
+        Value::F64(f64::INFINITY),
+        Value::Bool(true),
+        Value::Na,
+        text("2"),
+        Value::Vec(vec![1.0, 2.0]),
+    ] {
+        let ctx = format!("{bad:?}");
+        refused(fit(bad).expect_err(&ctx), &ctx);
+    }
+
+    let mut args = rec(vec![
+        ("f0", text("Reaction ~ 1")),
+        ("f1", text("Reaction ~ Days")),
+        ("numeric", Value::Record(numeric.clone())),
+        ("factors", Value::Record(Record::new())),
+        ("family", text("gaussian")),
+        ("nagq", Value::I64(1)),
+        ("row_base", Value::I64(0)),
+        ("max_cores", Value::I64(1)),
+    ]);
+    let out = call(Port::Python, "compare", args.clone()).unwrap();
+    for side in ["fit0", "fit1"] {
+        same(field(field(&out, side), "cores_allowed"), 1.0, side);
+    }
+    args.set("max_cores", Value::I64(0));
+    refused(call(Port::Python, "compare", args).unwrap_err(), "compare");
+
+    let stored = fit(Value::Null).unwrap();
+    let mut args = rec(vec![
+        ("formula", text("Reaction ~ Days")),
+        ("numeric", Value::Record(numeric.clone())),
+        ("factors", Value::Record(Record::new())),
+        ("family", text("gaussian")),
+        ("link", text("identity")),
+        ("parts", stored.clone()),
+        ("null_refit", Value::Bool(true)),
+        ("max_cores", Value::I64(0)),
+    ]);
+    for k in ["aliased", "converged", "objective", "objective_nodes"] {
+        args.push(k, field(&stored, k).clone());
+    }
+    refused(
+        call(Port::Python, "effect_sizes", args).unwrap_err(),
+        "effect_sizes",
+    );
+}
+
+/// `cores_used` counts the cores of an adaptive-quadrature fit with several
+/// blocks of clusters, up to `max_cores`, and is 1 on every other fit. The
+/// estimates are the same bits on one core and on two.
+#[test]
+fn cores_used_is_above_one_only_on_a_large_agq_fit() {
+    let (numeric, factors) = clustered();
+    let fit = |formula: &str, family: &str, nagq: i64, max_cores: i64| {
+        let mut args = fit_args(formula, numeric.clone(), factors.clone(), 0);
+        args.set("family", text(family));
+        args.set("link", Value::Null);
+        args.set("nagq", Value::I64(nagq));
+        args.push("max_cores", Value::I64(max_cores));
+        call(Port::Python, "fit", args).unwrap()
+    };
+    let two = available().min(2) as f64;
+    let agq = |max_cores| fit("yb ~ x + (1 | g)", "binomial", 5, max_cores);
+    let (one_core, two_cores) = (agq(1), agq(2));
+    same(field(&one_core, "cores_used"), 1.0, "AGQ on one core");
+    same(field(&two_cores, "cores_used"), two, "AGQ on two cores");
+    for k in ["beta", "se"] {
+        same_vec(field(&two_cores, k), f64s(field(&one_core, k)), k);
+    }
+    let lmm = fit("y ~ x + (1 | g)", "gaussian", 1, 2);
+    same(field(&lmm, "cores_used"), 1.0, "LMM");
+    same(field(&lmm, "cores_allowed"), two, "LMM");
 }

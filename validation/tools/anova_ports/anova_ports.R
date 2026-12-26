@@ -182,11 +182,12 @@ fit <- function(data, m, weights, anova_test = "auto") {
   fam <- family_arg(m$family, m$link)
   f <- stats::as.formula(m$formula)
   if (is.null(weights)) {
-    fastglmm(f, data, fam, nAGQ = m$nagq, REML = m$reml, anova_test = anova_test)
+    fastglmm(f, data, fam, nAGQ = m$nagq, REML = m$reml, anova_test = anova_test,
+             condvar = TRUE)
   } else {
     data$validation_wts <- weights
     fastglmm(f, data, fam, weights = validation_wts, weight_power = 1, nAGQ = m$nagq,
-             REML = m$reml, anova_test = anova_test)
+             REML = m$reml, anova_test = anova_test, condvar = TRUE)
   }
 }
 

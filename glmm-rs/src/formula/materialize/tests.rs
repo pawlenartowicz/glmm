@@ -457,7 +457,6 @@ fn formula_without_response_is_refused() {
         n: 3,
     };
     let want = Error::Parse(ParseError::Syntax {
-        pos: 0,
         msg: "the formula has no response; write it as y ~ x".into(),
     });
     for f in ["~ x", "x"] {

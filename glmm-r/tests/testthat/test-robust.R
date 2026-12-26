@@ -275,8 +275,8 @@ test_that("robust comparisons and predictions warn", {
   d <- cr2_data("cr2_ri_s10")
   d$f <- factor(ifelse(d$g == "g1", "f1", paste0("f", 2L * ((seq_len(nrow(d)) - 1L) %% 2L))))
   form <- y ~ x1 + f + (1 | g)
-  m <- quiet_fit(form, d, weight_power = 1, se_type = "robust")
-  model <- quiet_fit(form, d, weight_power = 1)
+  m <- quiet_fit(form, d, weight_power = 1, se_type = "robust", condvar = TRUE)
+  model <- quiet_fit(form, d, weight_power = 1, condvar = TRUE)
   expect_warning(pw <- pairwise(m, "f", adjust = "none"), "^f0 - f1, f1 - f2: One group alone",
                  class = "fastglmm_robust_se_unidentified")
   expect_true(all(is.nan(pw$SE[c(1, 3)])) && is.finite(pw$SE[[2]]))

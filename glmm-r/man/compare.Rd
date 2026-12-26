@@ -16,7 +16,8 @@ compare(
   nsim = NULL,
   seed = NULL,
   weight_power = NULL,
-  se_type = NULL
+  se_type = NULL,
+  max_cores = -1
 )
 }
 \arguments{
@@ -46,6 +47,8 @@ are ML fits that each estimate their power, and the test is the
 likelihood-ratio test with the power a nuisance parameter on each side;
 with the same fixed parts it is an error (pass \code{weight_power = 1} if the
 weights are precisions you trust).}
+
+\item{max_cores}{as in \code{\link[=fastglmm]{fastglmm()}}, for both fits.}
 }
 \value{
 A list of class \code{"fastglmm_comparison"}: \code{table}, the comparison
@@ -55,7 +58,8 @@ table of \link[=anova.fastglmm]{anova()} with its rows named \code{f0} and \code
 \code{anova_test = "Wald"} (see \code{\link[=fastglmm]{fastglmm()}}): they store no likelihood-ratio
 tables, so \code{anova()} of a Poisson model with random effects among them
 needs \code{test = "Wald"}. For the likelihood-ratio rows, fit the formula with
-\code{fastglmm(..., anova_test = "LRT")}.
+\code{fastglmm(..., anova_test = "LRT")}. Both fits have no conditional
+variances (\code{condvar = FALSE} in \code{\link[=fastglmm]{fastglmm()}}).
 }
 \description{
 \code{compare()} takes one data set and two formulas, fits both models on the

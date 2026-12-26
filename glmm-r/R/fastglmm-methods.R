@@ -76,7 +76,7 @@ print.fastglmm <- function(x, digits = max(3L, getOption("digits") - 3L), ...) {
   .fixed_title(s)
   print.default(format(x$beta, digits = digits), print.gap = 2L, quote = FALSE)
   if (!x$converged) cat("Warning: fit did not converge\n")
-  if (x$singular) cat("boundary (singular) fit: see help('isSingular')\n")
+  if (x$singular) cat("boundary (singular) fit: see fit$singular\n")
   invisible(x)
 }
 
@@ -352,7 +352,7 @@ print.summary.fastglmm <- function(x,
   if (length(x$weight_power_lines)) cat(x$weight_power_lines, sep = "\n")
   cat("Optimizer evaluations: ", object$n_eval,
       ", converged: ", object$converged, "\n", sep = "")
-  if (object$singular) cat("boundary (singular) fit: see help('isSingular')\n")
+  if (object$singular) cat("boundary (singular) fit: see fit$singular\n")
   footer <- if (identical(.df_method(object), "disabled")) .DF_NOT_COMPUTED else x$footnote
   if (!is.null(footer)) cat(footer, "\n", sep = "")
   # Mirrors Summary.text() (glmm-py/glmm/summary.py) - change together. NROW()
@@ -711,41 +711,14 @@ confint.fastglmm <- function(object, parm, level = 0.95,
 #' compares its `tol` with the relative covariance factor, which is on
 #' another scale, so `tol` is not used here.
 #'
-#' Two packages, one generic name, and neither one may depend on the other.
-#' `isSingular` is lme4's own generic (unlike `fixef`/`ranef`/`VarCorr`
-#' above, it has no shared upstream generic such as nlme's to add a method
-#' to). fastglmm declares its own `isSingular` generic too, so
-#' `isSingular(fit)` on a [fastglmm] fit works even with lme4 not installed
-#' at all.
-#'
-#' Whichever package is attached last wins the bare `isSingular` name in the
-#' search path, so both directions still need to work. When lme4's generic
-#' is the one left in scope, this method also being registered directly on
-#' lme4's generic (by delayed S3 registration - it only activates if and
-#' when lme4 happens to be loaded) is what makes a [fastglmm] fit still
-#' dispatch correctly. When fastglmm's generic is the one left in scope
-#' instead, `isSingular.default` below is what makes a `merMod` fit still
-#' dispatch correctly - by forwarding to lme4's generic **only for a
-#' `merMod` object, and only when the lme4 namespace is already loaded**,
-#' never by loading it: a `merMod` object cannot exist without lme4 already
-#' loaded in the first place, so this never needs to load anything, and this
-#' package still does not depend on lme4 (not even as a Suggests - the one
-#' place lme4 is used live is the hand-run comparison in `tools/`). The
-#' `merMod` check also matters on its own: lme4's S4 default method calls
-#' `UseMethod("isSingular")`, which lands back here for any object that is
-#' neither a `fastglmm` fit nor a `merMod` - forwarding unconditionally
-#' would call lme4's generic again and recurse until the C stack fills up,
-#' so anything else still falls through to the plain error below.
+#' `isSingular` is lme4's generic, and fastglmm has none of its own: this
+#' method is registered on lme4's generic when lme4 is loaded. Without lme4,
+#' read `fit$singular`, the same value.
 #'
 #' @param x a [fastglmm] fit.
 #' @param tol not used; giving it raises a `"fastglmm_argument_ignored"`
 #'   warning.
 #' @param ... unused.
-#' @export
-isSingular <- function(x, ...) UseMethod("isSingular")
-
-#' @rdname isSingular
-#' @export
 #' @exportS3Method lme4::isSingular
 isSingular.fastglmm <- function(x, tol, ...) {
   if (!missing(tol)) {
@@ -756,19 +729,6 @@ isSingular.fastglmm <- function(x, tol, ...) {
       class = .note_class("argument_ignored"), call = NULL))
   }
   x$singular
-}
-
-#' @rdname isSingular
-#' @export
-isSingular.default <- function(x, ...) {
-  if (isNamespaceLoaded("lme4") && inherits(x, "merMod")) {
-    getExportedValue("lme4", "isSingular")(x, ...)
-  } else {
-    stop("isSingular() does not know how to handle an object of class '",
-         class(x)[[1L]], "'. This package's own method handles a fastglmm ",
-         "fit directly; any other class needs its own package loaded ",
-         "first (a merMod fit needs lme4, for example).", call. = FALSE)
-  }
 }
 
 # -- Conditional modes, predictions and simulated responses. ---------------
@@ -788,16 +748,17 @@ nlme::ranef
 #' layer that made it can say which level a number belongs to. Padded slots of a
 #' nested grouping carry no level and are not reported.
 #'
-#' With `condVar = TRUE` (the default) each data frame carries a `postVar`
-#' attribute, as lme4's does: an array of terms x terms x levels holding each
-#' level's conditional covariance of its random effects given the data, at the
-#' fitted parameters. A fit made with `condvar = FALSE` has none, and some
+#' On a fit made with `condvar = TRUE` (see [fastglmm()]) each data frame
+#' carries a `postVar` attribute, as lme4's does: an array of terms x terms x
+#' levels holding each level's conditional covariance of its random effects
+#' given the data, at the fitted parameters. A fit made with
+#' `condvar = FALSE`, the default, has none, and some
 #' layouts form none: a model with random slopes on two or more groupings, a
 #' Gaussian model where the fit cannot pick a first grouping that leaves at most
 #' 500 levels, and no random slope, in the other crossed groupings, one over
 #' the dense size limit (all fitted by the sparse solver), and a GLMM on the
-#' packed layout. There an explicit `condVar = TRUE` is an error, and
-#' the default leaves the attribute off.
+#' packed layout. On all of these an explicit `condVar = TRUE` is an error, and
+#' the default leaves the attribute off without a message.
 #'
 #' Adds a method to `nlme::ranef`, the generic `lme4::ranef` also uses (lme4
 #' adds methods to nlme's generic rather than declaring its own), so a
@@ -806,8 +767,8 @@ nlme::ranef
 #' `library(nlme)`.
 #'
 #' @param object a [fastglmm] fit.
-#' @param condVar `TRUE` (the default) to attach the conditional variances as
-#'   a `postVar` attribute, `FALSE` for the modes alone.
+#' @param condVar `TRUE` (the default) to attach the conditional variances, if
+#'   the fit has them, as a `postVar` attribute, `FALSE` for the modes alone.
 #' @param ... unused.
 #' @return A named `list` of `data.frame`s, empty for a fit with no random
 #'   effects or one that did not converge.
@@ -885,9 +846,10 @@ ranef.fastglmm <- function(object, condVar = TRUE, ...) {
 #' parameters held at their estimates; on a GLMM it uses the fit's
 #' fixed-effect covariance (`wald.se`), where lme4 uses the RX one. On the
 #' response scale it is the delta method's, and the interval is the inverse
-#' link of the link-scale one. A fit with no conditional variances (see
-#' [ranef()][ranef.fastglmm]) has a standard error in `re.form = NA` mode
-#' only. On a robust fit (`$se_type` `"robust"`) the standard error and
+#' link of the link-scale one. On a mixed model, `se.fit` and `future` without
+#' `re.form = NA` need a fit made with `condvar = TRUE`, and are an error on a
+#' fit with no conditional variances (see [ranef()][ranef.fastglmm]). On a
+#' robust fit (`$se_type` `"robust"`) the standard error and
 #' interval are model-based, as on the same fit with `se_type = "model"`,
 #' with a `"fastglmm_predict_se_model_based"` warning: their formula holds
 #' only with the model's covariance. A fit with no estimates (every
@@ -1057,7 +1019,8 @@ simulate.fastglmm <- function(object, nsim = 1, seed = NULL, ...) {
 # The fit's numbers as the native predict, simulate and effect_sizes take
 # them (`parts`).
 .stored_numbers <- function(object) {
-  c(list(beta = as.double(object$beta), vcov = as.double(t(object$vcov)),
+  c(list(beta = as.double(object$beta), aliased = unname(as.logical(object$aliased)),
+         vcov = as.double(t(object$vcov)),
          model_vcov = .model_vcov_arg(object), varcorr = object$varcorr, dispersion = as.double(object$dispersion),
          weight_power = as.double(object$weight_power %||% 1)),
     object$.kernel_parts)
@@ -1070,7 +1033,8 @@ simulate.fastglmm <- function(object, nsim = 1, seed = NULL, ...) {
   .glmm_call("effect_sizes", c(.training_columns(object), list(
     parts = .stored_numbers(object), aliased = unname(as.logical(object$aliased)),
     converged = isTRUE(object$converged), objective = object$objective,
-    objective_nodes = as.integer(object$objective_nodes), null_refit = null_refit)))
+    objective_nodes = as.integer(object$objective_nodes), null_refit = null_refit,
+    max_cores = .max_cores(object$.max_cores %||% -1))))
 }
 
 #' Fitted values

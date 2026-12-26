@@ -126,6 +126,8 @@ pub(super) fn post_pin(
             beta_prof,
             exact_prof,
             cluster_rows,
+            agq_blocks,
+            cores,
             offset,
             solver,
             lower,
@@ -172,7 +174,9 @@ pub(super) fn post_pin(
             beta_rhs,
             beta_prof,
             exact_prof,
-            cluster_rows: cluster_rows.as_ref(),
+            cluster_rows,
+            agq_blocks: agq_blocks.as_deref_mut(),
+            cores,
         };
         let diag = groupings.diagonal_theta();
         // The pin pass at an endpoint (the search's, then the polish's). The
@@ -577,6 +581,11 @@ pub(super) fn post_pin(
                 // search evaluation).
                 final_deviance = reeval!();
             }
+        }
+        // Every path above ends on a re-evaluation at the reported point; the
+        // SE pass and the fitted values read its state off `ws.pirls`.
+        if let Some(b) = agq_blocks {
+            b.export(pirls);
         }
     }
     ws.counters.record_post_pin(searches);

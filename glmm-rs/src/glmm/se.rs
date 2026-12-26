@@ -67,7 +67,7 @@ const AGQ_GD_ASYM_MAX: f64 = 1e-6;
 /// `agq_gradient::covers` accepts.
 ///
 /// Each column costs two PIRLS mode solves at `γ̂ ± h·e_g`
-/// (`agq_gradient::mode_at`, no AGQ node sum: no value is read there), each
+/// (`agq_gradient::mode_gradient`, no AGQ node sum: no value is read there), each
 /// seeded from the fit's own mode (`ws.u_seed`), so every column is a function
 /// of `γ` alone and the result does not depend on evaluation order, and one
 /// gradient assembly on the state each solve leaves. Nothing is held per row
@@ -93,40 +93,28 @@ fn agq_gradient_difference_hessian(
 ) -> DerivStatus {
     let m = ws.n_theta + p;
     let nagq = ws.nagq;
-    let mut gd = match ws.agq_gd.take() {
-        Some(g) if g.matches_shape(p, nagq) => g,
-        _ => Box::new(super::agq_gradient::AgqGd::for_shape(p, nagq)),
-    };
-    gd.idx.ensure(&cluster_ids[..n], ws.groupings.n_primary);
+    // A fit with blocks solves and assembles in them.
+    let mut gd = ws.agq_blocks.is_none().then(|| {
+        let mut gd = match ws.agq_gd.take() {
+            Some(g) if g.matches_shape(p, nagq) => g,
+            _ => Box::new(super::agq_gradient::AgqGd::for_shape(p, nagq)),
+        };
+        gd.idx.ensure(&cluster_ids[..n], ws.groupings.n_primary);
+        gd
+    });
     let saved_tol = ws.fd.pirls_tol_override;
     ws.fd.pirls_tol_override = Some(super::pirls_tol_fd(ws.family));
     let mut gp = vec![0.0; m];
     let mut gm = vec![0.0; m];
-    let mut prm = vec![0.0; m];
     let mut ok = true;
     'cols: for g in 0..m {
         let step = AGQ_GD_STEP_REL * ws.fd.fd_saved[g].abs().max(1.0);
         for (sgn, out) in [(1.0, &mut gp), (-1.0, &mut gm)] {
             ws.params[..m].copy_from_slice(&ws.fd.fd_saved[..m]);
             ws.params[g] += sgn * step;
-            if !super::agq_gradient::mode_at(ws, xd, y, cluster_ids, n) {
-                ok = false;
-                break 'cols;
-            }
-            prm.copy_from_slice(&ws.params[..m]);
-            if !super::agq_gradient::assemble(
-                ws.family,
-                nagq,
-                ws.groupings.n_primary,
-                &ws.pirls,
-                &ws.prior_w,
-                xd,
-                y,
-                &gd.idx,
-                &prm,
-                &mut gd.sc,
-                out,
-            ) || !out.iter().all(|v| v.is_finite())
+            let gd = gd.as_deref_mut();
+            if !super::agq_gradient::mode_gradient(ws, xd, y, cluster_ids, n, gd, out)
+                || !out.iter().all(|v| v.is_finite())
             {
                 ok = false;
                 break 'cols;
@@ -142,7 +130,9 @@ fn agq_gradient_difference_hessian(
         f64::NAN
     };
     ws.fd.pirls_tol_override = saved_tol;
-    ws.agq_gd = Some(gd);
+    if gd.is_some() {
+        ws.agq_gd = gd;
+    }
     if !ok || !f0.is_finite() {
         return DerivStatus::Unsupported;
     }
@@ -238,8 +228,7 @@ pub(crate) fn fd_step(layout: GlmmLayout, k: usize, n_theta: usize, gamma_k: f64
 }
 
 /// One Hessian entry `(i, j)` of an FD grid: diagonal → `fd_second_diff`,
-/// off-diagonal → `fd_mixed_diff`, over `fd_eval`. Shared by both arms of
-/// [`fd_hessian_grid`].
+/// off-diagonal → `fd_mixed_diff`, over `fd_eval`.
 #[allow(clippy::too_many_arguments)]
 fn fd_hess_entry(
     ws: &mut GlmmWorkspace,
@@ -264,74 +253,6 @@ fn fd_hess_entry(
     }
 }
 
-/// The parallel arm of [`fd_hessian_grid`]: the `m(m+1)/2` upper-triangle
-/// cells in one contiguous chunk per rayon thread, each chunk evaluated on ONE
-/// worker workspace built for it (`fd_worker_ws`). Rayon's `map_init` builds a
-/// worker per split job instead, several per thread: on a packed `k = 2,000`
-/// fit 8 workers on a 1-thread pool and 10 on 6 threads, each a full workspace
-/// with its own sparse symbolic analysis and dense `k×k` scratch. Chunking
-/// builds exactly one per thread.
-///
-/// It does not lower the peak: a worker is the fit's whole mutable scratch, so
-/// `t` threads still hold `t` of them at once (measured 2026-10-07, packed
-/// `k = 5,000`: 472 MB serial, 3.07 GB on 6 threads). Every cell is a pure
-/// function of the frozen FD seed (`joint_hessian_cov`'s doc), so how the cells
-/// are split over workers changes no value. A worker that cannot be built (an
-/// allocation failure) gives its cells NaN, which the callers' non-finite
-/// check sends where a non-finite step goes.
-#[cfg(all(feature = "parallel", not(target_arch = "wasm32")))]
-#[allow(clippy::too_many_arguments)]
-fn fd_grid_par(
-    ws_ro: &GlmmWorkspace,
-    m: usize,
-    f0: f64,
-    x: MatRef<f64>,
-    y: &[f64],
-    cluster_ids: &[u32],
-    extra_ids: &[Vec<u32>],
-    n: usize,
-) -> Vec<(usize, usize, f64)> {
-    use super::workspace::fd_worker_ws;
-    use rayon::prelude::*;
-    let structural = ws_ro.groupings.structural_theta();
-    let free = |k: &usize| structural.binary_search(k).is_err();
-    let cells: Vec<(usize, usize)> = (0..m)
-        .filter(free)
-        .flat_map(|i| (i..m).filter(free).map(move |j| (i, j)))
-        .collect();
-    let chunk = cells
-        .len()
-        .div_ceil(rayon::current_num_threads().max(1))
-        .max(1);
-    cells
-        .par_chunks(chunk)
-        .flat_map_iter(|part| {
-            let mut wws = fd_worker_ws(ws_ro, n).ok();
-            part.iter()
-                .map(|&(i, j)| {
-                    let Some(wws) = wws.as_mut() else {
-                        return (i, j, f64::NAN);
-                    };
-                    let h = fd_hess_entry(
-                        wws,
-                        i,
-                        j,
-                        ws_ro.fd.fd_steps[i],
-                        ws_ro.fd.fd_steps[j],
-                        f0,
-                        x,
-                        y,
-                        cluster_ids,
-                        extra_ids,
-                        n,
-                    );
-                    (i, j, h)
-                })
-                .collect::<Vec<_>>()
-        })
-        .collect()
-}
-
 /// Joint (θ,β) FD Hessian of the Laplace deviance on the PACKED-ROW layout,
 /// built into `ws.inference.hess_scratch` (symmetric, `m×m`). Same scheme as the
 /// other layouts' stencil — single-step central differences, no Richardson —
@@ -345,8 +266,7 @@ fn fd_grid_par(
 /// standard error rather than dropping to Rx.
 ///
 /// Every eval here cold-seeds û = 0 (`deviance::laplace_deviance_at`),
-/// so each grid cell is a pure function of `(γ̂, steps, design)` and the
-/// per-thread workspaces reproduce the serial values bit-for-bit.
+/// so each grid cell is a pure function of `(γ̂, steps, design)`.
 ///
 /// A row or column of a θ entry the grouping's terms hold at zero is not
 /// evaluated: [`joint_hessian_cov`] drops it before the factorization.
@@ -373,11 +293,10 @@ fn packed_fd_hessian_cov(
 /// The FD Hessian over the steps in `ws.fd.fd_steps`, into
 /// `ws.inference.hess_scratch` (symmetric, `m×m`): the central value `f0`,
 /// then every upper-triangle cell `(i, j ≥ i)` off the `structural` θ entries
-/// (sorted), row by row, mirrored. Rayon's arm (`fd_grid_par`) when
-/// `ws.parallel_inner`, the serial loop otherwise; every cell is a pure
-/// function of the frozen FD seed, so both give the same values. False on a
-/// non-finite value, which sends the caller to its Rx fallback. Shared by the
-/// packed-row stencil and `joint_hessian_cov_at`'s blocked/structured one.
+/// (sorted), row by row, mirrored. Every cell is a pure function of the frozen
+/// FD seed. False on a non-finite value, which sends the caller to its Rx
+/// fallback. Shared by the packed-row stencil and `joint_hessian_cov_at`'s
+/// blocked/structured one.
 #[allow(clippy::too_many_arguments)]
 fn fd_hessian_grid(
     ws: &mut GlmmWorkspace,
@@ -393,35 +312,17 @@ fn fd_hessian_grid(
     if !f0.is_finite() {
         return false;
     }
-    let use_par = cfg!(all(feature = "parallel", not(target_arch = "wasm32"))) && ws.parallel_inner;
-    if use_par {
-        #[cfg(all(feature = "parallel", not(target_arch = "wasm32")))]
-        {
-            let results = fd_grid_par(ws, m, f0, x, y, cluster_ids, extra_ids, n);
-            // The serial arm bails on the FIRST non-finite eval; here the whole
-            // grid ran first, then we check — same destination (RX fallback),
-            // extra work only on the already-failing path.
-            if results.iter().any(|&(_, _, h)| !h.is_finite()) {
+    let free = |k: &usize| structural.binary_search(k).is_err();
+    for i in (0..m).filter(free) {
+        let hi = ws.fd.fd_steps[i];
+        for j in (i..m).filter(free) {
+            let hj = ws.fd.fd_steps[j];
+            let h = fd_hess_entry(ws, i, j, hi, hj, f0, x, y, cluster_ids, extra_ids, n);
+            if !h.is_finite() {
                 return false;
             }
-            for (i, j, h) in results {
-                ws.inference.hess_scratch[(i, j)] = h;
-                ws.inference.hess_scratch[(j, i)] = h;
-            }
-        }
-    } else {
-        let free = |k: &usize| structural.binary_search(k).is_err();
-        for i in (0..m).filter(free) {
-            let hi = ws.fd.fd_steps[i];
-            for j in (i..m).filter(free) {
-                let hj = ws.fd.fd_steps[j];
-                let h = fd_hess_entry(ws, i, j, hi, hj, f0, x, y, cluster_ids, extra_ids, n);
-                if !h.is_finite() {
-                    return false;
-                }
-                ws.inference.hess_scratch[(i, j)] = h;
-                ws.inference.hess_scratch[(j, i)] = h;
-            }
+            ws.inference.hess_scratch[(i, j)] = h;
+            ws.inference.hess_scratch[(j, i)] = h;
         }
     }
     true
@@ -946,8 +847,10 @@ fn joint_hessian_cov_at(
     // `fit_glmm`'s hoist), so the random-effect slopes never come from `xd`.
     // Both live OUTSIDE the exact/FD branch below: `fallback!()` restores
     // `ws.params` from `fd_saved` and `rx_cov_into` reads `z_buf` on both arms.
+    // The AGQ blocks take `xd`, which every evaluation below reads.
     ws.fd.fd_saved[..m].copy_from_slice(&ws.params[..m]);
     fill_z_f64(&ws.groupings, x, z, &mut ws.z_buf, n);
+    ws.load_agq_blocks(xd, y, n);
 
     // Put û(γ̂) back the way it was found. `u_seed` holds the entry mode (see the
     // seeding block below), and every eval here overwrites `ws.pirls.u` with its own
@@ -955,7 +858,7 @@ fn joint_hessian_cov_at(
     // leftover in place of the fit's mode — and since the seed is read from
     // `ws.pirls.u`, a second `joint_hessian_cov` on the same workspace would anchor on that
     // leftover and return a different (still valid, but different) covariance.
-    // `fd_hessian_parallel_bit_identical_to_serial` calls it exactly twice and is
+    // `fd_hessian_second_pass_is_bit_identical` calls it exactly twice and is
     // what holds this line. Same contract as the `ws.params`/`fd_saved` restore it
     // sits next to: leave the workspace as you found it.
     macro_rules! restore_fd_mode {
@@ -1190,8 +1093,7 @@ fn joint_hessian_cov_at(
             ws.fd.fd_steps[k] = fd_step(ws.layout, k, n_theta, ws.fd.fd_saved[k]);
         }
         // Each grid cell is a pure function of the frozen FD seed (fd_saved, fd_steps,
-        // u_seed) — see `joint_hessian_cov`'s doc comment — so per-thread worker
-        // workspaces compute bit-identical values in any order. Diagonal cells use a
+        // u_seed) — see `joint_hessian_cov`'s doc comment. Diagonal cells use a
         // single-step central second difference (no Richardson — the fixture is
         // step-invariant to ~7 sig figs across h ∈ [1e-4, 1e-1], see the doc comment).
         if !fd_hessian_grid(ws, xd, y, cluster_ids, extra_ids, &structural, m, n) {

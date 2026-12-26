@@ -1,8 +1,7 @@
-//! The formula door's errors. `ParseError`'s four variants and their Display
-//! strings are a fixed contract — the parse test suite matches error
-//! substrings against them, so both change together with `parse.rs`; `Error`
-//! wraps it and adds the materialize-stage (data-dependent) failures. Display
-//! is hand-written, with no `thiserror`.
+//! The formula door's errors. The parse tests match `ParseError`'s variants
+//! and Display strings; change them together with `parse.rs`. `Error` wraps it
+//! and adds the materialize-stage (data-dependent) failures. Display is
+//! hand-written, with no `thiserror`.
 
 use std::fmt;
 
@@ -10,8 +9,8 @@ use crate::ErrorMessage;
 
 /// Parse-stage (data-free) failures, plus the lowering's refusal of a formula
 /// with no response, which needs the data to tell from a response column
-/// named like the parser's placeholder. Variants and Display strings are a
-/// fixed contract (change together with `parse.rs`, which produces them).
+/// named like the parser's placeholder.
+#[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ParseError {
     /// The formula (or its RHS) is empty.
@@ -23,10 +22,6 @@ pub enum ParseError {
     /// slope, a grouping of three or more factors, or a formula with no
     /// response).
     Syntax {
-        /// 0-based position of the offending token in the formula string; 0
-        /// means not located (a real position is always above 0, since a
-        /// response comes first).
-        pos: usize,
         /// Description of what's wrong with the token.
         msg: String,
     },
@@ -45,10 +40,7 @@ impl fmt::Display for ParseError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             ParseError::EmptyFormula => write!(f, "formula is empty"),
-            ParseError::Syntax { pos: 0, msg } => write!(f, "formula syntax error: {msg}"),
-            ParseError::Syntax { pos, msg } => {
-                write!(f, "formula syntax error at position {pos}: {msg}")
-            }
+            ParseError::Syntax { msg } => write!(f, "formula syntax error: {msg}"),
             ParseError::TermRemovalUnsupported => {
                 write!(f, "term removal with '-' is not supported")
             }
@@ -61,6 +53,7 @@ impl fmt::Display for ParseError {
 
 /// Everything `parse`, `materialize`/`lower` or [`fit`](super::fit()) can
 /// reject.
+#[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Error {
     /// A data-free parse failure (see [`ParseError`]).

@@ -3,7 +3,7 @@
 See [`warnings.md`](warnings.md) for every warning and error a fit can raise
 and what to do about it.
 
-## The fit is singular (isSingular is TRUE)
+## The fit is singular
 
 `singular` means a random-effect variance component landed at, or negligibly
 close to, the boundary (zero) — the same condition lme4 flags with
@@ -59,7 +59,7 @@ that always comes with it (exactly one is raised on every non-converged fit):
 
 - **A budget stop on an LMM or GLMM** (`search_limit`): the search used its
   evaluation budget before settling. Coefficients, standard errors, the
-  covariance matrix, dispersion, `tau2` and `varcorr` are all reported at the
+  covariance matrix, dispersion and `varcorr` are all reported at the
   best point the search found. `stddev_se` is NaN, one entry per vech
   element, and `fitted` and the random-effect modes are NaN; a GLMM's `df` is 0 (an LMM's is its usual value, since the
   budget stop does not change how many parameters it counted). Nothing checks

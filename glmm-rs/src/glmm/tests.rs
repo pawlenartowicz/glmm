@@ -477,8 +477,7 @@ fn agq_weighted_aggregated_equals_expanded_plus_saturated_const() {
 /// operands, same per-accumulator summation order (ClusterRowIndex's
 /// ascending-row guarantee). Exact equality — approximate closeness here
 /// would hide a reordering that invalidates the no-golden-revalidation
-/// safety argument. Under `--features parallel` the `Some(idx)` arm is the
-/// rayon cluster loop, so this also proves parallel = serial.
+/// safety argument.
 #[test]
 fn agq_cluster_outer_bit_identical_to_node_outer() {
     let (xf64, y, ids) = glmm_intercept_dataset();
@@ -494,10 +493,9 @@ fn agq_cluster_outer_bit_identical_to_node_outer() {
         ws_a.params[1] = 0.2;
         ws_a.params[2] = 0.8;
         let params = ws_a.params.clone();
-        ws_a.cluster_rows = Some(ClusterRowIndex::build(&ids, ws_a.groupings.n_primary));
+        ws_a.cluster_rows = ClusterRowIndex::build(&ids, ws_a.groupings.n_primary);
 
         let mut ws_b = GlmmWorkspace::for_cluster_spec(2, &cluster, 80, &[], nagq);
-        ws_b.cluster_rows = None;
 
         let da = glmm_agq_deviance(&params, &mut ws_a, xf64.as_ref(), &y, &ids, 80, nagq);
         let db = glmm_agq_deviance(&params, &mut ws_b, xf64.as_ref(), &y, &ids, 80, nagq);
@@ -547,11 +545,9 @@ fn agq_compressed_with_fallback_cluster_outer_matches_node_outer() {
                     ws.params[1] = 0.2;
                     ws.params[2] = 0.8;
                     let params = ws.params.clone();
-                    ws.cluster_rows = if outer {
-                        Some(ClusterRowIndex::build(&ids, ws.groupings.n_primary))
-                    } else {
-                        None
-                    };
+                    if outer {
+                        ws.cluster_rows = ClusterRowIndex::build(&ids, ws.groupings.n_primary);
+                    }
                     glmm_agq_deviance(&params, &mut ws, x.as_ref(), &y, &ids, n, nagq)
                 };
                 let (da, db) = (run(true), run(false));
@@ -677,36 +673,6 @@ fn agq_vec_k1_reduces_to_laplace_q3() {
     let lap = glmm_laplace_deviance(&p, &mut ws, xf64.as_ref(), &y, &ids, &[], n);
     let agq1 = glmm_agq_deviance(&p, &mut ws, xf64.as_ref(), &y, &ids, n, 1);
     assert_exact(&[agq1], &[lap], 1.0, "agq_vec(k=1) q3 vs laplace");
-}
-
-/// Vector AGQ parallel cluster loop ≡ serial bitwise (q=2): disjoint `sum[c]`
-/// writes make the cluster-outer result schedule-independent, and the `None`
-/// (serial) arm builds the same row-index ordering as the prebuilt `Some` arm.
-#[cfg(all(feature = "parallel", not(target_arch = "wasm32")))]
-#[test]
-fn agq_vec_parallel_bit_identical_to_serial_q2() {
-    let (xf64, y, ids) = glmm_slope_noextra_dataset();
-    let n = y.len();
-    let cluster = slope1_spec();
-    for nagq in [3u8, 7, 9] {
-        let mut ws_a = GlmmWorkspace::for_cluster_spec(2, &cluster, n, &[1], nagq);
-        ws_a.params[0] = 0.5;
-        ws_a.params[1] = 0.1;
-        ws_a.params[2] = 0.4;
-        ws_a.params[3] = 0.2;
-        ws_a.params[4] = 0.8;
-        let params = ws_a.params.clone();
-        // Some(idx) ⇒ rayon arm under --features parallel (this test is itself
-        // feature-gated), so `da` is the parallel result.
-        ws_a.cluster_rows = Some(ClusterRowIndex::build(&ids, ws_a.groupings.n_primary));
-
-        let mut ws_b = GlmmWorkspace::for_cluster_spec(2, &cluster, n, &[1], nagq);
-        ws_b.cluster_rows = None; // serial cluster-outer arm (builds a transient index)
-
-        let da = glmm_agq_deviance(&params, &mut ws_a, xf64.as_ref(), &y, &ids, n, nagq);
-        let db = glmm_agq_deviance(&params, &mut ws_b, xf64.as_ref(), &y, &ids, n, nagq);
-        assert_eq!(da.to_bits(), db.to_bits(), "nagq={nagq}");
-    }
 }
 
 /// Vector AGQ k-convergence self-consistency (q=2): the product Gauss–Hermite
@@ -1445,13 +1411,11 @@ fn pinned_crossed_theta_gets_the_exact_hessian() {
     assert_no_se(&[hess_exact_tt], &[hess_fd_tt], "crossed hessian diagonal");
 }
 
-/// Run `joint_hessian_cov` twice on the same converged workspace — serial
-/// (`parallel_inner = false`) then parallel (`= true`) — and assert every returned
-/// covariance entry, θ-block SE, and `FdHessianStatus` is BITWISE equal. `.to_bits()`
-/// comparison so a NaN (RX-fallback θ SE) matches a NaN. A mismatch means a
-/// per-thread worker workspace (`fd_worker_ws`) missed a field the deviance reads.
-#[cfg(all(feature = "parallel", not(target_arch = "wasm32")))]
-fn assert_fd_hessian_serial_eq_parallel(
+/// Run `joint_hessian_cov` twice on the same converged workspace and assert
+/// every returned covariance entry, θ-block SE and `FdHessianStatus` is equal
+/// bit for bit. `.to_bits()` comparison so a NaN (RX-fallback θ SE) matches a
+/// NaN.
+fn assert_fd_hessian_repeats(
     ws: &mut GlmmWorkspace,
     x: faer::MatRef<f64>,
     y: &[f64],
@@ -1460,58 +1424,35 @@ fn assert_fd_hessian_serial_eq_parallel(
     p: usize,
     n: usize,
 ) {
-    let mut cov_s = Mat::<f64>::zeros(p, p);
-    ws.parallel_inner = false;
-    let st_s = joint_hessian_cov(ws, x, x.subcols(0, 0), y, ids, extra_ids, p, n, &mut cov_s);
-    let tse_s = theta_se(ws);
-
-    let mut cov_p = Mat::<f64>::zeros(p, p);
-    ws.parallel_inner = true;
-    let st_p = joint_hessian_cov(ws, x, x.subcols(0, 0), y, ids, extra_ids, p, n, &mut cov_p);
-    let tse_p = theta_se(ws);
-
-    assert_eq!(st_s, st_p, "FdHessianStatus differs serial vs parallel");
-    assert_eq!(
-        st_s,
-        FdHessianStatus::Ok,
-        "the stencil must run, not fall back"
-    );
-    for i in 0..p {
-        for j in 0..p {
-            assert_eq!(
-                cov_s[(i, j)].to_bits(),
-                cov_p[(i, j)].to_bits(),
-                "cov[{i}][{j}] not bit-identical: serial {} parallel {}",
-                cov_s[(i, j)],
-                cov_p[(i, j)]
-            );
-        }
-    }
-    assert_eq!(tse_s.len(), tse_p.len());
-    for (k, (&a, &b)) in tse_s.iter().zip(tse_p.iter()).enumerate() {
+    let mut run = || {
+        let mut cov = Mat::<f64>::zeros(p, p);
+        let st = joint_hessian_cov(ws, x, x.subcols(0, 0), y, ids, extra_ids, p, n, &mut cov);
         assert_eq!(
-            a.to_bits(),
-            b.to_bits(),
-            "theta_se[{k}] not bit-identical: {a} vs {b}"
+            st,
+            FdHessianStatus::Ok,
+            "the stencil must run, not fall back"
         );
-    }
+        let mut bits = Vec::new();
+        for i in 0..p {
+            for j in 0..p {
+                bits.push(cov[(i, j)].to_bits());
+            }
+        }
+        bits.extend(theta_se(ws).iter().map(|v| v.to_bits()));
+        bits
+    };
+    assert_eq!(run(), run(), "the second pass moved the covariance");
 }
 
-/// The parallel FD-Hessian grid must reproduce the serial one BITWISE on the
-/// no-extras blocked path, the packed-row path and the structured crossed path. Every grid cell is a
-/// pure function of the frozen (fd_saved, fd_steps, u_seed) seed, so per-thread
-/// workspaces change nothing — a mismatch is an `fd_worker_ws` field-liveness bug,
-/// not floating-point noise.
+/// An FD Hessian pass leaves the workspace as it found it (`params` and the
+/// mode `û` its stencil is seeded from), so a second pass gives the same bits:
+/// on the no-extras blocked path, the packed-row path and the structured
+/// crossed path.
 ///
-/// Runs the FD arm explicitly (`force_fd_hessian`): both fixtures here take an
-/// exact Hessian otherwise, which has no rayon in it and is bit-identical by
-/// construction. The grid's order-independence is still a live property on the
-/// cells that keep a stencil — a packed-row fit the assembled pass declined,
-/// and a cell both exact rungs declined — and that is what this test stands in
-/// for.
-#[cfg(all(feature = "parallel", not(target_arch = "wasm32")))]
+/// Runs the FD arm explicitly (`force_fd_hessian`): the fixtures here take an
+/// exact Hessian otherwise.
 #[test]
-fn fd_hessian_parallel_bit_identical_to_serial() {
+fn fd_hessian_second_pass_is_bit_identical() {
     // Case A: no-extras (1|grp) fixture — the blocked FD path.
     {
         let fx = load_hessian_fixture();
@@ -1549,7 +1490,7 @@ fn fd_hessian_parallel_bit_identical_to_serial() {
         );
         assert!(fit.converged, "no-extras fixture must converge");
         ws.fd.force_fd_hessian = true;
-        assert_fd_hessian_serial_eq_parallel(&mut ws, xf64.as_ref(), &y, &ids, &[], p, n);
+        assert_fd_hessian_repeats(&mut ws, xf64.as_ref(), &y, &ids, &[], p, n);
     }
     // Case C: the same fixture on the forced packed-row layout — the packed
     // stencil is the one a declined assembled pass falls back to.
@@ -1591,10 +1532,9 @@ fn fd_hessian_parallel_bit_identical_to_serial() {
         assert!(fit.converged, "packed fixture must converge");
         assert_eq!(ws.layout, GlmmLayout::Packed);
         ws.fd.force_fd_hessian = true;
-        assert_fd_hessian_serial_eq_parallel(&mut ws, xf64.as_ref(), &y, &ids, &[], p, n);
+        assert_fd_hessian_repeats(&mut ws, xf64.as_ref(), &y, &ids, &[], p, n);
     }
-    // Case B: structured crossed (grouseticks INDEX primary + BROOD, LOCATION) —
-    // exercises the per-thread StructuredSchur rebuild in `fd_worker_ws`.
+    // Case B: structured crossed (grouseticks INDEX primary + BROOD, LOCATION).
     {
         let (model, ids, x, y, n, p) = grouseticks_3crossed_fixture();
         let mut ws = GlmmWorkspace::for_cluster_spec(p, &model, n, &[], 1);
@@ -1623,15 +1563,7 @@ fn fd_hessian_parallel_bit_identical_to_serial() {
             "grouseticks structured fixture must converge"
         );
         ws.fd.force_fd_hessian = true;
-        assert_fd_hessian_serial_eq_parallel(
-            &mut ws,
-            x.as_ref(),
-            &y,
-            &ids.primary,
-            &ids.extra,
-            p,
-            n,
-        );
+        assert_fd_hessian_repeats(&mut ws, x.as_ref(), &y, &ids.primary, &ids.extra, p, n);
     }
 }
 
@@ -6260,6 +6192,10 @@ fn fixture_with_nagq_sized(
     if matches!(family, Family::NegativeBinomial { .. }) {
         ws.nb_theta = 4.0;
     }
+    // Vector AGQ reads the index a fit's start builds.
+    if nagq > 1 && ws.groupings.primary_q >= 2 {
+        ws.cluster_rows.ensure(&ids, ws.groupings.n_primary);
+    }
     (ws, xf64, y, ids, p, n)
 }
 
@@ -7910,9 +7846,9 @@ fn agq_dual_hessian_matches_central_fd() {
 /// evaluation is the generic loop's (compressed route included). Per
 /// `AGQ_GATE_CELLS` cell, at 10 draws and a 1e-12 PIRLS tolerance on both
 /// sides, the two agree to round-off; the FD gate above sees the tiles only
-/// through the no-SE band. The cluster-outer arm of `scalar_sums` runs only in
-/// a `parallel` build with `parallel_inner` set, so it is not reached here: its
-/// owner is `agq_cluster_outer_bit_identical_to_node_outer`.
+/// through the no-SE band. The fast side is the node-outer arm of
+/// `scalar_sums`; `agq_cluster_outer_bit_identical_to_node_outer` owns the
+/// cluster-outer one.
 #[test]
 fn agq_fast_route_value_matches_the_generic_dual_route() {
     for &(family, shape, nagq) in AGQ_GATE_CELLS {
@@ -10874,6 +10810,59 @@ fn gradient_route_handles_quasi_separation() {
         f.converged || f.gradient_search_fallback || !b.converged,
         "the routed fit failed where BOBYQA converged, with no Note"
     );
+}
+
+/// On one core an AGQ evaluation by blocks (1200 rows in 40 interleaved
+/// clusters) allocates nothing after the workspace's first fit, on the scalar
+/// and on the vector kernel.
+/// Run: `RAYON_NUM_THREADS=1 cargo test -p glmm --features alloc-tests agq_block_evaluations_allocate_nothing -- --ignored --test-threads=1`
+#[cfg(feature = "alloc-tests")]
+#[test]
+#[ignore]
+fn agq_block_evaluations_allocate_nothing() {
+    let _serial = crate::test_support::alloc_test_guard();
+    let (n, nc) = (1200, 40);
+    let mut st = 3u64;
+    let ids: Vec<u32> = (0..n as u32).map(|i| i % nc).collect();
+    let mut x = Mat::<f64>::from_fn(n, 2, |_, _| 1.0);
+    for i in 0..n {
+        x[(i, 1)] = lcg(&mut st);
+    }
+    let y: Vec<f64> = (0..n)
+        .map(|i| f64::from(lcg(&mut st) < 0.5 * x[(i, 1)] + 0.4 * f64::from(ids[i] % 3) - 0.4))
+        .collect();
+    for (mut cluster, slopes) in [
+        (slope1_spec(), &[1usize][..]),
+        (
+            SizedSpec {
+                spec: logit_intercept_spec(),
+                ..slope1_spec()
+            },
+            &[],
+        ),
+    ] {
+        cluster.n_primary = nc as usize;
+        let mut ws = GlmmWorkspace::for_cluster_spec(2, &cluster, n, slopes, 5);
+        let _ = gate_fit(&mut ws, x.as_ref(), &y, &ids, &[], None, &[0.0; 2], n);
+        assert!(ws.agq_blocks.is_some());
+        let mut counters = crate::counters::EvalCounters::new();
+        let prof = dhat::Profiler::builder().testing().build();
+        for _ in 0..20 {
+            let dev = super::deviance::laplace_deviance_at(
+                &mut ws,
+                x.as_ref(),
+                &y,
+                &ids,
+                &[],
+                n,
+                &mut counters,
+            );
+            assert!(dev.is_finite());
+        }
+        let stats = dhat::HeapStats::get();
+        drop(prof);
+        assert_eq!(stats.total_blocks, 0, "{} slopes", slopes.len());
+    }
 }
 
 /// The second and third routed fits on a reused workspace allocate the same

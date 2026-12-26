@@ -31,11 +31,11 @@ use crate::spec::Family;
 /// sort+dedup because a row can repeat across a cluster's crossed columns; here a row
 /// belongs to exactly one cluster, so no duplicates are possible.
 ///
-/// Wired into [`agq_deviance`]'s `cluster_rows` parameter: `fit_glmm` builds it
-/// in a `parallel` build when `FitOptions::parallel_inner` is set, and in a
-/// serial build for vector AGQ (`q_p ≥ 2`, no extra groupings).
-/// Built ONCE per fit in `fit_glmm` (`cluster_ids` doesn't change across BOBYQA
-/// evals), not once per eval.
+/// The AGQ kernels' `cluster_rows` parameter: [`agq_deviance_vec`] needs a built
+/// index, [`agq_deviance`] picks its loop order by whether it is empty. A fit
+/// builds it for vector AGQ (`q_p ≥ 2`, no extra groupings), and an AGQ fit by
+/// blocks (`agq_blocks`) one per block: once, not once per eval (`cluster_ids`
+/// doesn't change). The default is empty.
 #[derive(Default)]
 pub(crate) struct ClusterRowIndex {
     /// Length `s+1`.
@@ -98,6 +98,11 @@ impl ClusterRowIndex {
             self.ptr[c] = self.ptr[c - 1];
         }
         self.ptr[0] = 0;
+    }
+
+    /// Whether no index has been built.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.ptr.is_empty()
     }
 
     /// Cluster `c`'s row indices, ascending original-row order.
@@ -359,7 +364,8 @@ pub(crate) fn agq_deviance<T: Scalar>(
     nagq: u8,
     pirls_tol_override: Option<f64>,
     n: usize,
-    cluster_rows: Option<&ClusterRowIndex>,
+    // An empty index runs the node loop node-outer, a built one cluster-outer.
+    cluster_rows: &ClusterRowIndex,
     // Per-row linear-predictor offset (`Data::offset`), forwarded to the
     // inner `pirls_solve_blocked` call; the node loop below reads it back off
     // the `eta_fixed` that fill leaves, so nothing else here changes. `None` ⇒
@@ -367,6 +373,7 @@ pub(crate) fn agq_deviance<T: Scalar>(
     offset: Option<&[f64]>,
     counters: &mut crate::counters::EvalCounters,
 ) -> T {
+    let cluster_rows = (!cluster_rows.is_empty()).then_some(cluster_rows);
     // β length p is `beta.len()` (the Fixed-mode buffer the caller filled) — the
     // blocked PIRLS derives p from it, so no separate `p` param is threaded here.
     let n_theta = groupings.n_theta();
@@ -375,7 +382,7 @@ pub(crate) fn agq_deviance<T: Scalar>(
     // caller's Fixed-mode buffer = params[n_theta..]; leaves prob = g⁻¹ at the mode,
     // a_blocks[c] = √A_c). AGQ is always β-fixed, so pass `BetaStep::Fixed` explicitly.
     // This solve (and its seed, set by the caller `laplace_deviance_at`) is
-    // mirrored by `agq_gradient::mode_at`; change together.
+    // mirrored by `agq_gradient::mode_gradient`; change together.
     crate::lmm::primary_lambda(&params[..n_theta], groupings.primary_q, &mut scratch.lam);
     // `weighted` threads through to PIRLS so the converged mode ũ_c and curvature
     // A_c fold in the prior weights: `pirls_solve_blocked`'s μ/W pass is
@@ -422,8 +429,7 @@ pub(crate) fn agq_deviance<T: Scalar>(
         agq_slow,
         ..
     } = scratch;
-    // Read-only from here; shared borrows also let rayon's `par_iter_mut`
-    // closure below capture them (`&mut [T]` is not `Sync`).
+    // Read-only from here.
     let (u, eta_fixed, a_blocks, a_excess): (&[T], &[T], &[T], &[T]) =
         (u, eta_fixed, a_blocks, a_excess);
     let lambda = lam[0]; // scalar Λ_p (q_p == 1, gated)
@@ -609,8 +615,6 @@ pub(crate) fn agq_deviance<T: Scalar>(
             // cache-hot per cluster instead of k full n-sweeps.
             Some(idx) => {
                 let eta_reach_ro: &[T] = eta_reach;
-                // Per-cluster closure: reads shared slices, writes only its own sum slot —
-                // deterministic under any thread schedule, so parallel == serial bitwise.
                 let per_cluster = |c: usize, sum_c: &mut T| {
                     if fast(c, eta_reach_ro[c]) {
                         *sum_c = compressed(c);
@@ -637,20 +641,11 @@ pub(crate) fn agq_deviance<T: Scalar>(
                     }
                     *sum_c = acc_sum;
                 };
-                #[cfg(all(feature = "parallel", not(target_arch = "wasm32")))]
-                {
-                    use rayon::prelude::*;
-                    sum[..s]
-                        .par_iter_mut()
-                        .enumerate()
-                        .for_each(|(c, sc)| per_cluster(c, sc));
-                }
-                #[cfg(not(all(feature = "parallel", not(target_arch = "wasm32"))))]
                 for (c, sc) in sum[..s].iter_mut().enumerate() {
                     per_cluster(c, sc);
                 }
             }
-            // Node-outer: taken when no `ClusterRowIndex` is handed in, on the
+            // Node-outer: taken when the `ClusterRowIndex` is empty, on the
             // `f64` families without row terms (binomial cloglog, Gamma
             // inverse).
             None => {
@@ -731,7 +726,7 @@ pub(crate) fn agq_deviance<T: Scalar>(
 /// argument stays above −1. At `k=1` the single node is `z=0, W=√π^q`,
 /// so `x = 0`, the bracket is 0 and what remains is `−2ℓ_c(ũ_c)+log|A_c|` — the
 /// Laplace term. The k=1≡Laplace reduction is asserted `rel<1e-12` for q=2 and q=3 in
-/// `glmm::tests`; serial≡parallel and k-convergence self-consistency likewise.
+/// `glmm::tests`; k-convergence self-consistency likewise.
 ///
 /// **Oracle.** Validated against **GLMMadaptive** (`mixed_model(nAGQ=k)`) — lme4
 /// `glmer` refuses `nAGQ>1` for vector REs, so it covers only the scalar rungs.
@@ -754,7 +749,7 @@ pub(crate) fn agq_deviance_vec<T: Scalar>(
     nagq: u8,
     pirls_tol_override: Option<f64>,
     n: usize,
-    cluster_rows: Option<&ClusterRowIndex>,
+    cluster_rows: &ClusterRowIndex,
     // Per-row linear-predictor offset (`Data::offset`), forwarded to the
     // inner `pirls_solve_blocked` call — the node loop below reads it back off
     // the `eta_fixed` that fill leaves. `None` ⇒ no offset.
@@ -876,28 +871,34 @@ pub(crate) fn agq_deviance_vec<T: Scalar>(
             T::as_f64s(node_tbl),
         ) {
             if let Some(sum_f) = T::as_f64s_mut(sum) {
-                // A handed-in index runs the clusters on rayon, the transient one
-                // serially, as the generic loop below does.
-                let parallel = cluster_rows.is_some();
-                let owned;
-                let idx = match cluster_rows {
-                    Some(idx) => idx,
-                    None => {
-                        owned = ClusterRowIndex::build(cluster_ids, s);
-                        &owned
-                    }
-                };
                 super::agq_fast::vector_sums(
-                    kind, family, nb_theta, y, prior_w, z_buf, q, n, eta_f, prob_f, ef_f, u_f,
-                    ab_f, ex_f, lam_f, nodes, tbl_f, agq_rows, sum_f, idx, parallel,
+                    kind,
+                    family,
+                    nb_theta,
+                    y,
+                    prior_w,
+                    z_buf,
+                    q,
+                    n,
+                    eta_f,
+                    prob_f,
+                    ef_f,
+                    u_f,
+                    ab_f,
+                    ex_f,
+                    lam_f,
+                    nodes,
+                    tbl_f,
+                    agq_rows,
+                    sum_f,
+                    cluster_rows,
                 );
                 done = true;
             }
         }
     }
 
-    // Shared read-only reborrows for the parallel closure (rayon needs Sync
-    // captures; `&mut [T]` isn't Sync). The per-cluster body only reads these.
+    // The per-cluster body only reads these.
     let lam_ro: &[T] = lam;
     let eta_fixed_ro: &[T] = eta_fixed;
     let u_ro: &[T] = u;
@@ -905,10 +906,9 @@ pub(crate) fn agq_deviance_vec<T: Scalar>(
     let a_excess_ro: &[T] = a_excess;
     let ctr_ro: &[T] = ctr;
     let node_tbl_ro: &[T] = node_tbl;
-    // Per-cluster integral: reads shared slices, writes only its own `sum` slot —
-    // deterministic under any thread schedule ⇒ parallel == serial bitwise.
-    let per_cluster = |idx: &ClusterRowIndex, c: usize, sum_c: &mut T| {
-        let rows = idx.cluster_rows(c);
+    // Cluster `c`'s node sum.
+    let per_cluster = |c: usize, sum_c: &mut T| {
+        let rows = cluster_rows.cluster_rows(c);
         let lblk = &a_blocks_ro[c * q * q..c * q * q + q * q]; // L_c (row-major lower)
         let bblk = &a_excess_ro[c * q * q..c * q * q + q * q]; // B_c (row-major lower)
         let ubase = c * q;
@@ -957,38 +957,8 @@ pub(crate) fn agq_deviance_vec<T: Scalar>(
         *sum_c = acc_sum;
     };
     if !done {
-        match cluster_rows {
-            // Prebuilt CSR (`fit_glmm` builds it once per fit: in a `parallel` build
-            // when `parallel_inner` is set, in a serial build always; a derivative
-            // scratch hands in its own): rayon-parallel under the feature, serial
-            // otherwise. Cluster-outer either way.
-            Some(idx) => {
-                #[cfg(all(feature = "parallel", not(target_arch = "wasm32")))]
-                {
-                    use rayon::prelude::*;
-                    sum[..s]
-                        .par_iter_mut()
-                        .enumerate()
-                        .for_each(|(c, sc)| per_cluster(idx, c, sc));
-                }
-                #[cfg(not(all(feature = "parallel", not(target_arch = "wasm32"))))]
-                for (c, sc) in sum[..s].iter_mut().enumerate() {
-                    per_cluster(idx, c, sc);
-                }
-            }
-            // Fallback with no prebuilt CSR (FD-Hessian workers, a `parallel` build
-            // with `parallel_inner` off).
-            // The vector kernel is cluster-outer only (no node-outer variant: at
-            // 49–729 nodes/cluster it is the sole sensible shape), so build a
-            // transient index here — O(n), negligible against the k^q·n node sweeps.
-            // Same `build` ⇒ same ascending-row ordering as the `Some` arm, so the
-            // result is bit-identical.
-            None => {
-                let idx = ClusterRowIndex::build(cluster_ids, s);
-                for (c, sc) in sum[..s].iter_mut().enumerate() {
-                    per_cluster(&idx, c, sc);
-                }
-            }
+        for (c, sc) in sum[..s].iter_mut().enumerate() {
+            per_cluster(c, sc);
         }
     }
 
@@ -1045,6 +1015,9 @@ pub(crate) fn glmm_agq_deviance(
     for v in ws.pirls.u.iter_mut() {
         *v = 0.0; // self-contained PIRLS seed (mode is point-determined; seed only shifts iterates)
     }
+    if ws.groupings.primary_q >= 2 {
+        ws.cluster_rows.ensure(cluster_ids, ws.groupings.n_primary);
+    }
     let family = ws.family;
     let nb_theta = ws.nb_theta;
     let weighted = ws.weighted;
@@ -1089,7 +1062,7 @@ pub(crate) fn glmm_agq_deviance(
         nagq,
         None,
         n,
-        cluster_rows.as_ref(),
+        cluster_rows,
         offset,
         &mut crate::counters::EvalCounters::new(),
     )

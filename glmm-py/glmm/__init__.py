@@ -31,6 +31,7 @@ and the warning categories the diagnostics channel raises (`DiagnosticWarning`, 
 """
 
 import math
+import numbers
 import os
 import random
 import re
@@ -788,7 +789,6 @@ class Fit:
     beta: np.ndarray  # (p,) fixed-effect estimates
     se: np.ndarray  # (p,) standard errors; NaN where unavailable
     vcov: np.ndarray  # (p, p) full Cov(beta-hat); se is sqrt of its diagonal
-    tau2: np.ndarray  # legacy per-element RE variances (q=1 only) — prefer varcorr
     varcorr: list  # per grouping, in formula order (lme4 sorts by decreasing level count): vech-packed (column-major lower-tri) RE covariance; NaN where the fit has no estimate
     stddev_se: np.ndarray  # SE of each RE stddev at its diagonal slot of the theta layout (not beta-aligned); NaN off the diagonal and where unavailable
     # Everything the solver reports about the fit itself, mirroring the Rust
@@ -901,10 +901,10 @@ class Fit:
     #   postvar ndarray    -- (len(levels), len(terms), len(terms)): each
     #                         level's conditional covariance of its random
     #                         effects given the data, lme4's
-    #                         `ranef(condVar = TRUE)` "postVar"; None on a fit
-    #                         made with condvar=False and on one whose layout
-    #                         forms none (random slopes on two or more
-    #                         groupings, the sparse route, the packed GLMM)
+    #                         `ranef(condVar = TRUE)` "postVar"; None unless
+    #                         the fit was made with condvar=True, and on one
+    #                         whose layout forms none (random slopes on two or
+    #                         more groupings, the sparse route, the packed GLMM)
     #   condsd  ndarray    -- (len(levels), len(terms)): the conditional
     #                         standard deviations, the square roots of the
     #                         diagonal of `postvar`; None where it is
@@ -1040,7 +1040,10 @@ class Fit:
     # ("condvar", "condvar_x", float64 bytes, and "condvar_cross", a dict or
     # None), "re_group_levels" (the observed level count per grouping, for the
     # summary), and on a fit made with `anova_test="auto"` "lrt_call", the rest
-    # of the call `_lrt_tables` repeats. None on a fit pickled before them.
+    # of the call `_lrt_tables` repeats. "max_cores" is the argument as given:
+    # a refit works out its cores again, by the limits of the process it runs in
+    # (absent on a fit pickled before it, which reads -1). None on a fit pickled
+    # before them.
     # Mirrors the R port's `.kernel_parts` - change together.
     _kernel_parts: dict | None = field(default=None, repr=False)
     # The power the fit put on `weights` (row i has variance sigma^2 *
@@ -1093,6 +1096,12 @@ class Fit:
     # together; `contrast_test` tests these parameters. None on every other
     # fit. Mirrors the R port's `object$survey` - change together.
     survey: dict | None = None
+    # `max_cores` as the number of cores it came to on this machine, after the
+    # limit of OMP_NUM_THREADS, and the cores the fit used: at most one per
+    # block of clusters, and 1 on every fit without adaptive quadrature. A fit
+    # pickled before them reads 1.
+    cores_allowed: int = 1
+    cores_used: int = 1
 
     @property
     def converged(self):
@@ -1419,8 +1428,10 @@ class Fit:
         The standard error is lme4's (`predict(se.fit = TRUE)`), with the
         variance parameters held at their estimates; on a GLMM it uses the
         fit's fixed-effect covariance (`wald_se`), where lme4 uses the RX one.
-        A fit whose random effects route to the sparse solver forms no
-        conditional variances, so a conditional standard error there raises.
+        On a mixed model, `se_fit` and `future` without `re_form="NA"` need a
+        fit made with `condvar=True`; without it they raise. A fit whose
+        random effects route to the sparse solver forms no conditional
+        variances, so there they raise too.
         On a robust fit (`se_type` "robust") the standard error and interval
         are model-based, as on the same fit with `se_type="model"`, with a
         `PredictSeModelBasedWarning`: their formula holds only with the
@@ -1591,6 +1602,7 @@ class Fit:
                 "objective": self.objective,
                 "objective_nodes": int(self.objective_nodes),
                 "null_refit": null_refit,
+                "max_cores": _max_cores(self._kept().get("max_cores", -1)),
             },
         )
 
@@ -1618,12 +1630,15 @@ class Fit:
                 "condvar": False,
                 "reml": None,
                 "anova_test": "auto" if self.term_test_auto["test"] == "lrt" else "LRT",
+                "max_cores": _max_cores(self._kernel_parts.get("max_cores", -1)),
                 "row_index": self._kernel_parts["row_index"],
                 "row_base": 0,
             },
         )
-        self.term_table_type3_lrt = _lrt_result(r["term_table_type3_lrt"])
+        # Type III last: it marks the tables as made, and another thread may read
+        # the fit between the two lines.
         self.term_table_type2_lrt = _lrt_result(r["term_table_type2_lrt"])
+        self.term_table_type3_lrt = _lrt_result(r["term_table_type3_lrt"])
 
     def _robust_args(self):
         """`model_vcov` and `robust` as the native `contrast_test` and `pairwise`
@@ -1727,6 +1742,7 @@ class Fit:
         p = len(self.beta)
         return {
             "beta": [float(v) for v in self.beta],
+            "aliased": [bool(a) for a in self.aliased],
             "vcov": np.asarray(self.vcov, dtype=float).reshape(p, p).tolist(),
             "model_vcov": self._model_vcov_arg(),
             "varcorr": [[float(v) for v in b] for b in self.varcorr],
@@ -1842,6 +1858,24 @@ def _check_call(formula):
     # together.
     if re.search(r"(?<![\w.])\.(?![\w.])", formula):
         raise ValueError("'.' is not supported by the formula parser; list the columns explicitly")
+
+
+def _max_cores(given):
+    """`max_cores=` as the native call takes it: -1 lowered to OMP_NUM_THREADS
+    when that is set, any other number as given. Of a list such as "4,2" the
+    first number counts, and a value that is not a whole number of at least 1
+    counts as not set: the variable belongs to other software, so it never
+    stops a fit."""
+    if not isinstance(given, numbers.Real):
+        raise ValueError(  # noqa: TRY004 - every bad value gives the same error
+            "max_cores must be -1 (every available core) or a whole number of at least 1, "
+            f"got {given!r}"
+        )
+    if given != -1:
+        return given
+    first = os.environ.get("OMP_NUM_THREADS", "").partition(",")[0].strip()
+    # A number of more than nine digits is no limit on any machine.
+    return int(first) if re.fullmatch("0*[1-9][0-9]{0,8}", first) else -1
 
 
 def _prepare_columns(
@@ -2218,7 +2252,6 @@ def _fit_from_native(r, formula, store, kept):
         beta=np.asarray(r["beta"], dtype=float),
         se=np.asarray(r["se"], dtype=float),
         vcov=np.asarray(r["vcov"], dtype=float),
-        tau2=np.asarray(r["tau2"], dtype=float),
         varcorr=r["varcorr"],
         stddev_se=np.asarray(r["stddev_se"], dtype=float),
         diagnostics={
@@ -2234,6 +2267,8 @@ def _fit_from_native(r, formula, store, kept):
         re_groups=list(zip(r["re_group_names"], r["re_group_terms"], strict=True)),
         re_term_index=r["re_term_index"],
         n_eval=r["n_eval"],
+        cores_allowed=r["cores_allowed"],
+        cores_used=r["cores_used"],
         n_grad=r["n_grad"],
         outer_stop=r["outer_stop"],
         outer_decrement=r["outer_decrement"],
@@ -2333,7 +2368,7 @@ def fit(
     nagq=None,
     warm_start=None,
     satterthwaite=True,
-    condvar=True,
+    condvar=False,
     reml=None,
     anova_test="auto",
     weight_power=None,
@@ -2341,6 +2376,7 @@ def fit(
     survey_weights=None,
     conditional_weights=False,
     survey_scaling="none",
+    max_cores=-1,
 ):
     """Fit `formula` against `data`'s columns and return a `Fit`.
 
@@ -2396,7 +2432,7 @@ def fit(
         `Fit.df_method` is "disabled". OLS and the Gamma and inverse-Gaussian
         GLMs keep their residual df whatever it says.
     condvar: compute the conditional variances of the random effects (default
-        True), which `postvar` and `condsd` in `Fit.ranef_blocks` and a
+        False), which `postvar` and `condsd` in `Fit.ranef_blocks` and a
         conditional `predict` with standard errors or future bounds read.
         False skips them, which saves up to about the time of the fit itself
         on a crossed model with many levels: `postvar` and `condsd` are then
@@ -2496,6 +2532,15 @@ def fit(
         the level-1 weights are scaled; the weights of level 2 and above are
         used as given. Stata's `mixed` calls these `pwscale(size)` and
         `pwscale(effective)`. Any value but "none" needs `survey_weights`.
+    max_cores: the most cores a fit by adaptive quadrature (`Fit.nagq` above
+        1, not a survey fit) may use; every other fit uses one. The results are
+        the same on any number of cores. -1 (default): every core this process may use, or the
+        number in the environment variable OMP_NUM_THREADS when that is
+        smaller. A whole number of at least 1: that many, or the available
+        cores when they are fewer, whatever OMP_NUM_THREADS says. Anything
+        else raises ValueError. `Fit.cores_allowed` reports the number and
+        `Fit.cores_used` the cores the fit used. The refits of `glmm.anova`,
+        `Fit.r2` and `Fit.icc` use the same argument.
 
     A categorical column's level order is honored: the first level is the
     treatment-contrast base, so `pd.Categorical(x, categories=[…])` fits against
@@ -2531,6 +2576,7 @@ def fit(
         "offset": offset.tobytes() if offset is not None else None,
         "survey_levels": None if survey is None else [w.tobytes() for w in survey],
         "row_index": row_index,
+        "max_cores": max_cores,
     }
     r = _native.call(
         "fit",
@@ -2560,6 +2606,7 @@ def fit(
             "anova_test": "Wald" if anova_test == "auto" else anova_test,
             "weight_power": weight_power,
             "se_type": se_type,
+            "max_cores": _max_cores(max_cores),
             "row_index": row_index,
             "row_base": 0,
         },

@@ -26,10 +26,11 @@ semver guarantees. The `orchestrate` feature exposes the typed fit
 orchestration the Python and R packages are built on (the family/link string
 vocabulary, the formula-and-data lowering, and the flattened result both
 ports publish), also with no semver guarantees: its shape follows the ports'
-needs. The `parallel` feature (experimental, no semver guarantee) enables in-fit
-parallelism via rayon — the AGQ cluster loop and the FD-Hessian SE grid —
-gated at runtime by `FitOptions::parallel_inner`; both the feature and the
-flag must be on for any thread to spawn, and it's a no-op on wasm32.
+needs. The `parallel` feature (experimental, no semver guarantee) lets an
+adaptive-quadrature fit (`nagq > 1`) of more than 256 rows run on several
+cores through rayon. `FitOptions::max_cores` sets how many: the default `None`
+uses the caller's rayon pool, `Some(1)` starts no thread. Every other fit runs
+on one core, and the feature does nothing on wasm32.
 
 ## Python
 
@@ -39,6 +40,8 @@ pip install glmm
 
 Requires Python 3.10+. The only runtime dependency is NumPy — no
 BLAS/LAPACK system dependency.
+
+The package is built with the `parallel` feature: `max_cores` in `glmm.fit` and `glmm.compare` sets how many cores an adaptive-quadrature fit may use. See [`many-fits.md`](many-fits.md) for running many fits at once.
 
 ## R
 
@@ -54,6 +57,8 @@ From a checkout — needs Rust (`cargo` and `rustc >= 1.85` on the `PATH`):
 # in GLMM/glmm-r/
 install.packages(".", repos = NULL, type = "source")
 ```
+
+The package is built with the `parallel` feature: `max_cores` in `fastglmm()` and `compare()` sets how many cores an adaptive-quadrature fit may use. See [`many-fits.md`](many-fits.md) for running many fits at once.
 
 The Rust surface lives in the repo's `glmm-r` crate (`glmm-r/rust`);
 `glmm-r/src/rust` is a thin staticlib re-export the R build drives. Path

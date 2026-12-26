@@ -341,64 +341,6 @@ fn nonconverged_view<'a>(
     }
 }
 
-/// Relative pivot floor for rank-deficiency detection. A column is
-/// aliased when its Cholesky Schur pivot drops below `ALIAS_EPS · G_dd` (its OWN
-/// Gram diagonal) — i.e. its residual norm, after projecting onto the retained
-/// earlier columns, falls below `sqrt(ALIAS_EPS)` of its own original norm.
-/// Per-column ⇒ scale-invariant (a small-magnitude independent column is not
-/// wrongly dropped just because another column is large). `1e-14 = (1e-7)²`
-/// mirrors lme4/R's `dqrdc2`, which drops at `1e-7` relative to the column norm;
-/// the pivot is a squared quantity, so the eps is squared. (Distinct from OLS's
-/// `1e-12` guard, which is on the L-diagonal = √pivot scale — a different basis.)
-pub(crate) const ALIAS_EPS: f64 = 1e-14;
-
-/// Order-preserving rank reveal: which columns of `X` are linearly dependent on
-/// EARLIER columns, from the lower triangle of the Gram `G = XᵀX` (`p×p`).
-/// Left-to-right (natural order, NO pivoting-by-norm) so the dropped set matches
-/// lme4/R's `dqrdc2`: the later column of a collinear group is aliased, the
-/// earlier retained. A column's Schur pivot (`G_dd − Σ_{j<d, retained} L_dj²`)
-/// below `eps · G_dd` — its OWN Gram diagonal, so the test is scale-invariant and
-/// matches dqrdc2's per-column-norm tolerance — marks it aliased; its `L` column
-/// stays zero, so it contributes nothing to later pivots. Returns a length-`p`
-/// mask (`true` = aliased/drop). `p` tiny ⇒ the `O(p³)` factor is negligible.
-pub(crate) fn aliased_columns(gram: MatRef<'_, f64>, p: usize, eps: f64) -> Vec<bool> {
-    aliased_factor(gram, p, eps).0
-}
-
-/// [`aliased_columns`]' mask with the factor it is decided on: `l` is the
-/// row-major `p × p` lower triangle, with row `d` of an aliased column `d`
-/// holding its entries against the retained columns before it and its own
-/// column left zero.
-pub(crate) fn aliased_factor(gram: MatRef<'_, f64>, p: usize, eps: f64) -> (Vec<bool>, Vec<f64>) {
-    let mut l = vec![0.0f64; p * p]; // row-major lower-tri factor of the retained block
-    let mut aliased = vec![false; p];
-    for d in 0..p {
-        let g_dd = gram[(d, d)];
-        let mut piv = g_dd;
-        for j in 0..d {
-            if !aliased[j] {
-                piv -= l[d * p + j] * l[d * p + j];
-            }
-        }
-        if piv <= eps * g_dd {
-            aliased[d] = true; // L column d left zero → invisible to later pivots
-            continue;
-        }
-        let ljj = piv.sqrt();
-        l[d * p + d] = ljj;
-        for i in (d + 1)..p {
-            let mut s = gram[(i, d)]; // lower triangle: i ≥ d
-            for j in 0..d {
-                if !aliased[j] {
-                    s -= l[i * p + j] * l[d * p + j];
-                }
-            }
-            l[i * p + d] = s / ljj;
-        }
-    }
-    (aliased, l)
-}
-
 /// Ill-conditioning DETECTION floor for the OLS and GLM routes, on the
 /// **weighted** Gram `X'WX` (`x_eff = √w·x`, and the converged IRLS `X'WX` for
 /// GLM). Below it the coefficients are barely identified and the diagnostics
@@ -409,9 +351,10 @@ pub(crate) fn aliased_factor(gram: MatRef<'_, f64>, p: usize, eps: f64) -> (Vec<
 /// `1e-15 / pivot` closely — at pivot 7.0e-14 the law predicts 1.4e-2 and 1.3e-2
 /// was measured — so `1e-12` is where β̂ has about three significant digits left.
 ///
-/// The weighted-vs-raw distinction is load-bearing: [`aliased_columns`] tests
-/// the RAW `x`, and a design that is full-rank unweighted can be near-singular
-/// once weighted, so this measurement must not inherit that verdict.
+/// The weighted-vs-raw distinction is load-bearing: the alias gate
+/// (`fit::detect_aliased`) tests the RAW `x`, and a design that is full-rank
+/// unweighted can be near-singular once weighted, so this measurement must not
+/// inherit that verdict.
 ///
 /// No SOLVER path reads it: the kernels record the raw pivot and the comparison
 /// happens once per route, in `OlsFitView::diagnostics` / `GlmFitView::diagnostics`,
@@ -422,17 +365,15 @@ pub(crate) const PIVOT_MIN: f64 = 1e-12;
 /// block, lower-triangular): the minimum over columns of the Schur pivot divided
 /// by that column's OWN Gram diagonal, plus the column that attains it.
 ///
-/// This is the statistic [`aliased_columns`] already tests per column, read
-/// straight off the factor instead of re-derived from the Gram. For an
-/// unpivoted Cholesky in natural column order the two quantities are literally
-/// entries of `L`:
+/// The statistic is read straight off the factor instead of re-derived from the
+/// Gram. For an unpivoted Cholesky in natural column order the two quantities
+/// are literally entries of `L`:
 ///
 /// > pivot_d = L_dd²  and  G_dd = Σ_{k ≤ d} L_dk²
 ///
 /// (the second is row `d` of `L·Lᵀ` on its diagonal), so the ratio needs no
-/// scratch matrix and no re-factorization — `O(p²)` and allocation-free, which
-/// is why the guards can run it on every fit where `aliased_columns`'s
-/// Gram form would allocate per fit.
+/// scratch matrix and no re-factorization: `O(p²)` and allocation-free, cheap
+/// enough for the guards to run on every fit.
 ///
 /// Scale-invariant because each column is compared against its own norm:
 /// rescaling one column of `X` scales pivot and diagonal together and leaves the

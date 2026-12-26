@@ -3,7 +3,7 @@ name = "validation"
 # Lockstep with the crate: must equal glmm-rs/Cargo.toml [package] version.
 # grid/engines/glmm.rs stamps CARGO_PKG_VERSION into each result record's
 # engine_version, and that macro reads THIS manifest, not glmm's.
-version = "0.10.0"
+version = "0.11.0"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
@@ -40,9 +40,9 @@ loop_advanced = ["glmm/loop_advanced"]
 # carry wall time with the counter fields null. Speed runs turn it on.
 os_counters = ["dep:libc"]
 
-# No `parallel` passthrough: every example here fits serial. The one that wants
-# inner parallelism, campaigns/speed-campaign/agq_par_probe.rs, asks for it on the
-# dependency directly (`--features glmm/parallel`, see its header).
+# `glmm-bind` turns on glmm's `parallel` feature in every build of this package,
+# so the drivers that time a fit or measure its memory set `max_cores` to one
+# core. `campaigns/speed-campaign/agq_par_probe.rs` compares one core with four.
 
 [dev-dependencies]
 serde      = { version = "1", features = ["derive"] }
@@ -73,7 +73,7 @@ path = "campaigns/speed-campaign/fit.rs"
 name = "memory_fit"
 path = "tools/memory/memory_fit.rs"
 
-# AGQ parallel_inner probe (see its header).
+# AGQ max_cores probe (see its header).
 [[example]]
 name = "agq_par_probe"
 path = "campaigns/speed-campaign/agq_par_probe.rs"

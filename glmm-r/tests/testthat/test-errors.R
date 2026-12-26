@@ -553,7 +553,8 @@ test_that("predict() names a newdata row, and a fit's own row through the rows i
   d <- data.frame(p = sample(1:3, 40, TRUE) / 4, x = rnorm(40), g = factor(rep(1:8, 5)))
   d$x[1] <- NA
   w <- rep(4, 40); w[6] <- 4.5
-  m <- suppressWarnings(fastglmm(p ~ x + (1 | g), d, family = binomial(), weights = w))
+  m <- suppressWarnings(fastglmm(p ~ x + (1 | g), d, family = binomial(), weights = w,
+                                 condvar = TRUE))
   # Row 6 of d is the fit's fifth row (0-based 4).
   expect_error(predict(m, future = TRUE), "whole trial counts as weights (row 6)", fixed = TRUE)
   expect_error(simulate(m, seed = 1), "(row 6 has 4.5)", fixed = TRUE)

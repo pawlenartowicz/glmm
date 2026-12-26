@@ -190,6 +190,7 @@ fn simulate_survey_refused() {
     let f = fit(true);
     let keep = [
         "beta",
+        "aliased",
         "vcov",
         "varcorr",
         "ranef",

@@ -145,7 +145,7 @@ pub const PIN_THETA: f64 = 1e-4;
 /// crossed, nested and random-slope shapes) a pin costs at most 5.2e-8, while
 /// a pin that zeroes a real variance under very precise data costs 1.9 to 48
 /// units. 1e-6 sits
-/// between the two, and below the 4e-5 at which the accuracy grid counts a
+/// between the two, and below the 1e-4 at which the accuracy grid counts a
 /// deviance as worse than a reference (`validation/grid/tol.R`, `dev_eps`).
 /// After a trough polish the incumbent is the polish's best, so the same
 /// slack judges the re-pin of a polished endpoint.

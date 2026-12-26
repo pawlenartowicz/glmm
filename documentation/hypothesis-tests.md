@@ -618,7 +618,7 @@ The likelihood-ratio statistic is `T = max(0, 2(ℓ₁ − ℓ₀))`, with 1 the
 model and 0 the smaller (whatever the argument order), as lme4 floors it.
 `Δnpar` is the difference of the parameter counts (`npar`, the AIC count).
 
-- **A raw value below zero** beyond round-off (`8e-5`) means the larger fit
+- **A raw value below zero** beyond round-off (`2e-4`) means the larger fit
   did not reach its optimum. The statistic is still 0, and a note says so and
   shows the raw value.
 - **A dropped component at exactly zero.** When the random parts alone differ
@@ -963,7 +963,9 @@ The comparison surface lives in `glmm::formula::anova` (feature `formula`):
 &formula::Model, &CompareOptions)` (two models from `formula::fit`),
 `compare_stored(&anova::Model, &anova::Model, &CompareOptions)` (two fits kept
 as plain numbers; with feature `orchestrate`, which the ports build with), and
-`term_tests(&formula::Model, &TermTestOptions)` (the per-term table). They return `Comparison` (with
+`term_tests(&formula::Model, &TermTestOptions)` (the per-term table).
+`CompareOptions::default()` asks for `DEFAULT_NSIM` draws from `DEFAULT_SEED`, the
+ports' defaults; set its fields to change them. The functions return `Comparison` (with
 `ComparisonTest::{Lr(LrTest), Linear(LinearTest)}`) and `TermTable`, whose
 statistics and references are the `glmm::inference` types `LrTest`,
 `LinearTest`, `Reference` and `Objective`. `Fit::nobs` and `Fit::objective`

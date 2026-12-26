@@ -9,7 +9,7 @@ use crate::fit::{agq_shape, theta_width, AgqRefusal, AGQ_EXTRA_GROUPINGS};
 use crate::formula::anova::{
     auto_choice, compare_stored, linear_note_line, nesting, term_tests_cached, CompareError,
     CompareOptions, Comparison, Differs, FixedRow, Model, Nesting, RefitCache, SsType, TermTable,
-    TermTest, TermTestOptions, TestChoice, WeightPowerMismatch,
+    TermTest, TermTestOptions, TestChoice, WeightPowerMismatch, DEFAULT_NSIM, DEFAULT_SEED,
 };
 use crate::formula::{label_ranef, lower, parse, Lowered, ReGroupInfo, Table};
 use crate::inference::contrast::{ContrastError, NoDfReason};
@@ -396,9 +396,6 @@ pub struct FitResult {
     /// Full p×p fixed-effect covariance (`crate::Fit::vcov`) — the off-diagonals
     /// `se` alone cannot carry, which any hand-built Wald contrast needs.
     pub vcov: Vec<Vec<f64>>,
-    /// Per-element variance components `θ_k²·σ̂²`, copied from the fit and laid
-    /// out like `varcorr`: the ports' `tau2`.
-    pub tau2: Vec<f64>,
     /// One vech-packed lower-triangular covariance block per grouping,
     /// declaration order (column-major: `(0,0),(1,0),…,(q-1,q-1)`); the same
     /// values [`crate::Fit::varcorr()`] gives as `q × q`.
@@ -429,6 +426,8 @@ pub struct FitResult {
     /// BFGS decrement at the search's endpoint
     /// (`crate::Diagnostics::outer_decrement`).
     pub outer_decrement: f64,
+    /// How many cores the fit used (`crate::Diagnostics::cores_used`).
+    pub cores_used: usize,
     /// Minimized optimizer criterion (`crate::Fit::deviance`) — carries that
     /// field's not-comparable-across-models caveat.
     pub deviance: f64,
@@ -1090,16 +1089,6 @@ fn survey_design_refusal(lowered: &Lowered) -> Result<(), PortError> {
     constant_within(&lowered.ids, &chain, levels).map_err(refuse)
 }
 
-/// The default seed of the exact restricted likelihood-ratio test in a
-/// comparison ([`run_compare`], and the ports' `anova(m0, m1)`): the same call
-/// gives the same p-value on every run and in both ports, whatever the caller's
-/// own random state. Any fixed value serves.
-pub const DEFAULT_SEED: u64 = 20_261_008;
-
-/// The default number of draws of the exact test's simulated null, RLRsim's
-/// default (Monte Carlo standard error about 2.2e-3 at p = 0.05).
-pub const DEFAULT_NSIM: usize = 10_000;
-
 /// The largest `nsim` [`compare_options`] and [`simulate`](super::simulate) accept: 10⁶ draws,
 /// a hundred times the default. The null keeps every draw in memory (16 bytes each), and the
 /// time grows linearly with the draws and the group count.
@@ -1533,7 +1522,6 @@ pub(super) fn flatten(
         beta: fit.beta,
         se: fit.se,
         vcov,
-        tau2: fit.tau2,
         varcorr: fit.varcorr,
         stddev_se: fit.stddev_se,
         aliased: diagnostics.aliased,
@@ -1544,6 +1532,7 @@ pub(super) fn flatten(
         n_grad: diagnostics.n_grad,
         outer_stop: diagnostics.outer_stop.map(outer_stop_name),
         outer_decrement: diagnostics.outer_decrement,
+        cores_used: diagnostics.cores_used,
         deviance: fit.deviance,
         singular: diagnostics.singular,
         names: lowered.col_names,

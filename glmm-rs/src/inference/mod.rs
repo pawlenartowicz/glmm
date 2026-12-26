@@ -7,17 +7,18 @@
 //! methods return, and they are covered by the crate's semver promise.
 
 pub(crate) mod contest;
-pub mod contrast;
+pub(crate) mod contrast;
 pub(crate) mod cr2;
 pub(crate) mod effect_size;
 pub(crate) mod evd;
 pub(crate) mod lr;
-pub mod profile;
+pub(crate) mod profile;
 mod reference;
 pub(crate) mod rlrt;
 pub(crate) mod tails;
 pub(crate) mod wald;
 
+pub use contrast::{ContrastError, ContrastF, ContrastNote, ContrastT, NoDfReason};
 pub use effect_size::{Icc, R2};
 pub use lr::{LrNote, LrTest};
 pub use profile::{ProfileError, ProfileInterval, ProfileIntervals, ProfileNote, ProfileParam};

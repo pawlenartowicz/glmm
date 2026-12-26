@@ -150,8 +150,7 @@ reference engine can be matched exactly.
 **What.** Every failure mode has a defined, deterministic output instead of a
 warning or an exception:
 
-- Rank-deficient X: aliased columns detected in R's `dqrdc2` order, dropped,
-  the reduced model fit, `NaN` returned exactly where lme4 puts `NA`.
+- Rank-deficient X: aliased columns detected in R's `dqrdc2` order, dropped, the reduced model fit, `NaN` returned where lme4 puts `NA`. The one difference: next to an intercept, glmm keeps a predictor far from zero that lme4 drops ([`coming-from-lme4.md`](coming-from-lme4.md)).
 - Ill-conditioned but not redundant X: fitted as-is — real β̂/SE, no column
   dropped — with an `IllConditioned` note on `Diagnostics::notes` naming the
   worst-conditioned column. Large standard errors carry the honest signal that

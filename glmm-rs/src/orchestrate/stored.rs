@@ -3,6 +3,7 @@
 //! `profile_intervals`.
 
 use std::collections::HashMap;
+use std::num::NonZeroUsize;
 
 use faer::dyn_stack::{MemBuffer, MemStack};
 use faer::linalg::svd::{svd, svd_scratch, ComputeSvdVectors};
@@ -964,9 +965,9 @@ pub fn pairwise_confint(
 
 /// The numbers of one fit that [`predict`](super::predict), [`simulate`](super::simulate) and
 /// [`effect_sizes`] read, as a port stored them from its [`FitResult`](super::FitResult):
-/// `beta`, `vcov`, `model_vcov`, `varcorr`, `ranef`, `ranef_levels`,
-/// `condvar`, `condvar_x`, `condvar_cross` and `dispersion` as that result
-/// holds them.
+/// `beta`, `aliased`, `vcov`, `model_vcov`, `varcorr`, `ranef`,
+/// `ranef_levels`, `condvar`, `condvar_x`, `condvar_cross` and `dispersion` as
+/// that result holds them.
 /// A port may store `beta` with NA in place of an aliased coefficient's NaN;
 /// both are NaN here, and contribute zero, unless every coefficient is NaN
 /// (see [`predict`](super::predict)).
@@ -974,6 +975,10 @@ pub fn pairwise_confint(
 pub struct StoredParts {
     /// [`FitResult::beta`](super::FitResult::beta).
     pub beta: Vec<f64>,
+    /// [`FitResult::aliased`](super::FitResult::aliased): the columns the fit
+    /// dropped, from which [`predict`](super::predict) finds the rows it
+    /// cannot estimate.
+    pub aliased: Vec<bool>,
     /// [`FitResult::vcov`](super::FitResult::vcov).
     pub vcov: Vec<Vec<f64>>,
     /// [`FitResult::model_vcov`](super::FitResult::model_vcov): when not empty (a robust fit), what
@@ -1045,7 +1050,8 @@ impl StoredParts {
 /// On a converged Poisson or negative binomial model with random effects the
 /// values need a refit of the null model. `null_refit = false` returns
 /// `Ok(None)` there instead of refitting, so a port's `summary()` shows the
-/// values only where they cost no refit.
+/// values only where they cost no refit. `max_cores` is the refit's
+/// [`FitOptions::max_cores`].
 ///
 /// # Errors
 ///
@@ -1067,6 +1073,7 @@ pub fn effect_sizes(
     objective: Objective,
     survey: bool,
     null_refit: bool,
+    max_cores: Option<NonZeroUsize>,
 ) -> Result<Option<EffectSizes>, String> {
     let lowered = relower(
         formula,
@@ -1102,6 +1109,7 @@ pub fn effect_sizes(
         objective,
         &lowered.data(),
         lowered.spec(),
+        max_cores,
     ) {
         Ok(parts) => parts,
         Err(FitError::Unsupported(_)) => VarianceParts::NAN,

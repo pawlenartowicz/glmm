@@ -16,6 +16,7 @@ use crate::consts::{
     NB_THETA_LO,
 };
 use crate::inference::Objective;
+use crate::linalg::axpy;
 use crate::lmm::Criterion;
 use crate::spec::{remap_slopes, set_term_slopes};
 use crate::standardize::ColumnScaling;
@@ -144,6 +145,8 @@ pub struct FitDiagnostics {
     /// decrease left; the certificate accepts an endpoint below 1e-8. NaN on
     /// every fit that ran no gradient search.
     pub outer_decrement: f64,
+    /// How many cores the fit used ([`crate::Diagnostics::cores_used`]).
+    pub cores_used: usize,
     /// LMM and GLMM: a θ entry of a fit with an endpoint ended on the upper
     /// limit of its search box — see [`crate::Note::VarianceAtLimit`].
     /// `false` on OLS and GLM routes.
@@ -238,6 +241,7 @@ impl FitDiagnostics {
             n_grad: 0,
             outer_stop: None,
             outer_decrement: f64::NAN,
+            cores_used: 1,
             theta_at_limit: false,
             nb_shape_at_limit: false,
             dispersion_at_limit: false,
@@ -323,6 +327,7 @@ pub(super) fn materialize_diagnostics(
         n_grad: d.n_grad as usize,
         outer_stop: d.outer_stop,
         outer_decrement: d.outer_decrement,
+        cores_used: d.cores_used,
     }
 }
 
@@ -1637,83 +1642,335 @@ pub(crate) fn tail_fill(sized: &SizedSpec, primary: &[u32], extra: &[&[u32]]) ->
     sum / (sized.n_primary as f64 * e * (e + 1.0) / 2.0)
 }
 
-/// Lower-tri Gram `G = XᵀX` (from row-major X) → `aliased_columns` mask. `p` is
-/// tiny, so the extra `O(N·p²)` reduction for the drop decision is negligible
-/// (the reduced fit recomputes its own suff stats).
+/// A column of X is aliased when the 2-norm of what is left of it after
+/// projecting on the kept columns before it is at most this share of its
+/// reference norm: the norm of the column minus its mean when the column comes
+/// after the intercept, the norm of the column itself otherwise. The value and
+/// the comparison with the column's own norm are those of R's `dqrdc2`.
 ///
-/// Each column enters the Gram divided by the power of two at its largest
-/// `|xᵢⱼ|` (`2^⌊log₂ maxᵢ|xᵢⱼ|⌋`). The test is per column and homogeneous of
-/// degree two in a column's scale on both sides, and a power-of-two factor
-/// is exact, so this changes no verdict on a design whose Gram is finite; it
-/// keeps `Σxᵢⱼ²` finite past `|x| ≈ 1.3e154`, where the raw Gram's
-/// diagonal overflows to `∞` and `∞ ≤ ε·∞` marks the column aliased.
-pub(crate) fn detect_aliased(x: &[f64], n: usize, p: usize) -> Vec<bool> {
-    let (gram, _) = scaled_gram(x, n, p);
-    crate::ols::aliased_columns(gram.as_ref(), p, crate::ols::ALIAS_EPS)
+/// The squared ratio is the Schur-pivot ratio of the unweighted `XᵀX`, so
+/// 1e-7 here is 1e-14 there. `ols::PIVOT_MIN` flags that same ratio on the
+/// weighted Gram, where the fit goes on and only reports it.
+const ALIAS_TOL: f64 = 1e-7;
+
+/// A column after the intercept is a copy of it when the norm of the column
+/// minus its mean is at most this share of the column's norm: that spread is
+/// rounding. Measured for n from 10 to 1e6: 0 for exact constants, up to 2e-16
+/// for shares that sum to 1, up to 1.8e-15 for `(x + 1) - x` with `x` about
+/// 1,000. A predictor with a spread of 1 around 1e10 is at 7e-11.
+const ALIAS_COPY_TOL: f64 = 1e-12;
+
+/// A column after the intercept is shifted by its mean when its centred norm
+/// is at most this much of its norm. A 0/1 column gets there only when nearly
+/// all its rows are 1, so no column with many zeros loses them.
+const ALIAS_SHIFT: f64 = 1e-2;
+
+/// Which columns of `x` (row-major `n × p`) depend on earlier ones, and an
+/// orthonormal basis of the null space of `x`: `k × p` row-major, one row per
+/// aliased column in column order, empty when there is none.
+///
+/// The columns are judged left to right without pivoting, as `dqrdc2` does, so
+/// of a dependent set the later column is aliased. The intercept is the first
+/// column whose entries are all exactly 1.0, the rule of
+/// [`ColumnScaling::compute`]; an intercept that is itself aliased still
+/// changes the reference norm of the columns after it. See [`ALIAS_TOL`] and
+/// [`ALIAS_COPY_TOL`] for the two tests and [`alias_scan`] for the method.
+pub(super) fn alias_check(x: &[f64], n: usize, p: usize) -> (Vec<bool>, Vec<f64>) {
+    let (aliased, vectors) = alias_scan(x, n, p, None, ALIAS_SHIFT);
+    (aliased, orthonormal(vectors, p))
 }
 
-/// The lower triangle of [`detect_aliased`]'s Gram, with the per-column
-/// factors `inv` it scaled the columns by: Gram column `a` is `x_a·inv[a]`.
-fn scaled_gram(x: &[f64], n: usize, p: usize) -> (Mat<f64>, Vec<f64>) {
-    let mut inv = vec![1.0f64; p];
-    for (a, r) in inv.iter_mut().enumerate() {
-        let m = (0..n).fold(0.0f64, |m, i| m.max(x[i * p + a].abs()));
-        if m > 0.0 && m.is_finite() {
-            *r = 2f64.powi(-(m.log2().floor() as i32).clamp(-1022, 1023));
+/// The mask of [`alias_check`] alone.
+pub(crate) fn detect_aliased(x: &[f64], n: usize, p: usize) -> Vec<bool> {
+    alias_scan(x, n, p, None, ALIAS_SHIFT).0
+}
+
+/// The null-space basis of [`alias_check`] for the verdicts `aliased` of a
+/// stored fit on `x`, which can differ from the ones [`alias_check`] gives.
+#[cfg(feature = "orchestrate")]
+pub(crate) fn null_basis(x: &[f64], n: usize, p: usize, aliased: &[bool]) -> Vec<f64> {
+    orthonormal(alias_scan(x, n, p, Some(aliased), ALIAS_SHIFT).1, p)
+}
+
+/// The rows of `v` (`k × p`, linearly independent) orthonormalized in order
+/// by modified Gram–Schmidt.
+fn orthonormal(mut v: Vec<f64>, p: usize) -> Vec<f64> {
+    for k in 0..v.len() / p.max(1) {
+        let (done, rest) = v.split_at_mut(k * p);
+        let row = &mut rest[..p];
+        // The entries take the inverse scale of a column of X, so their
+        // squares can overflow.
+        let big = row.iter().fold(0.0f64, |m, a| m.max(a.abs()));
+        row.iter_mut().for_each(|a| *a /= big);
+        for prev in done.chunks_exact(p) {
+            let c = dot(prev, row);
+            axpy(-c, prev, row);
+        }
+        let norm = dot(row, row).sqrt();
+        row.iter_mut().for_each(|a| *a /= norm);
+    }
+    v
+}
+
+/// `aᵀb`, in eight partial sums so that it vectorizes.
+fn dot(a: &[f64], b: &[f64]) -> f64 {
+    let (ca, cb) = (a.chunks_exact(8), b.chunks_exact(8));
+    let tail: f64 = ca
+        .remainder()
+        .iter()
+        .zip(cb.remainder())
+        .map(|(u, v)| u * v)
+        .sum();
+    let mut s = [0.0f64; 8];
+    for (u, v) in ca.zip(cb) {
+        for k in 0..8 {
+            s[k] += u[k] * v[k];
         }
     }
-    let mut gram = Mat::<f64>::zeros(p, p);
-    for i in 0..n {
+    s.iter().sum::<f64>() + tail
+}
+
+/// The residual, scaled to norm 1, of a column that [`alias_scan`] settled on
+/// Z and kept.
+#[derive(Clone)]
+struct UnitResidual {
+    q: Vec<f64>,
+    /// Its coefficients on the columns of Z up to that one.
+    coef: Vec<f64>,
+    /// The summed norms of its terms.
+    terms: f64,
+}
+
+/// The verdicts of [`alias_check`] and, per aliased column, one unnormalized
+/// null vector of `x` (`k × p` row-major). With `given`, the verdicts are
+/// `given` and only the vectors are computed.
+///
+/// The work is on `z_a = x_a·inv[a] − shift[a]`. `inv[a]` is the power of two
+/// at the column's largest entry: exact, and the squares of the columns stay
+/// finite and above zero up to the ends of the f64 range. `shift[a]` is the
+/// mean of a column after the intercept whose centred norm is at most `cut` of
+/// its norm ([`ALIAS_SHIFT`]); the intercept spans the shift, so no verdict
+/// changes, and `zᵀz` keeps the digits that the mean would take. An intercept
+/// that is aliased with a residual above [`ALIAS_COPY_TOL`] does not span it,
+/// and the scan starts again with only the copies of the intercept shifted.
+///
+/// `ZᵀZ` and its Cholesky factor `L` give the squared residual of a column
+/// with an error that can reach `(n + p)·ε/2` times the square of the summed
+/// norms of its terms, so they decide only the columns whose squared residual
+/// is 256 times a bound of that error. Any other column is settled on Z
+/// itself: its residual is computed on the columns and its norm compared. That
+/// projection uses `L` for the columns decided on `ZᵀZ` and the stored unit
+/// residual of each column that was settled and kept. A pivot of `L` is good to
+/// 1/256, so the second pass leaves little of what the first one missed.
+///
+/// On columns that depend on each other through several nearly dependent steps
+/// the verdict can still differ from the one of a full orthogonalization.
+fn alias_scan(
+    x: &[f64],
+    n: usize,
+    p: usize,
+    given: Option<&[bool]>,
+    cut: f64,
+) -> (Vec<bool>, Vec<f64>) {
+    if n == 0 || p == 0 {
+        return (vec![false; p], Vec::new());
+    }
+    let x = &x[..n * p];
+    let mut inv = vec![0.0f64; p];
+    for row in x.chunks_exact(p) {
+        for (m, v) in inv.iter_mut().zip(row) {
+            let v = v.abs();
+            if v > *m {
+                *m = v;
+            }
+        }
+    }
+    for m in &mut inv {
+        *m = if *m > 0.0 && m.is_finite() {
+            2f64.powi(-(m.log2().floor() as i32).clamp(-1022, 1023))
+        } else {
+            1.0
+        };
+    }
+    // Sums around the first row, so a constant column has spread exactly 0.
+    let first: Vec<f64> = x[..p].iter().zip(&inv).map(|(v, r)| v * r).collect();
+    let (mut s1, mut s2) = (vec![0.0f64; p], vec![0.0f64; p]);
+    for row in x.chunks_exact(p) {
+        for k in 0..p {
+            let t = row[k] * inv[k] - first[k];
+            s1[k] += t;
+            s2[k] += t * t;
+        }
+    }
+    let intercept = (0..p).find(|&k| x[k] == 1.0 && s2[k] == 0.0);
+    let mut reference = vec![0.0f64; p];
+    let mut shift = vec![0.0f64; p];
+    // A column of zeros or a copy of the intercept, with no part outside it.
+    let mut flat = vec![false; p];
+    for d in 0..p {
+        let m = s1[d] / n as f64;
+        let mean = first[d] + m;
+        let centred = (s2[d] - s1[d] * m).max(0.0).sqrt();
+        let norm = (centred * centred + n as f64 * mean * mean).sqrt();
+        let after = intercept.is_some_and(|i| d > i);
+        reference[d] = if after { centred } else { norm };
+        flat[d] = norm == 0.0 || (after && centred <= ALIAS_COPY_TOL * norm);
+        if after && centred <= cut * norm {
+            shift[d] = mean;
+        }
+    }
+
+    let z_row = |row: &[f64], z: &mut [f64]| {
+        for k in 0..p {
+            z[k] = row[k] * inv[k] - shift[k];
+        }
+    };
+    let mut z = vec![0.0f64; p];
+    let mut gram = vec![0.0f64; p * p];
+    for row in x.chunks_exact(p) {
+        z_row(row, &mut z);
         for a in 0..p {
-            // x is finite here, so a zero adds only ±0.0.
-            if x[i * p + a] == 0.0 {
+            if z[a] != 0.0 {
+                axpy(z[a], &z[..=a], &mut gram[a * p..=a * p + a]);
+            }
+        }
+    }
+    // The nonzeros of Z by column, copied when the first column needs them.
+    let mut columns: Option<Vec<(Vec<usize>, Vec<f64>)>> = None;
+    let by_column = || {
+        let mut z = vec![0.0f64; p];
+        let mut cols = vec![(Vec::new(), Vec::new()); p];
+        for (i, row) in x.chunks_exact(p).enumerate() {
+            z_row(row, &mut z);
+            for ((at, val), &v) in cols.iter_mut().zip(&z) {
+                if v != 0.0 {
+                    at.push(i);
+                    val.push(v);
+                }
+            }
+        }
+        cols
+    };
+    let col_dot = |(at, val): &(Vec<usize>, Vec<f64>), r: &[f64]| -> f64 {
+        at.iter().zip(val).map(|(&i, v)| v * r[i]).sum()
+    };
+    let col_axpy = |a: f64, (at, val): &(Vec<usize>, Vec<f64>), r: &mut [f64]| {
+        for (&i, v) in at.iter().zip(val) {
+            r[i] += a * v;
+        }
+    };
+
+    // Row-major lower triangle over the columns `used`. The pivot of a
+    // `settled` column is the norm of its residual on Z.
+    let mut l = vec![0.0f64; p * p];
+    let mut used = vec![false; p];
+    let mut settled: Vec<Option<UnitResidual>> = vec![None; p];
+    // The rounding error of a squared residual is below this times the square
+    // of the summed norms of the terms it is made of. It grows with `n`, not
+    // `√n`: the equal products of a column with few distinct values are all
+    // rounded the same way.
+    let rounding = f64::EPSILON * (n as f64 + 4.0 * (p as f64 + (n as f64).sqrt()));
+    let mut aliased = vec![false; p];
+    let mut vectors = Vec::new();
+    let mut c = vec![0.0f64; p];
+    let mut coef = vec![0.0f64; p];
+    for d in 0..p {
+        coef[..d].fill(0.0);
+        let mut dependent = flat[d];
+        if !dependent {
+            let (done, rest) = l.split_at_mut(d * p);
+            let ld = &mut rest[..p];
+            for j in 0..d {
+                if used[j] {
+                    let lj = &done[j * p..=j * p + j];
+                    ld[j] = (gram[d * p + j] - dot(&ld[..j], &lj[..j])) / lj[j];
+                }
+            }
+            let left = gram[d * p + d] - dot(&ld[..d], &ld[..d]);
+            c[..d].copy_from_slice(&ld[..d]);
+            let mut size = gram[d * p + d].sqrt();
+            for j in (0..d).rev() {
+                if let Some(s) = &settled[j] {
+                    size += c[j].abs() * s.terms;
+                } else if used[j] {
+                    let t = c[j] / done[j * p + j];
+                    axpy(-t, &done[j * p..j * p + j], &mut c[..j]);
+                    size += t.abs() * gram[j * p + j].sqrt();
+                }
+            }
+            let limit = ALIAS_TOL * reference[d];
+            if left > 2.0 * limit * limit + 256.0 * rounding * size * size
+                && !given.is_some_and(|g| g[d])
+            {
+                ld[d] = left.sqrt();
+                used[d] = true;
                 continue;
             }
-            let xa = x[i * p + a] * inv[a];
-            for b in 0..=a {
-                gram[(a, b)] += xa * (x[i * p + b] * inv[b]);
+            let columns = columns.get_or_insert_with(by_column);
+            let mut r = vec![0.0f64; n];
+            col_axpy(1.0, &columns[d], &mut r);
+            for _ in 0..2 {
+                for j in 0..d {
+                    c[j] = match &settled[j] {
+                        Some(s) => dot(&s.q, &r),
+                        None if used[j] => {
+                            let lj = &done[j * p..=j * p + j];
+                            (col_dot(&columns[j], &r) - dot(&c[..j], &lj[..j])) / lj[j]
+                        }
+                        None => 0.0,
+                    };
+                }
+                for j in (0..d).rev() {
+                    if let Some(s) = &settled[j] {
+                        axpy(-c[j], &s.q, &mut r);
+                        axpy(c[j], &s.coef, &mut coef);
+                    } else if used[j] {
+                        let t = c[j] / done[j * p + j];
+                        axpy(-t, &done[j * p..j * p + j], &mut c[..j]);
+                        col_axpy(-t, &columns[j], &mut r);
+                        coef[j] += t;
+                    }
+                }
+            }
+            let norm = dot(&r, &r).sqrt();
+            dependent = norm <= limit;
+            if !dependent && !given.is_some_and(|g| g[d]) {
+                r.iter_mut().for_each(|v| *v /= norm);
+                l[d * p + d] = norm;
+                let mut on_z: Vec<f64> = coef[..d].iter().map(|c| -c / norm).collect();
+                on_z.push(1.0 / norm);
+                used[d] = true;
+                settled[d] = Some(UnitResidual {
+                    q: r,
+                    coef: on_z,
+                    terms: size / norm,
+                });
+            }
+            if given.map_or(dependent, |g| g[d])
+                && intercept == Some(d)
+                && cut > ALIAS_COPY_TOL
+                && norm > ALIAS_COPY_TOL * reference[d]
+            {
+                return alias_scan(x, n, p, given, ALIAS_COPY_TOL);
+            }
+        }
+        aliased[d] = given.map_or(dependent, |g| g[d]);
+        if aliased[d] {
+            // `z_d − Σ coef_j·z_j = 0` in the columns of `x`: the scales go
+            // into the entries and the shifts into the intercept's.
+            let at = vectors.len();
+            vectors.extend(coef[..d].iter().map(|c| -c));
+            vectors.push(1.0);
+            vectors.resize(at + p, 0.0);
+            let v = &mut vectors[at..];
+            let shifted = dot(v, &shift);
+            v.iter_mut().zip(&inv).for_each(|(v, r)| *v *= r);
+            if let Some(i) = intercept {
+                v[i] -= shifted;
             }
         }
     }
-    (gram, inv)
-}
-
-/// An orthonormal basis of the null space of `x` (row-major `n × p`), `k × p`
-/// row-major with one row per column `aliased` marks, in column order; empty
-/// when none is. Read off the factor [`detect_aliased`] decides on, so the
-/// basis and the alias verdicts agree: an aliased column `d` of the scaled
-/// design is, to the alias tolerance, `Σ c_j` times the retained columns
-/// `j ∈ K` before it, with `L_KKᵀc = l_d` (row `d` of the factor over `K`), so
-/// `e_d − Σ c_j e_j` maps the scaled design to zero; multiplying entry `a` by
-/// `inv[a]` makes it a null vector of `x` itself. Modified Gram–Schmidt then
-/// orthonormalizes the vectors in order.
-pub(crate) fn null_basis(x: &[f64], n: usize, p: usize, aliased: &[bool]) -> Vec<f64> {
-    let (gram, inv) = scaled_gram(x, n, p);
-    let (mask, l) = crate::ols::aliased_factor(gram.as_ref(), p, crate::ols::ALIAS_EPS);
-    debug_assert_eq!(mask, aliased, "null_basis: the alias verdicts differ");
-    let mut basis: Vec<f64> = Vec::new();
-    for d in (0..p).filter(|&d| aliased[d]) {
-        let kept: Vec<usize> = (0..d).filter(|&j| !aliased[j]).collect();
-        let mut v = vec![0.0f64; p];
-        v[d] = 1.0;
-        // Back-substitution on the upper triangle `L_KKᵀ`, last kept column first.
-        for (t, &j) in kept.iter().enumerate().rev() {
-            let s: f64 = kept[t + 1..].iter().map(|&k| l[k * p + j] * -v[k]).sum();
-            v[j] = -(l[d * p + j] - s) / l[j * p + j];
-        }
-        for (va, r) in v.iter_mut().zip(&inv) {
-            *va *= r;
-        }
-        for prev in basis.chunks(p) {
-            let dot: f64 = prev.iter().zip(&v).map(|(a, b)| a * b).sum();
-            for (va, pa) in v.iter_mut().zip(prev) {
-                *va -= dot * pa;
-            }
-        }
-        let norm = v.iter().map(|a| a * a).sum::<f64>().sqrt();
-        basis.extend(v.iter().map(|a| a / norm));
-    }
-    basis
+    (aliased, vectors)
 }
 
 /// The spec of the reduced fit on the full columns `kept`: every grouping's
@@ -1754,23 +2011,9 @@ pub(crate) fn glmm_objective(nagq: u8) -> Objective {
 /// index, and a slope on a dropped column reads the same values from a
 /// random-effect-only column of the reduced design, [`remap_spec_slopes`]).
 ///
-/// `Fit::aliased` is the UNION of this level's `aliased` and the reduced fit's own
-/// mask, not just this level's — see the OR in the scatter loop. That keeps the
-/// field's contract (`NaN` in β/se ⇔ the column was dropped) true across a nested
-/// salvage, which the recursion below makes reachable.
-///
-/// **Recursion.** This re-enters `fit_checked`, so termination is a real
-/// obligation. It rests on `kept.len() < p`: every entry hands the recursive
-/// call a strictly narrower design, bounding the chain at `p` deep. The only
-/// caller is the alias gate (`detect_aliased` on X'X at `ALIAS_EPS`), which
-/// holds for a stronger reason too — the reduced design is full-rank in X'X, so
-/// the gate never fires a second time and the chain is one deep in practice.
-/// The `debug_assert` below pins the general requirement anyway, because a
-/// second caller passing a mask from a different matrix would not inherit that
-/// argument.
-///
-/// `kept.len() == 0` (every column aliased — reachable on an all-zero column) is
-/// not a termination hazard: `fit_checked` skips the gate at `p == 0`.
+/// The reduced fit starts past the alias gate: its columns are the kept ones,
+/// and judged again without an aliased intercept they could get other verdicts
+/// ([`alias_check`]).
 pub(super) fn fit_rank_deficient(
     data: &Data<'_>,
     model: &ModelSpec,
@@ -1781,11 +2024,6 @@ pub(super) fn fit_rank_deficient(
     let Design { x, n, p, re, s, .. } = data.design;
     let kept: Vec<usize> = (0..p).filter(|&j| !aliased[j]).collect();
     let pk = kept.len();
-    debug_assert!(
-        pk < p,
-        "fit_rank_deficient: `aliased` must drop at least one column, or the \
-         recursive fit_checked re-enters on identical input"
-    );
     let mut to_reduced = vec![usize::MAX; p];
     for (r, &orig) in kept.iter().enumerate() {
         to_reduced[orig] = r;
@@ -1845,19 +2083,8 @@ pub(super) fn fit_rank_deficient(
     if !sources.is_empty() {
         reduced = reduced.re_columns(&zr, sources.len());
     }
-    let fr = super::fit_checked(&reduced, &model_r, start_r.as_ref(), &opts_r)?;
+    let fr = super::fit_past_gate(&reduced, &model_r, start_r.as_ref(), &opts_r, &[])?;
     // Scatter reduced β/se to full width; aliased slots stay NaN.
-    //
-    // `aliased_out` starts as THIS level's mask and takes the reduced fit's mask
-    // on top, in the same loop that scatters β. The OR keeps the field's
-    // contract — NaN in β/se ⇔ the column was dropped — true no matter how deep
-    // the chain runs: if the recursive `fit_checked` salvages again, `fr.aliased[r]`
-    // is true for a column this level KEPT and `fr.beta[r]` is the NaN that goes
-    // with it, and reporting only this level's mask would scatter that NaN into
-    // a slot flagged `aliased == false`. The alias gate cannot fire twice
-    // (see the recursion note above), so this is insurance rather than a live
-    // path, but it is the cheap kind and the contract is worth pinning.
-    let mut aliased_out = aliased.to_vec();
     let mut beta = vec![f64::NAN; p];
     let mut se = vec![f64::NAN; p];
     let mut coef_df = vec![f64::NAN; p];
@@ -1865,23 +2092,18 @@ pub(super) fn fit_rank_deficient(
         beta[orig] = fr.beta[r];
         se[orig] = fr.se[r];
         coef_df[orig] = fr.coef_df[r];
-        aliased_out[orig] |= fr.diagnostics.aliased[r];
     }
     // The Satterthwaite state stays in the reduced column space; its map to
-    // the caller's columns goes through `kept` (composed with the reduced
-    // fit's own map, should that fit have salvaged again).
+    // the caller's columns goes through `kept`.
     let satterthwaite = fr.satterthwaite.map(|mut st| {
-        st.retained = Some(match st.retained.take() {
-            Some(inner) => inner.into_iter().map(|r| kept[r]).collect(),
-            None => kept.clone(),
-        });
+        st.retained = Some(kept.clone());
         st
     });
     // Every other diagnostic passes through from the reduced fit, but its note
     // column indices are REDUCED-design indices — translate them back through
     // `kept` so a caller can index them into the `x` it passed in.
     let mut diagnostics = fr.diagnostics;
-    diagnostics.aliased = aliased_out;
+    diagnostics.aliased = aliased.to_vec();
     for note in &mut diagnostics.notes {
         match note {
             Note::IllConditioned { columns, .. }
@@ -1992,7 +2214,7 @@ pub(super) fn fit_rank_deficient(
         satterthwaite,
         // On the reduced design, so its `p` is the retained column count.
         design_summary: fr.design_summary,
-        // Filled by `fit_checked`, the salvage's only caller.
+        // Filled by `fit_checked`, which has it from the alias gate.
         null_basis: Vec::new(),
         survey: None,
     })

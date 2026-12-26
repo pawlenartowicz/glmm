@@ -90,7 +90,6 @@ fn direct(full: &Model, statistic: f64) -> crate::inference::rlrt::RlrtResult {
     let cfg = RlrtConfig {
         nsim: OPTS.nsim,
         seed: OPTS.seed,
-        parallel_inner: false,
     };
     exact_rlrt(counts, s, c, statistic, &cfg).unwrap()
 }
@@ -2559,8 +2558,8 @@ fn a_raw_statistic_below_zero_is_floored_with_a_note_naming_the_larger_fit() {
     let d = sleepstudy();
     let small = side("Reaction ~ Days + (1 | Subject)", &d, None, None);
     let mut large = side("Reaction ~ Days + (Days | Subject)", &d, None, None);
-    // Beyond round-off (2·dev_eps = 8e-5 deviance units).
-    large.loglik = small.loglik - 1e-4;
+    // Beyond round-off (2·dev_eps = 2e-4 deviance units).
+    large.loglik = small.loglik - 1.5e-4;
     let raw = 2.0 * (large.loglik - small.loglik);
     let c = cmp(&small, &large).unwrap();
     let t = lr(&c);

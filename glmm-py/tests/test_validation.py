@@ -309,7 +309,7 @@ def test_predict_names_a_newdata_row_and_a_fits_own_row():
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", glmm.SingularFitWarning)
         with pytest.warns(glmm.RowsDroppedWarning):
-            m = glmm.fit(data, "p ~ x + (1 | g)", family="binomial", weights=w)
+            m = glmm.fit(data, "p ~ x + (1 | g)", family="binomial", weights=w, condvar=True)
     # Row 5 of data is the fit's row 4.
     with pytest.raises(ValueError, match=r"whole trial counts as weights \(row 5\)$"):
         m.predict(future=True)
@@ -545,8 +545,8 @@ def test_all_rows_missing_in_a_used_column_is_a_plain_error():
         (
             "y ~ x + ",
             (
-                "formula syntax error at position 6: "
-                "the formula ends with '+': a term is missing after it"
+                "formula syntax error: the formula ends with '+' "
+                "at position 6: a term is missing after it"
             ),
         ),
         (

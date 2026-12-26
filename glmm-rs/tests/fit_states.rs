@@ -243,7 +243,7 @@ fn table(row: &Row) -> Table {
     }
 }
 
-/// The ports' fit options: `condvar` on, so the conditional standard errors
+/// The fit options: `condvar` on, so the conditional standard errors
 /// of `predict` are reached.
 fn options() -> FitOptions {
     let mut opts = FitOptions::default();
@@ -400,6 +400,9 @@ const CALLS: &[(&str, bool, Call)] = &[
     ("diagnostics", false, |c| {
         Ok(vec![c.fit().diagnostics().notes.len() as f64])
     }),
+    ("Diagnostics::cores_used", false, |c| {
+        Ok(vec![c.fit().diagnostics().cores_used as f64])
+    }),
     // The diagonal of the correlation matrix is 1 by definition, not an
     // estimate, so only the SDs and the off-diagonal correlations are returned.
     ("stddev_corr", true, |c| {
@@ -481,10 +484,9 @@ const CALLS: &[(&str, bool, Call)] = &[
     // fit, which can have estimates where this one has none.
     ("anova::compare", true, |c| {
         let reduced = c.reduced.as_ref().map_err(Clone::clone)?;
-        let opts = CompareOptions {
-            nsim: 1000,
-            seed: 1,
-        };
+        let mut opts = CompareOptions::default();
+        opts.nsim = 1000;
+        opts.seed = 1;
         let cmp = compare(&c.model, reduced, &opts).map_err(|e| e.to_string())?;
         let own = if cmp.m0.formula_label == c.model.formula() {
             &cmp.m0

@@ -82,7 +82,6 @@ fn level_rejection_rates() {
         let cfg = RlrtConfig {
             nsim: B,
             seed: null_seed,
-            parallel_inner: true,
         };
         let null = rlrt_null(&d, &cfg);
         let null_s = t0.elapsed().as_secs_f64();

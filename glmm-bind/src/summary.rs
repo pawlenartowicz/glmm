@@ -10,8 +10,8 @@
 
 use std::f64::consts::SQRT_2;
 
+use glmm::limits::WEIGHT_POWER_SIMULATED;
 use glmm::orchestrate::{self, DfMethod};
-use glmm::WEIGHT_POWER_SIMULATED;
 
 use crate::coerce;
 use crate::error::BindError;

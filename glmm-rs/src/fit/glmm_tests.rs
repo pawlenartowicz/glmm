@@ -3290,24 +3290,16 @@ fn fit_glmm_cbpp_aggregated_agq_matches_lme4() {
     }
 }
 
-/// `FitOptions::parallel_inner` gates the AGQ cluster-outer restructuring
-/// (`agq::agq_deviance`'s `cluster_rows` path) but must never change the fitted
-/// result: cluster-outer and node-outer visit the same operands in the same
-/// per-accumulator order (`ClusterRowIndex`'s ascending-row guarantee), so a
-/// full cbpp AGQ fit through the stable `fit_cold` surface is bit-identical
-/// with the knob on vs off. Exact equality, not tolerance; this is the
-/// end-to-end witness for the same safety argument
-/// `agq_cluster_outer_bit_identical_to_node_outer` (glmm/tests.rs) checks at
-/// the kernel level. On both outer searches: the Bernoulli rows (842 rows,
-/// about 56 per herd) keep the joint BOBYQA search, and the aggregated rows
-/// (56 rows weighted by the trial counts) search with BFGS on the exact AGQ
-/// gradient.
-/// Compiled only with `parallel`: in a serial build the knob is never read on scalar AGQ
-/// (`par_index` in `glmm::fit_glmm`, `use_par` in `se.rs`), so both arms would run
-/// the same code.
+/// `FitOptions::max_cores` never changes the fitted result: a full cbpp AGQ
+/// fit through the stable `fit_cold` surface is bit-identical at one core and
+/// at three. On both outer searches: the Bernoulli rows (842 rows, about 56
+/// per herd, several blocks) keep the joint BOBYQA search, and the aggregated
+/// rows (56 rows weighted by the trial counts, one block) search with BFGS on
+/// the exact AGQ gradient.
+/// Compiled only with `parallel`: in a serial build every fit runs on one core.
 #[cfg(feature = "parallel")]
 #[test]
-fn fit_glmm_binomial_agq_parallel_inner_knob_is_bit_identical() {
+fn fit_glmm_binomial_agq_max_cores_is_bit_identical() {
     let (x, y, cluster_ids, n) = cbpp_design();
     let (xa, ya, wa, ids_a, na) = cbpp_design_aggregated();
     let designs = [
@@ -3336,7 +3328,7 @@ fn fit_glmm_binomial_agq_parallel_inner_knob_is_bit_identical() {
                 &FitOptions {
                     se_for: SeFor::Only(vec![0, 1, 2, 3]),
                     nagq,
-                    parallel_inner: true,
+                    max_cores: std::num::NonZeroUsize::new(3),
                     ..FitOptions::default()
                 },
             );
@@ -3353,7 +3345,7 @@ fn fit_glmm_binomial_agq_parallel_inner_knob_is_bit_identical() {
                 &FitOptions {
                     se_for: SeFor::Only(vec![0, 1, 2, 3]),
                     nagq,
-                    parallel_inner: false,
+                    max_cores: std::num::NonZeroUsize::new(1),
                     ..FitOptions::default()
                 },
             );
@@ -4557,7 +4549,9 @@ fn fit_glmm_nb_nested_unbalanced_matches_glmmtmb() {
 /// (β̂ with its pinned SE) and [`assert_pin_corr`] for the correlations, which
 /// are bounded by 1 and can sit near 0.
 ///
-/// The pinned values are frozen on the anchor with glmm 0.10.0.
+/// The pinned values are frozen on the anchor with glmm 0.10.0; the binomial
+/// ones are re-pinned since, AGQ evaluated by blocks of clusters of at least 64
+/// rows (deviances equal to 1e-12).
 ///
 /// `corr_lower` is the strict lower triangle in row order — (1,0) for q=2;
 /// (1,0), (2,0), (2,1) for q=3. The diagonal is 1 by construction and the
@@ -4654,13 +4648,13 @@ fn fit_glmm_binomial_slope1_vector_agq_is_pinned() {
         7,
         1,
         family,
-        &[0.42897585647996345, 0.4345827663751991],
+        &[0.4289758499741937, 0.43458275721637596],
         // SE from the exact hyper-dual joint (θ, β) Hessian, glmm's own value,
         // not a reference; regenerate by running this test and reading the
         // reported value.
-        &[0.15626728656665903, 0.13104930975830686],
-        &[0.8758208930430287, 0.3726407495255843],
-        &[0.5283111599029143],
+        &[0.15626728627755598, 0.13104930899070624],
+        &[0.8758208944875272, 0.37264074924280466],
+        &[0.5283111246228512],
     );
     check_vector_agq_pin(
         "sim_binomial_slope1",
@@ -4668,10 +4662,10 @@ fn fit_glmm_binomial_slope1_vector_agq_is_pinned() {
         11,
         1,
         family,
-        &[0.4289791475086394, 0.4345883016679618],
-        &[0.1562701639580508, 0.13105177066023377],
-        &[0.8758458404421068, 0.37266086763087686],
-        &[0.5283424578826398],
+        &[0.4289791633356917, 0.43458831143910537],
+        &[0.15627016560449164, 0.13105177191329423],
+        &[0.8758458500861483, 0.3726608704513928],
+        &[0.528342513872732],
     );
 }
 
@@ -4730,13 +4724,17 @@ fn fit_glmm_binomial_slope2_vector_agq_is_pinned() {
         7,
         2,
         family,
-        &[0.37305257577955586, 0.5380988696046813, -0.3654850823928395],
-        &[0.1311139007119827, 0.10465299879646896, 0.10556892341287115],
-        &[1.0640274413812045, 0.6217303709340247, 0.6420947607219203],
+        &[0.3730525724377697, 0.5380988670105371, -0.36548508309401],
         &[
-            0.2190683231498423,
-            0.1322044411074717,
-            -0.030984364663800817,
+            0.13111390037306733,
+            0.10465299852341214,
+            0.10556892334931053,
+        ],
+        &[1.0640274384380715, 0.6217303686598417, 0.6420947602844403],
+        &[
+            0.21906831674378827,
+            0.13220444677372775,
+            -0.030984347549644808,
         ],
     );
     check_vector_agq_pin(
@@ -4745,17 +4743,13 @@ fn fit_glmm_binomial_slope2_vector_agq_is_pinned() {
         11,
         2,
         family,
+        &[0.3730621194731971, 0.5381095060658951, -0.3654898978886814],
+        &[0.1311209365676834, 0.10465667712042237, 0.10557247779221123],
+        &[1.0640980668558304, 0.6217685055753136, 0.6421369666066382],
         &[
-            0.37306212129224126,
-            0.5381095042091938,
-            -0.36548989554726696,
-        ],
-        &[0.13112093646675144, 0.1046566769232809, 0.10557247786350996],
-        &[1.0640980657213297, 0.6217685038249963, 0.6421369684735838],
-        &[
-            0.21910528616563735,
-            0.13222187056355028,
-            -0.031019104967346126,
+            0.21910529460931735,
+            0.13222186727882443,
+            -0.031019107718308934,
         ],
     );
 }
@@ -10454,7 +10448,7 @@ fn entangled_poisson_glmm(delta: f64) -> (Vec<f64>, Vec<f64>, usize, usize, Mode
 /// measures the Rx Schur complement, the Hessian arm the β block of the joint
 /// Hessian, and both name the later column of the entangled pair. `δ = 2⁻²¹`
 /// puts the pivot at 2.5e-13 on both arms, under `lmm::PIVOT_MIN`, while the raw design's
-/// ratio stays above the alias gate's `ALIAS_EPS`, so the column is fitted
+/// ratio stays above the alias gate's `ALIAS_TOL`² = 1e-14, so the column is fitted
 /// rather than dropped. Negative control: the same design at `δ = 1` is well
 /// conditioned and carries no `Note::IllConditioned` on either SE arm.
 #[test]

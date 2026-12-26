@@ -3,6 +3,8 @@
 //! comparison) as the engine's structs. Field names are those both ports
 //! read today; every index field is a [`Value::Index`].
 
+use std::num::NonZeroUsize;
+
 use glmm::formula::anova::{
     Comparison, ComparisonTest, Differs, Model, ModelInfo, Side, TermTable,
 };
@@ -184,7 +186,8 @@ fn robust_record(rec: RobustRecord) -> Value {
 /// the family and link the call fitted and the port's `row_base`. The record
 /// echoes the parsed options: `family`, `link`, `nagq` (the nodes used: 1 on
 /// a fit without quadrature and when the model fell back from adaptive
-/// quadrature, the resolved count of an automatic `nagq`), `dispersion_held`
+/// quadrature, the resolved count of an automatic `nagq`), `cores_allowed`
+/// (`max_cores` as [`options::max_cores`] reads it), `dispersion_held`
 /// and `warm_start` (`beta`, `theta`, `dispersion`), as `run_fit` took them;
 /// `argument_notes` are the warnings of the options it did not use, worded
 /// for `port`, apart from the kernel's `notes`.
@@ -195,7 +198,6 @@ pub(crate) fn fit_record(r: FitResult, args: &FitArgs, port: Port, row_base: usi
         beta,
         se,
         vcov,
-        tau2,
         varcorr,
         stddev_se,
         aliased,
@@ -206,6 +208,7 @@ pub(crate) fn fit_record(r: FitResult, args: &FitArgs, port: Port, row_base: usi
         n_grad,
         outer_stop,
         outer_decrement,
+        cores_used,
         deviance,
         singular,
         names,
@@ -328,7 +331,6 @@ pub(crate) fn fit_record(r: FitResult, args: &FitArgs, port: Port, row_base: usi
             .with("beta", Value::Vec(beta))
             .with("se", Value::Vec(se))
             .with("vcov", vecs(vcov))
-            .with("tau2", Value::Vec(tau2))
             .with("varcorr", vecs(varcorr))
             .with("stddev_se", Value::Vec(stddev_se))
             .with("aliased", Value::BoolVec(aliased))
@@ -338,6 +340,11 @@ pub(crate) fn fit_record(r: FitResult, args: &FitArgs, port: Port, row_base: usi
             .with("n_grad", int(n_grad))
             .with("outer_stop", opt_text(outer_stop))
             .with("outer_decrement", Value::F64(outer_decrement))
+            .with(
+                "cores_allowed",
+                int(args.options.max_cores.map_or(1, NonZeroUsize::get)),
+            )
+            .with("cores_used", int(cores_used))
             .with("deviance", Value::F64(deviance))
             .with("singular", Value::Bool(singular))
             .with("names", Value::StrVec(names))
@@ -722,7 +729,7 @@ pub(crate) fn read_model_vcov(r: &mut Inputs, p: usize) -> Result<Vec<Vec<f64>>,
 }
 
 /// The numbers predict, simulate and the effect sizes read back: `beta`,
-/// `vcov`, `model_vcov` (empty when absent), `varcorr`, `dispersion`,
+/// `aliased`, `vcov`, `model_vcov` (empty when absent), `varcorr`, `dispersion`,
 /// `weight_power` (1 when absent, as on a fit saved before it) and the fields
 /// of `kernel_parts`.
 pub(crate) fn read_parts(mut r: Inputs) -> Result<StoredParts, BindError> {
@@ -758,6 +765,7 @@ pub(crate) fn read_parts(mut r: Inputs) -> Result<StoredParts, BindError> {
     };
     Ok(StoredParts {
         beta,
+        aliased: r.bools("aliased")?,
         vcov,
         model_vcov,
         varcorr: r.vecs("varcorr")?,

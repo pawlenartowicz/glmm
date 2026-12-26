@@ -27,7 +27,7 @@ How it is validated, how the solvers work and why it is fast: see the [project R
 GLMM is in beta. Not all features are implemented yet, and not all edge cases are tested. Every release is strictly tested on almost 1,000 test models and compared with other packages.
 
 Planned next:
-- parallel fits by default and lower memory use
+- lower memory use
 - more than one start for fits that can stop at a worse local optimum
 - an HTML report of a fit
 
@@ -69,6 +69,10 @@ glmm.compare(data, "y ~ x1", "y ~ x1 + (1 | subject)")  # two nested models, fit
 glmm.pairwise(fit, "f")           # pairwise comparisons of the levels of factor f (Holm)
 fit.predict(new_data)             # predictions on new rows
 ```
+
+## Cores
+
+A fit by adaptive quadrature (`nagq` above 1) can use every core the process may use, or as many as `OMP_NUM_THREADS` says when that is smaller. `max_cores=n` limits it to `n` cores. Every other fit, and every survey-weighted fit, uses one core. The results are the same on any number of cores. Fits in several Python threads run at the same time: see [Running many fits](https://github.com/pawlenartowicz/glmm/blob/main/documentation/many-fits.md).
 
 ## Documentation
 

@@ -35,10 +35,9 @@
 //!   `formula::materialize`, `formula::label_ranef`,
 //!   `formula::anova::compare_stored` and the like). NO semver guarantees.
 //! - `parallel` (cargo feature, off by default, **experimental**, outside
-//!   semver): enables in-fit parallelism (AGQ cluster loop, FD-Hessian grid)
-//!   via rayon's global pool; a no-op on wasm32; gated at runtime by
-//!   `FitOptions::parallel_inner` (also off by default: both the feature and
-//!   the knob are explicit opt-ins). Its results are bit-identical to serial.
+//!   semver): runs a fit with `nagq > 1` and more than 256 rows on several
+//!   cores through rayon, by blocks of clusters; [`FitOptions::max_cores`]
+//!   sets how many. A no-op on wasm32. Its results are bit-identical to serial.
 //! - `counters` (cargo feature, off by default, dev-only, outside semver):
 //!   adds `glmm::EvalCounters` on `Fit`: the stage-1/stage-2 evaluation
 //!   split, evaluations after the last incumbent improvement, a
@@ -102,12 +101,17 @@ mod scalar;
 ///   an inverse-Gaussian one outside `[1/MAX_DATA_ABS, MAX_DATA_ABS]`. [`fit`], [`fit_with_start`] and [`predict()`] refuse an input
 ///   outside its range before fitting, with the value and the constant's name
 ///   in the message.
+/// - `WEIGHT_POWER_SIMULATED` is the range of the weight power that the
+///   simulations behind its estimate covered. An input outside it is not
+///   refused; an estimate outside it can raise
+///   [`Note::WeightPowerImplausible`].
 pub mod limits {
     pub use crate::consts::{
         GAMMA_PHI_HI, GAMMA_PHI_LO, MAX_CROSSED_LEVELS, MAX_DATA_ABS, MAX_EXTRA_GROUPINGS,
         MAX_EXTRA_Q, MAX_LOG_OFFSET_ABS, MAX_NAGQ, MAX_PRIMARY_Q, MAX_THETA, MAX_TRIALS,
         NB_THETA_HI, NB_THETA_LO,
     };
+    pub use crate::fit::WEIGHT_POWER_SIMULATED;
 }
 
 // R-style formula frontend (`formula` feature, on by default). Off for the
@@ -140,7 +144,7 @@ pub use counters::{EvalCounters, Stage};
 pub use data::{Data, Design};
 pub use fit::{
     fit, fit_with_start, Boundary, Diagnostics, Dispersion, ErrorMessage, Fit, FitError,
-    FitOptions, Note, OuterStop, SeFor, SeType, WeightPower, WEIGHT_POWER_SIMULATED,
+    FitOptions, Note, OuterStop, SeFor, SeType, WeightPower,
 };
 pub use ids::GroupIds;
 pub use inference::{Icc, R2};

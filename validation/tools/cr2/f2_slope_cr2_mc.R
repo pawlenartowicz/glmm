@@ -41,7 +41,7 @@ one <- function(d, y, idx) {
       Z <- cbind(1, d$x[i]); Z %*% Gm %*% t(Z) + diag(s2 * d$w[i]^(-ms$p_hat), length(i))
     })
     c2 <- cr2_phi(X, y, unname(ms$beta), Phi, idx)
-    c(est = ms$beta[["x"]], se = c2$se, df = c2$df, sing = isSingular(ms))
+    c(est = ms$beta[["x"]], se = c2$se, df = c2$df, sing = ms$singular)
   }, error = function(e) c(est = NA, se = NA, df = NA, sing = NA))
 }
 

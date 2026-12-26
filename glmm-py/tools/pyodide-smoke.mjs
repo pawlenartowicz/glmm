@@ -34,5 +34,6 @@ for name, data, kw in [
     beta = np.asarray(m.beta)
     assert m.converged, name
     assert np.isfinite(beta).all(), (name, beta)
+    assert m.cores_allowed == 1, (name, m.cores_allowed)
     print("glmm", name, "beta", beta)
 `);

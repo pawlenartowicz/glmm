@@ -377,7 +377,6 @@ fn lower_terms(
                 let (cols, has_factor) = resolve(vars);
                 if has_factor && !intercept {
                     return Err(Error::Parse(super::ParseError::Syntax {
-                        pos: 0,
                         msg: format!(
                             "zerocorr(0 + {} | {group}): a factor slope in a zerocorr term \
                              needs the intercept; write zerocorr(1 + {} | {group})",

@@ -25,5 +25,10 @@ Useful links:
 \author{
 \strong{Maintainer}: Paweł Lenartowicz \email{pawellenartowicz@europe.com} (\href{https://orcid.org/0000-0002-6906-7217}{ORCID})
 
+Other contributors:
+\itemize{
+  \item Authors of the bundled Rust crates (listed in inst/AUTHORS of the source package) [contributor, copyright holder]
+}
+
 }
 \keyword{internal}

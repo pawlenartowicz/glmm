@@ -28,7 +28,7 @@ def main():
     dtype = {f: str for f in factors}
     df = pd.read_csv(csv, dtype=dtype)
 
-    kwargs = {}
+    kwargs = {"max_cores": 1}
     if link:
         kwargs["link"] = link
     if nagq != 1:

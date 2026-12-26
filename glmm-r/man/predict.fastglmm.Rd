@@ -68,9 +68,10 @@ The standard error is lme4's (\code{se.fit = TRUE}), with the variance
 parameters held at their estimates; on a GLMM it uses the fit's
 fixed-effect covariance (\code{wald.se}), where lme4 uses the RX one. On the
 response scale it is the delta method's, and the interval is the inverse
-link of the link-scale one. A fit with no conditional variances (see
-\link[=ranef.fastglmm]{ranef()}) has a standard error in \code{re.form = NA} mode
-only. On a robust fit (\verb{$se_type} \code{"robust"}) the standard error and
+link of the link-scale one. On a mixed model, \code{se.fit} and \code{future} without
+\code{re.form = NA} need a fit made with \code{condvar = TRUE}, and are an error on a
+fit with no conditional variances (see \link[=ranef.fastglmm]{ranef()}). On a
+robust fit (\verb{$se_type} \code{"robust"}) the standard error and
 interval are model-based, as on the same fit with \code{se_type = "model"},
 with a \code{"fastglmm_predict_se_model_based"} warning: their formula holds
 only with the model's covariance. A fit with no estimates (every

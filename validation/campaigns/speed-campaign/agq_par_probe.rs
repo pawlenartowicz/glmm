@@ -1,5 +1,5 @@
 //! Scratch probe for the AGQ parallel-default question: for every AGQ-eligible
-//! speed campaign cell, time `parallel_inner` off vs on at several `nagq` orders and
+//! speed campaign cell, time `max_cores` 1 vs 4 at several `nagq` orders and
 //! print the ratio. One fit per arm, nothing written to disk — the numbers are a
 //! sanity check on whether inner rayon is worth anything at `nagq > 1`, not a
 //! campaign result.
@@ -9,6 +9,7 @@
 //!
 //!   cargo run --release -p validation --example agq_par_probe --features glmm/parallel
 use std::io::Write;
+use std::num::NonZeroUsize;
 use std::time::Instant;
 
 use glmm::FitOptions;
@@ -89,9 +90,9 @@ fn main() {
             let mut fit_opts = FitOptions::default();
             fit_opts.nagq = nagq;
 
-            fit_opts.parallel_inner = false;
+            fit_opts.max_cores = NonZeroUsize::new(1);
             let serial = one_fit(&lo, &fit_opts);
-            fit_opts.parallel_inner = true;
+            fit_opts.max_cores = NonZeroUsize::new(4);
             let par = one_fit(&lo, &fit_opts);
             spent += serial.1 + par.1;
 

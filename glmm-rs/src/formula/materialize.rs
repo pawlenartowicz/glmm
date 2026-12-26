@@ -62,6 +62,8 @@ pub use table::{Column, Table};
 /// block of `Fit::varcorr(g)` (`"(Intercept)"` first, then any slopes), plus
 /// the term each column belongs to and the label of every slot of its RE
 /// block.
+#[non_exhaustive]
+#[derive(Clone)]
 pub struct ReGroupInfo {
     /// Grouping factor name (`"Subject"`, or `"A:B"`, `"A:B:C"` for a grouping
     /// of several factors, nested or crossed).
@@ -444,7 +446,6 @@ pub fn materialize(ast: &ParsedFormula, data: &Table, family: Family) -> Result<
             // that column reads as one with no response.
             None if ast.dependent == DEFAULT_RESPONSE => {
                 return Err(ParseError::Syntax {
-                    pos: 0,
                     msg: "the formula has no response; write it as y ~ x".into(),
                 }
                 .into())

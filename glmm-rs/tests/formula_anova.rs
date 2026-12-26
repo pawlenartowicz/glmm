@@ -32,9 +32,9 @@ use glmm::formula::anova::{
     Differs, Nesting, Side, SsType, TermTable, TermTest, TermTestError, TermTestOptions,
 };
 use glmm::formula::{lower, pairwise, Adjust, Column, Lowered, Model, Table};
-use glmm::inference::contrast::NoDfReason;
 use glmm::inference::{
-    DenDf, LinearKind, LinearNote, LinearTest, LrNote, LrTest, Objective, ProfileParam, Reference,
+    DenDf, LinearKind, LinearNote, LinearTest, LrNote, LrTest, NoDfReason, Objective, ProfileParam,
+    Reference,
 };
 use glmm::{
     BinomialLink, Dispersion, Family, Fit, FitOptions, GammaLink, InverseGaussianLink, Note,
@@ -226,10 +226,10 @@ fn model(formula: &str, reml: Option<bool>) -> Model {
 }
 
 fn opts() -> CompareOptions {
-    CompareOptions {
-        nsim: 1000,
-        seed: 1,
-    }
+    let mut o = CompareOptions::default();
+    o.nsim = 1000;
+    o.seed = 1;
+    o
 }
 
 /// The statistic, p-value and reference of a comparison's test.

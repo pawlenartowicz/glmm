@@ -41,11 +41,11 @@
 //! floor on the grid's AGQ cells and on clusters of 2, 3 and 5 rows, and costs
 //! about half a value evaluation.
 
-use faer::MatRef;
+use faer::{Mat, MatRef};
 
 use super::agq::ClusterRowIndex;
 use super::pirls::{pirls_solve_blocked, BetaStep};
-use super::workspace::{GlmmLayout, GlmmWorkspace, PirlsScratch};
+use super::workspace::{FitData, GlmmLayout, GlmmWorkspace, PirlsScratch};
 use crate::lmm::LmmGroupings;
 use crate::spec::{BinomialLink, Family, PoissonLink};
 
@@ -327,22 +327,26 @@ pub(crate) fn assemble(
     !clamped
 }
 
-/// The conditional modes `û_c` and `η_fix` at `ws.params`, into `ws.pirls`, by
-/// the same blocked PIRLS solve the AGQ value evaluation runs first
-/// (`agq::agq_deviance`), seeded the way `deviance::laplace_deviance_at` seeds
-/// (from `ws.u_seed` under `warm_seed_active`, else from zero; its packed-row
-/// exception never applies here, as this solve is the blocked one), at
-/// `ws.fd.pirls_tol_override`. Everything [`assemble`] reads, without the node
-/// sum the value itself needs: the gradient-difference Hessian never reads a
-/// value at its perturbed points, and on probit that sum was 60% of each
+/// The AGQ deviance gradient at `ws.params` into `grad[..n_θ + p]`, with no
+/// deviance formed: the modes and `η_fix` by the blocked PIRLS solve the AGQ
+/// value evaluation runs first (`agq::agq_deviance`), seeded the way
+/// `deviance::laplace_deviance_at` seeds (from `ws.u_seed` under
+/// `warm_seed_active`, else from zero; its packed-row exception never applies
+/// here, as this solve is the blocked one), at `ws.fd.pirls_tol_override`, then
+/// [`assemble`]. The gradient-difference Hessian never reads a value at its
+/// perturbed points, and on probit the value's node sum was 60% of each
 /// point's cost. The mode is bit-identical to the one the full evaluation
-/// leaves. `false` when PIRLS does not converge.
-pub(crate) fn mode_at(
+/// leaves. `gd` holds the index and buffers of a fit without blocks, whose
+/// state is left in `ws.pirls`; a fit with blocks passes `None` and leaves it
+/// in them. `false` when PIRLS does not converge or `assemble` declines.
+pub(crate) fn mode_gradient(
     ws: &mut GlmmWorkspace,
     x: MatRef<f64>,
     y: &[f64],
     cluster_ids: &[u32],
     n: usize,
+    gd: Option<&mut AgqGd>,
+    grad: &mut [f64],
 ) -> bool {
     let kk = ws.k.max(1);
     if ws.fd.warm_seed_active {
@@ -350,11 +354,11 @@ pub(crate) fn mode_at(
     } else {
         ws.pirls.u[..kk].fill(0.0);
     }
-    let (n_theta, p) = (ws.n_theta, ws.p);
     let (family, nb_theta, weighted) = (ws.family, ws.nb_theta, ws.weighted);
-    let tol = ws.fd.pirls_tol_override;
+    let (nagq, p, tol) = (ws.nagq, ws.p, ws.fd.pirls_tol_override);
     let GlmmWorkspace {
         groupings,
+        layout,
         params,
         beta_rhs,
         pirls,
@@ -362,30 +366,82 @@ pub(crate) fn mode_at(
         prior_w,
         wx,
         offset,
+        agq_blocks,
+        cores,
         ..
     } = ws;
-    beta_rhs[..p].copy_from_slice(&params[n_theta..n_theta + p]);
-    crate::lmm::primary_lambda(&params[..n_theta], groupings.primary_q, &mut pirls.lam);
+    let data = FitData {
+        family,
+        groupings,
+        layout: *layout,
+        x,
+        y,
+        prior_w: &prior_w[..n],
+        weighted,
+        cluster_ids,
+        extra_ids: &[],
+        z_buf,
+        offset: offset.as_deref(),
+        n,
+        p,
+    };
+    if let Some(b) = agq_blocks {
+        return b.mode_gradient(cores, &data, nb_theta, nagq, params, tol, &pirls.u, grad);
+    }
+    let beta = &mut beta_rhs[..p];
+    gd.is_some_and(|gd| {
+        solve_modes(&data, nb_theta, params, beta, pirls, wx, tol)
+            && assemble(
+                family,
+                nagq,
+                groupings.n_primary,
+                pirls,
+                data.prior_w,
+                x,
+                y,
+                &gd.idx,
+                params,
+                &mut gd.sc,
+                grad,
+            )
+    })
+}
+
+/// [`mode_gradient`]'s mode solve on the rows of `data`, seeded from `pirls.u`:
+/// the whole fit's, or one block's of an AGQ fit (`agq_blocks`). `beta` is
+/// `data.p` long scratch.
+pub(super) fn solve_modes(
+    data: &FitData,
+    nb_theta: f64,
+    params: &[f64],
+    beta: &mut [f64],
+    pirls: &mut PirlsScratch<f64>,
+    wx: &mut Mat<f64>,
+    tol: Option<f64>,
+) -> bool {
+    let n_theta = data.groupings.n_theta();
+    beta.copy_from_slice(&params[n_theta..n_theta + data.p]);
+    crate::lmm::primary_lambda(&params[..n_theta], data.groupings.primary_q, &mut pirls.lam);
     // Throwaway counters: SE evaluations stay out of every reported count.
     let mut counters = crate::counters::EvalCounters::new();
     let (_, _, _, conv) = pirls_solve_blocked(
-        family,
+        data.family,
         nb_theta,
-        groupings,
-        cluster_ids,
-        x,
-        y,
-        &prior_w[..n],
-        weighted,
-        &mut beta_rhs[..p],
+        data.groupings,
+        data.cluster_ids,
+        data.x,
+        data.y,
+        data.prior_w,
+        data.weighted,
+        beta,
         BetaStep::Fixed,
         pirls,
-        z_buf,
+        data.z_buf,
         None,
         wx,
-        offset.as_deref(),
+        data.offset,
         tol,
-        n,
+        data.n,
         &mut counters,
     );
     conv

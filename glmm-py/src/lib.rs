@@ -252,7 +252,8 @@ fn bind_error(py: Python<'_>, e: BindError) -> PyErr {
 }
 
 /// `glmm_bind::call(Port::Python, name, inputs)`: `inputs` a dict of the function's
-/// arguments, the result as `to_py` gives it.
+/// arguments, the result as `to_py` gives it. The GIL is released while the
+/// function runs, so other Python threads run beside it.
 #[pyfunction]
 fn call<'py>(
     py: Python<'py>,
@@ -262,7 +263,9 @@ fn call<'py>(
     let Value::Record(rec) = to_value(inputs.as_any(), "")? else {
         unreachable!("a dict converts to a record")
     };
-    let out = glmm_bind::call(Port::Python, name, rec).map_err(|e| bind_error(py, e))?;
+    let out = py
+        .detach(|| glmm_bind::call(Port::Python, name, rec))
+        .map_err(|e| bind_error(py, e))?;
     to_py(py, out, bytes_fields(name), name == "simulate")
 }
 

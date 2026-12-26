@@ -180,7 +180,7 @@ cells.
   cell in `$SWEEP_STARTS` from a supplied θ₀ under a tightened optimizer
   schedule, gaussian REML cells only, and appends one JSONL line per
   (cell, start) to `$SWEEP_OUT`.
-- `agq_par_probe.rs` — times `parallel_inner` off vs on at several `nagq`
+- `agq_par_probe.rs` — times `max_cores` 1 vs 4 at several `nagq`
   orders for every AGQ-eligible cell and prints the ratio; a one-off sanity
   check, not a campaign result, and nothing is written to disk.
 

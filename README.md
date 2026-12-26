@@ -31,7 +31,7 @@ in the browser through WASM.
 GLMM is in beta. Not all features are implemented yet, and not all edge cases are tested. Every release is strictly tested on almost 1,000 test models and compared with other packages.
 
 Planned next:
-- parallel fits by default and lower memory use
+- lower memory use
 - more than one start for fits that can stop at a worse local optimum
 - an HTML report of a fit
 
@@ -151,11 +151,11 @@ Details per family are in
 | Feature | Default | What it does |
 |---|---|---|
 | `formula` | on | R-style formula strings. The only feature that pulls in `regex`. |
-| `parallel` | off | Experimental. Runs parts of a fit on several threads (rayon). Results are the same as on one thread. |
+| `parallel` | off | Experimental. Runs an AGQ fit of more than one block of clusters on several cores (rayon). Results are the same as on one core. The Python and R packages are built with it; their argument is `max_cores`. |
 | `loop_advanced` | off | Unstable. A low-level API for refitting one model many times, as in a simulation loop. |
 
 For the kernel only, with no formula parser and no `regex`, turn the defaults
-off: `glmm = { version = "0.10", default-features = false }`. Details are in
+off: `glmm = { version = "0.11", default-features = false }`. Details are in
 [`installation.md`](documentation/installation.md).
 
 ## WASM and stability
@@ -182,7 +182,8 @@ All pages are listed in [`documentation/index.md`](documentation/index.md). The
 main ones:
 
 - Tutorials: [Rust](documentation/tutorial-rust.md),
-  [Python](documentation/tutorial-python.md), [R](documentation/tutorial-r.md)
+  [Python](documentation/tutorial-python.md), [R](documentation/tutorial-r.md),
+  [many fits at once](documentation/many-fits.md)
 - Coming from another package: [lme4](documentation/coming-from-lme4.md),
   [statsmodels](documentation/coming-from-statsmodels.md),
   [WeMix](documentation/coming-from-wemix.md)

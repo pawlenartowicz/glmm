@@ -1,9 +1,11 @@
 Package: fastglmm
 Title: Fast (Generalized) Linear Mixed Models via the 'glmm' Rust Kernel
-Version: 0.10.0
-Authors@R:
+Version: 0.11.0
+Authors@R: c(
     person("Paweł", "Lenartowicz", role = c("aut", "cre"), email = "pawellenartowicz@europe.com",
-           comment = c(ORCID = "0000-0002-6906-7217"))
+           comment = c(ORCID = "0000-0002-6906-7217")),
+    person("Authors of the bundled Rust crates", role = c("ctb", "cph"),
+           comment = "listed in inst/AUTHORS of the source package"))
 Description: Fits linear models, generalized linear models, and (generalized)
     linear mixed models with a compiled Rust backend (the 'glmm' crate): linear
     mixed models by REML or maximum likelihood, and Laplace or adaptive Gauss-Hermite quadrature for
@@ -37,6 +39,7 @@ Imports:
 Suggests:
     broom,
     data.table,
+    jsonlite,
     testthat (>= 3.0.0),
     tibble
 Config/testthat/edition: 3

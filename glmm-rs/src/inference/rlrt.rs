@@ -315,9 +315,8 @@ pub(crate) fn max_on_grid(
 
 /// The settings of one simulated null: `nsim` draws from `seed`, both chosen
 /// by the caller (this module keeps no RNG state; the defaults the ports
-/// take, `orchestrate::DEFAULT_NSIM` draws from `orchestrate::DEFAULT_SEED`,
-/// live in the `orchestrate` module), and whether the draws may run over
-/// rayon.
+/// take, `DEFAULT_NSIM` draws from `DEFAULT_SEED`, live in
+/// `formula::anova`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct RlrtConfig {
     /// Draws of the null. `0` is a caller error: a positive statistic then
@@ -325,9 +324,6 @@ pub(crate) struct RlrtConfig {
     pub(crate) nsim: usize,
     /// The run seed of every draw's stream.
     pub(crate) seed: u64,
-    /// Split the draws over rayon in fixed chunks. Live only in a `parallel`
-    /// build on a non-`wasm32` target, and bit-identical to the serial loop.
-    pub(crate) parallel_inner: bool,
 }
 
 /// The simulated null distribution of the RLRT on one design, built from the
@@ -363,10 +359,6 @@ impl RlrtNull {
     }
 }
 
-/// The draws of one null, `null_draws(design, cfg)`, in fixed chunks of this
-/// many: the chunk boundaries depend on `nsim` alone, never on the threads.
-const NULL_CHUNK: usize = 1024;
-
 /// The null's draws in draw order: draw `b` is `(T_b, i_b)`, the maximum of
 /// its profile on [`LAMBDA_GRID`] and the grid index of that maximum
 /// ([`max_on_grid`]).
@@ -377,8 +369,7 @@ const NULL_CHUNK: usize = 1024;
 /// `χ²₁`; then one `χ²` of `tail_df` degrees of freedom when `tail_df > 0`,
 /// else a tail of `0.0` and no draw (`ChiSquared::new(0.0)` is an error). So a
 /// draw is a pure function of `(seed, b)` and the design: the first `B` draws
-/// of a longer run are the same values, and the rayon split (fixed chunks,
-/// each writing its own slice of the output) is bitwise the serial loop.
+/// of a longer run are the same values.
 pub(crate) fn null_draws(design: &RlrtDesign, cfg: &RlrtConfig) -> Vec<(f64, usize)> {
     let tables = GridTables::new(&design.mu, &LAMBDA_GRID[..]);
     let normal = Normal::new(0.0, 1.0).expect("N(0, 1) is a valid normal");
@@ -389,36 +380,18 @@ pub(crate) fn null_draws(design: &RlrtDesign, cfg: &RlrtConfig) -> Vec<(f64, usi
     // `norm_quantile((w + 0.5)/2³²)`, never at 1/2, and the two words nearest
     // 1/2 give `|z| = 2.9e-10`, so `z² ≥ 8.5e-20`; a design has
     // `k ≥ 1` (or, with `k = 0`, a positive `tail_df`), so `D_i > 0`.
-    let fill = |first: usize, out: &mut [(f64, usize)]| {
-        let mut chi1 = vec![0.0; design.mu.len()];
-        for (b, draw) in (first..).zip(out.iter_mut()) {
-            let mut rng = CommonStatsRng::new_tagged(cfg.seed, b as u64, STREAM_TAG_RLRT);
+    let mut chi1 = vec![0.0; design.mu.len()];
+    (0..cfg.nsim as u64)
+        .map(|b| {
+            let mut rng = CommonStatsRng::new_tagged(cfg.seed, b, STREAM_TAG_RLRT);
             for c in &mut chi1 {
                 let z = normal.sample(&mut rng);
                 *c = z * z;
             }
             let chi_tail = tail.as_ref().map_or(0.0, |t| t.sample(&mut rng));
-            *draw = max_on_grid(&tables, &chi1, chi_tail, design.n_minus_p);
-        }
-    };
-    let mut draws = vec![(0.0, 0); cfg.nsim];
-    let use_par =
-        cfg!(all(feature = "parallel", not(target_arch = "wasm32"))) && cfg.parallel_inner;
-    if use_par {
-        #[cfg(all(feature = "parallel", not(target_arch = "wasm32")))]
-        {
-            use rayon::prelude::*;
-            draws
-                .par_chunks_mut(NULL_CHUNK)
-                .enumerate()
-                .for_each(|(c, out)| fill(c * NULL_CHUNK, out));
-        }
-    } else {
-        for (c, out) in draws.chunks_mut(NULL_CHUNK).enumerate() {
-            fill(c * NULL_CHUNK, out);
-        }
-    }
-    draws
+            max_on_grid(&tables, &chi1, chi_tail, design.n_minus_p)
+        })
+        .collect()
 }
 
 /// The simulated null of `design` ([`null_draws`]): the positive draws

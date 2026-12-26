@@ -1034,7 +1034,7 @@ fn kernel_fields(r: &FitResult) -> String {
     format!(
         "{:?}",
         (
-            (&r.beta, &r.se, &r.vcov, &r.tau2, &r.varcorr, &r.stddev_se),
+            (&r.beta, &r.se, &r.vcov, &r.varcorr, &r.stddev_se),
             (&r.aliased, r.dispersion, r.converged, r.n_eval, r.deviance),
             (r.loglik, r.df, r.reml, &r.fitted, &r.ranef, &r.ranef_levels),
             (&r.coef_df, &r.design_summary, r.nobs),
@@ -1055,7 +1055,6 @@ fn fit_fields(lo: &Lowered, fit: &Fit) -> String {
                 &fit.beta,
                 &fit.se,
                 &fit.vcov_rows(),
-                &fit.tau2,
                 &fit.varcorr,
                 &fit.stddev_se
             ),

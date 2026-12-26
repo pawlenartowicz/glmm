@@ -1858,6 +1858,430 @@ fn se_for_repeated_column_is_an_option_value_error() {
     );
 }
 
+/// The alias verdicts by their definition, the reference of
+/// `alias_check_matches_the_sweep`: modified Gram–Schmidt on the columns of
+/// `x`, each divided by the power of two at its largest entry, with one
+/// reorthogonalization. 1e-7 is `ALIAS_TOL`, 1e-12 `ALIAS_COPY_TOL`.
+fn alias_sweep(x: &[f64], n: usize, p: usize) -> Vec<bool> {
+    let norm = |v: &[f64]| v.iter().map(|a| a * a).sum::<f64>().sqrt();
+    let mut kept: Vec<Vec<f64>> = Vec::new();
+    let mut intercept = false;
+    (0..p)
+        .map(|d| {
+            let mut v: Vec<f64> = (0..n).map(|i| x[i * p + d]).collect();
+            let ones = v.iter().all(|&a| a == 1.0);
+            let big = v.iter().fold(0.0f64, |m, a| m.max(a.abs()));
+            if big > 0.0 {
+                let r = 2f64.powi(-(big.log2().floor() as i32));
+                v.iter_mut().for_each(|a| *a *= r);
+            }
+            let whole = norm(&v);
+            let first = v[0];
+            let mean = v.iter().map(|a| a - first).sum::<f64>() / n as f64;
+            let centred = norm(&v.iter().map(|a| (a - first) - mean).collect::<Vec<_>>());
+            for _ in 0..2 {
+                for q in &kept {
+                    let c: f64 = q.iter().zip(&v).map(|(a, b)| a * b).sum();
+                    v.iter_mut().zip(q).for_each(|(a, b)| *a -= c * b);
+                }
+            }
+            let left = norm(&v);
+            let aliased = if intercept {
+                left <= 1e-7 * centred || centred <= 1e-12 * whole
+            } else {
+                left <= 1e-7 * whole
+            };
+            intercept |= ones;
+            if !aliased {
+                v.iter_mut().for_each(|a| *a /= left);
+                kept.push(v);
+            }
+            aliased
+        })
+        .collect()
+}
+
+/// Every row `v` of the null basis maps `x` to zero: `|(Xv)ᵢ|` is at most
+/// `tol·Σⱼ|xᵢⱼvⱼ|`, summed over the rows with `summed`, and there is one unit
+/// row per aliased column.
+#[track_caller]
+fn assert_null_basis(x: &[f64], p: usize, tol: f64, summed: bool, what: &str) {
+    let (aliased, basis) = super::common::alias_check(x, x.len() / p, p);
+    let dropped = aliased.iter().filter(|&&a| a).count();
+    assert_eq!(basis.len(), dropped * p, "{what}");
+    for v in basis.chunks(p) {
+        let norm2 = v.iter().map(|a| a * a).sum::<f64>();
+        assert_exact(&[norm2], &[1.0], 1.0, what);
+        let (mut off, mut size) = (0.0, 0.0);
+        for row in x.chunks(p) {
+            let xv: f64 = row.iter().zip(v).map(|(a, b)| a * b).sum();
+            let s: f64 = row.iter().zip(v).map(|(a, b)| (a * b).abs()).sum();
+            assert!(
+                summed || xv.abs() <= tol * s,
+                "{what}: {xv:e} against {s:e}"
+            );
+            off += xv.abs();
+            size += s;
+        }
+        assert!(off <= tol * size, "{what}: {off:e} against {size:e}");
+    }
+}
+
+/// What the last column of a [`hard_design`] is.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Last {
+    /// An exact combination of all the others.
+    Combination,
+    /// Twice column 1 plus noise of this share of it.
+    NearCopy(f64),
+    /// Noise around this mean.
+    Shifted(f64),
+    /// `2x + 2³²`, with `x + 2³³` in the column before it.
+    AmongShifted,
+    /// Three shares that sum to 1 up to rounding.
+    Shares,
+}
+
+/// 200 rows, 40 columns: an intercept, 38 columns that share one factor with
+/// noise down to 1e-4 of it, and the last column.
+fn hard_design(last: Last, rep: usize, st: &mut u64) -> (Vec<f64>, usize, usize) {
+    use super::delta_tests::normal;
+    let (n, p) = (200, 40);
+    let noise = [1e-1, 1e-2, 1e-3, 1e-4][rep % 4];
+    let w: Vec<f64> = (0..p).map(|_| normal(st)).collect();
+    let load: Vec<f64> = (0..p).map(|_| 0.5 * (lcg(st) + 1.0)).collect();
+    let mut x = vec![1.0; n * p];
+    for (i, row) in x.chunks_mut(p).enumerate() {
+        let t = normal(st);
+        for j in 1..p - 1 {
+            row[j] = t * load[j] + noise * normal(st);
+        }
+        let whole = (i * 37 % 7) as f64 - 3.0;
+        row[p - 1] = match last {
+            Last::Combination => (0..p - 1).map(|j| w[j] * row[j]).sum(),
+            Last::NearCopy(e) => 2.0 * (row[1] + e * load[1] * normal(st)),
+            Last::Shifted(a) => normal(st) + a,
+            Last::AmongShifted => {
+                row[p - 2] = whole + 2f64.powi(33);
+                2.0 * whole + 2f64.powi(32)
+            }
+            Last::Shares => {
+                let s = [(); 3].map(|()| lcg(st) + 1.1);
+                let total: f64 = s.iter().sum();
+                s.iter().map(|v| v / total).sum()
+            }
+        };
+    }
+    (x, n, p)
+}
+
+/// The alias check decides most columns on `XᵀX` within an error bound; on
+/// designs built to defeat that, its verdicts are those of [`alias_sweep`],
+/// and the null basis maps X to zero: to round-off for an exact dependency,
+/// within the drop tolerance for a near one.
+#[test]
+fn alias_check_matches_the_sweep() {
+    let mut st = 8_817_264_546u64;
+    let cases = [
+        (Last::Combination, true, EXACT_REL),
+        (Last::NearCopy(1e-6), false, EXACT_REL),
+        (Last::NearCopy(1e-8), true, 1e-7),
+        (Last::Shifted(1e8), false, EXACT_REL),
+        (Last::Shifted(1e10), false, EXACT_REL),
+        (Last::AmongShifted, true, EXACT_REL),
+        (Last::Shares, true, EXACT_REL),
+    ];
+    let check = |x: &[f64], n: usize, p: usize, tol: f64, what: &str| {
+        let got = super::detect_aliased(x, n, p);
+        assert_eq!(got, alias_sweep(x, n, p), "{what}");
+        assert_null_basis(x, p, tol, true, what);
+        got.iter().filter(|&&a| a).count()
+    };
+    for (last, drops, tol) in cases {
+        for rep in 0..60 {
+            let (x, n, p) = hard_design(last, rep, &mut st);
+            let what = format!("{last:?}, design {rep}");
+            assert_eq!(check(&x, n, p, tol, &what), usize::from(drops), "{what}");
+        }
+    }
+    // A factor of 20 levels, in treatment coding and with a dummy per level.
+    for full in [false, true] {
+        let (n, k) = (400, 20);
+        let p = k + usize::from(full);
+        let mut x = vec![0.0; n * p];
+        for (i, row) in x.chunks_mut(p).enumerate() {
+            row[0] = 1.0;
+            match (i % k + usize::from(full)).checked_sub(1) {
+                Some(j) => row[j + 1] = 1.0,
+                None => continue,
+            }
+        }
+        assert_eq!(check(&x, n, p, EXACT_REL, "factor"), usize::from(full));
+    }
+    // `1 + a + b + a:b`, 6 × 5 levels, 11 of the 30 cells empty.
+    let (a, b, n) = (6, 5, 400);
+    let cells: Vec<usize> = (0..a * b).filter(|c| c * 7 % 30 < 19).collect();
+    let mut x = vec![0.0; n * a * b];
+    for (i, row) in x.chunks_mut(a * b).enumerate() {
+        let c = cells[i * 11 % cells.len()];
+        let (u, v) = (c / b, c % b);
+        row[0] = 1.0;
+        if u > 0 {
+            row[u] = 1.0;
+        }
+        if v > 0 {
+            row[a - 1 + v] = 1.0;
+        }
+        if u > 0 && v > 0 {
+            row[a + b - 1 + (u - 1) * (b - 1) + v - 1] = 1.0;
+        }
+    }
+    assert_eq!(check(&x, n, a * b, EXACT_REL, "interaction"), 11);
+}
+
+/// An exact dependency on 39 correlated columns whose squared residual
+/// rounding lifts above 1e-14 in `XᵀX`, with 200 rows for 40 columns.
+#[test]
+fn exact_dependency_hidden_by_rounding_is_aliased() {
+    let mut st = 4;
+    let (x, n, p) = hard_design(Last::Combination, 3, &mut st);
+    let mut want = vec![false; p];
+    want[p - 1] = true;
+    assert_eq!(super::detect_aliased(&x, n, p), want);
+}
+
+/// `sin(1.7·i + 0.3)`, 40 rows.
+fn wave() -> Vec<f64> {
+    (0..40).map(|i| (1.7 * i as f64 + 0.3).sin()).collect()
+}
+
+/// Row-major design of `row(i, xᵢ)` over [`wave`], and its verdicts.
+fn wave_design<const P: usize>(row: impl Fn(usize, f64) -> [f64; P]) -> (Vec<f64>, Vec<bool>) {
+    let x: Vec<f64> = wave()
+        .into_iter()
+        .enumerate()
+        .flat_map(|(i, v)| row(i, v))
+        .collect();
+    let aliased = super::detect_aliased(&x, 40, P);
+    (x, aliased)
+}
+
+#[test]
+fn shifted_predictor_is_kept_next_to_an_intercept() {
+    for a in [1e5, 1e7, 1e8, 1e10] {
+        let (_, aliased) = wave_design(|_, x| [1.0, x + a]);
+        assert_eq!(aliased, [false, false], "x + {a:e}");
+    }
+}
+
+/// Only a column of exact ones before the shifted one is an intercept.
+#[test]
+fn shifted_predictor_keeps_the_raw_check_without_an_intercept() {
+    let (_, constant) = wave_design(|_, x| [2.0, x + 1e8]);
+    assert_eq!(constant, [false, true], "after a constant column of 2");
+    let (_, before) = wave_design(|_, x| [x + 1e8, 1.0]);
+    assert_eq!(before, [false, true], "before the intercept");
+}
+
+#[test]
+fn exact_copy_of_the_intercept_is_aliased() {
+    for c in [1.0, 0.1, 3e7] {
+        let (x, aliased) = wave_design(|_, x| [1.0, x, c]);
+        assert_eq!(aliased, [false, false, true], "[1, x, {c}]");
+        assert_null_basis(&x, 3, 1e-12, false, &format!("[1, x, {c}]"));
+        let (x, aliased) = wave_design(|_, x| [1.0, c, x]);
+        assert_eq!(aliased, [false, true, false], "[1, {c}, x]");
+        assert_null_basis(&x, 3, 1e-12, false, &format!("[1, {c}, x]"));
+    }
+}
+
+/// Every entry is exact in f64: column 2 is `2·column 1 − 3·2³²`.
+#[test]
+fn exact_dependency_among_shifted_columns_is_aliased() {
+    let (x, aliased) = wave_design(|i, _| {
+        let v = (i % 7) as f64 - 3.0;
+        [1.0, v + 2f64.powi(33), 2.0 * v + 2f64.powi(32)]
+    });
+    assert_eq!(aliased, [false, false, true]);
+    assert_null_basis(&x, 3, 1e-12, false, "among shifted columns");
+}
+
+/// The squares of `x·s` underflow to 0 without the column scaling, and the
+/// null vector of a dependency between two such columns has entries whose
+/// squares overflow.
+#[test]
+fn tiny_column_is_kept_next_to_an_intercept() {
+    for s in [1e-200, 1e-300] {
+        let (_, aliased) = wave_design(|_, x| [1.0, x * s]);
+        assert_eq!(aliased, [false, false], "x·{s:e}");
+        let (x, aliased) = wave_design(|_, x| [1.0, x * s, 2.0 * (x * s)]);
+        assert_eq!(aliased, [false, false, true], "x·{s:e} and its double");
+        assert_null_basis(&x, 3, EXACT_REL, true, &format!("x·{s:e}"));
+    }
+}
+
+/// The two dummies span the intercept, which is dropped and still makes
+/// `x + 1e8` a column judged on its spread; the fit drops no other column.
+#[test]
+fn aliased_intercept_still_centres() {
+    let (x, aliased) = wave_design(|i, x| {
+        let a = (i % 2) as f64;
+        [a, 1.0 - a, 1.0, x + 1e8]
+    });
+    let want = [false, false, true, false];
+    assert_eq!(aliased, want);
+    let y: Vec<f64> = (0..40).map(|i| (2.3 * i as f64 + 0.7).sin()).collect();
+    let f = fit_cold(
+        &x,
+        &y,
+        40,
+        4,
+        &ModelSpec::fixed(Family::Gaussian),
+        &GroupIds::default(),
+        &FitOptions::default(),
+    );
+    assert_eq!(f.aliased(), want);
+    assert!(f.beta()[3].is_finite());
+}
+
+/// The verdicts on the design with these rows are those of [`alias_sweep`] and
+/// drop the columns `want`, all exact dependencies.
+#[track_caller]
+fn assert_sweep<const P: usize>(rows: impl Iterator<Item = [f64; P]>, want: &[usize], what: &str) {
+    let x: Vec<f64> = rows.flatten().collect();
+    let aliased = super::detect_aliased(&x, x.len() / P, P);
+    assert_eq!(aliased, alias_sweep(&x, x.len() / P, P), "{what}");
+    let dropped: Vec<usize> = (0..P).filter(|&j| aliased[j]).collect();
+    assert_eq!(dropped, want, "{what}");
+    assert_null_basis(&x, P, EXACT_REL, true, what);
+}
+
+/// Row `i` of a 3-level factor in sum coding with all three coded columns,
+/// `c₃ = −c₁ − c₂`.
+fn sum_coding(i: usize) -> [f64; 4] {
+    let (a, b) = [
+        (2. / 3., -1. / 3.),
+        (-1. / 3., 2. / 3.),
+        (-1. / 3., -1. / 3.),
+    ][i % 3];
+    [1.0, a, b, -a - b]
+}
+
+/// The rounding of a sum over the rows grows with their number, because equal
+/// terms round the same way.
+#[test]
+fn exact_dependency_on_many_rows_is_aliased() {
+    for n in [10_000, 15_000, 20_001, 25_000, 30_000, 40_000, 50_000] {
+        assert_sweep(
+            (0..n).map(sum_coding),
+            &[3],
+            &format!("sum coding, {n} rows"),
+        );
+    }
+    let n = 30_000;
+    let x: Vec<f64> = (0..n).flat_map(sum_coding).collect();
+    let y: Vec<f64> = (0..n)
+        .map(|i| 1.0 + 0.5 * x[i * 4 + 1] + (2.3 * i as f64).sin())
+        .collect();
+    let f = fit_cold(
+        &x,
+        &y,
+        n,
+        4,
+        &ModelSpec::fixed(Family::Gaussian),
+        &GroupIds::default(),
+        &FitOptions::default(),
+    );
+    assert!(f.converged());
+    assert_eq!(f.aliased(), [false, false, false, true]);
+    assert!(f.beta()[..3].iter().all(|b| b.is_finite()));
+}
+
+/// Calendar years to the fourth power, with a multiple of the year.
+#[test]
+fn repeated_term_of_a_raw_polynomial_is_aliased() {
+    let mut st = 5u64;
+    for rep in 0..12 {
+        let t: Vec<f64> = (0..10_000)
+            .map(|_| ((1960.0 + 60.0 * lcg(&mut st)) * 10.0).round() / 10.0)
+            .collect();
+        let row = |&t: &f64| [1.0, t, t * t, t.powi(3), t.powi(4), 3.0 * t];
+        assert_sweep(t.iter().map(row), &[5], &format!("years, draw {rep}"));
+        // No intercept, so nothing is centred.
+        let row = |t: &f64| {
+            let t = 1.0 + (t - 1900.0) / 120.0;
+            [1, 2, 3, 4, 5, 6, 7, 8, 9].map(|k| if k < 9 { t.powi(k) } else { 7.0 * t.powi(8) })
+        };
+        assert_sweep(
+            t[..500].iter().map(row),
+            &[8],
+            &format!("powers, draw {rep}"),
+        );
+    }
+}
+
+/// Column 2 is kept `e` from column 1 and column 3 `e²` from their
+/// difference; column 5 is a multiple of column 1.
+#[test]
+fn exact_dependency_on_near_dependent_columns_is_aliased() {
+    use super::delta_tests::normal;
+    let mut st = 11u64;
+    for e in [1e-2, 1e-3, 1e-4, 1e-5] {
+        for rep in 0..10 {
+            let rows = (0..300).map(|_| {
+                let a = 100.0 + 10.0 * normal(&mut st);
+                let b = a + e * normal(&mut st);
+                let c = (b - a) + e * e * normal(&mut st);
+                [1.0, a, b, c, normal(&mut st), 2.0 * a - 50.0]
+            });
+            assert_sweep(rows, &[5], &format!("e = {e:e}, draw {rep}"));
+        }
+    }
+    // Columns 2 and 3 are settled on X, and in the multiple of column 3 the
+    // terms of its residual cancel.
+    for rep in 0..10 {
+        let e = 1e-3;
+        let x: Vec<f64> = (0..200)
+            .flat_map(|_| {
+                let [a, u, v] = [(); 3].map(|()| normal(&mut st));
+                let d = v + e * normal(&mut st);
+                [a, a + e * u, u + e * v, d, 3.0 * a, 5.0 * d, a + d]
+            })
+            .collect();
+        let aliased = super::detect_aliased(&x, 200, 7);
+        assert_eq!(aliased, alias_sweep(&x, 200, 7), "three steps, draw {rep}");
+        assert_eq!(aliased, [false, false, false, false, true, true, true]);
+        assert_null_basis(&x, 7, 1e-7, true, "three steps");
+    }
+}
+
+/// The intercept depends on `x + 1e9` only to 1e-9, so it does not span the
+/// means of the columns after it to rounding.
+#[test]
+fn intercept_aliased_to_tolerance_does_not_centre() {
+    let rows = wave().into_iter().enumerate().map(|(i, x)| {
+        let d = (i % 2) as f64;
+        [x + 1e9, d, 1.0, d + 1e10]
+    });
+    let x: Vec<f64> = rows.flatten().collect();
+    assert_eq!(super::detect_aliased(&x, 40, 4), alias_sweep(&x, 40, 4));
+    // A constant after that intercept is still a copy of it.
+    let rows = wave().into_iter().map(|x| [x + 1e9, 1.0, x * x, 3.0]);
+    let x: Vec<f64> = rows.flatten().collect();
+    assert_eq!(super::detect_aliased(&x, 40, 4), [false, true, false, true]);
+    assert_null_basis(&x, 4, 1e-7, true, "constant after an aliased intercept");
+}
+
+/// The basis follows the mask it is given, not the verdicts on `x`.
+#[cfg(feature = "orchestrate")]
+#[test]
+fn null_basis_follows_the_given_mask() {
+    let (x, aliased) = wave_design(|_, x| [1.0, x, 2.0 * x]);
+    assert_eq!(aliased, [false, false, true]);
+    assert_eq!(super::common::null_basis(&x, 40, 3, &aliased).len(), 3);
+    assert!(super::common::null_basis(&x, 40, 3, &[false; 3]).is_empty());
+}
+
 #[test]
 fn fit_rank_deficient_drops_and_matches_reduced() {
     let n = 30;
@@ -2012,7 +2436,7 @@ fn aliased_random_slope_in_two_groupings_reads_one_shared_column() {
 }
 
 /// `y ~ 1 + x1 + x2` over 8 clusters of 12 rows, with `x2 = 1 + x1` exactly,
-/// so column 2 is aliased at `ALIAS_EPS` and column 1 is not.
+/// so column 2 is aliased and column 1 is not.
 fn aliased_slope_design() -> (Vec<f64>, Vec<f64>, usize, usize, GroupIds) {
     let (n_clusters, per) = (8usize, 12usize);
     let n = n_clusters * per;
@@ -2139,7 +2563,7 @@ fn fit_sim_collinear_drops_the_aliased_column() {
 /// At `k = 20`, `cond(X)` after standardization is about 2e6, so a Gram of `X`
 /// loses about 1e-4 relative where the reparameterized fit is exact to
 /// round-off; the pivot ratio stays near 1e-12, above the alias gate's
-/// `ALIAS_EPS`, so nothing is dropped. Each step of `k` quarters the ratio.
+/// `ALIAS_TOL`² = 1e-14, so nothing is dropped. Each step of `k` quarters the ratio.
 pub(crate) fn entangled_dyadic_designs(n: usize, k: i32) -> (Vec<f64>, Vec<f64>, f64) {
     let delta = 2f64.powi(-k);
     let mut x = Vec::with_capacity(3 * n);

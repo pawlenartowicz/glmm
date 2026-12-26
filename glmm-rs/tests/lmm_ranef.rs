@@ -17,7 +17,7 @@
 //! factor whose levels are deliberately not in sorted order.
 
 #[cfg(feature = "orchestrate")]
-use glmm::formula::{label_ranef, Error, ReGroupInfo};
+use glmm::formula::{label_ranef, Error};
 use glmm::formula::{lower, Column, Model, RanefBlock, Table};
 use glmm::{Family, Fit, FitOptions};
 
@@ -731,13 +731,7 @@ fn label_ranef_refuses_a_mismatched_lowering() {
     assert!(refused(label_ranef(&fit, &[])), "grouping count");
     // Grouping count, one more than the fit: the length check alone would pass
     // it on to a slot loop that indexes past `ranef_levels`.
-    let copy = |g: &ReGroupInfo| ReGroupInfo {
-        name: g.name.clone(),
-        terms: g.terms.clone(),
-        term_index: g.term_index.clone(),
-        slot_labels: g.slot_labels.clone(),
-    };
-    let doubled = [copy(&lo.re_groups[0]), copy(&lo.re_groups[0])];
+    let doubled = [lo.re_groups[0].clone(), lo.re_groups[0].clone()];
     assert!(
         refused(label_ranef(&fit, &doubled)),
         "grouping count, one extra"

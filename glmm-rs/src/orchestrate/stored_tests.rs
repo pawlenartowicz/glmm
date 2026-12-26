@@ -98,6 +98,7 @@ fn effect_sizes_on_stored_parts_are_the_fit_r2_and_icc() {
             r.objective,
             false,
             null_refit,
+            None,
         )
         .unwrap_or_else(|e| panic!("{formula}: {e}"))
     };
@@ -177,6 +178,7 @@ fn effect_sizes_on_a_wrong_length_beta_is_an_error() {
         r.objective,
         false,
         false,
+        None,
     );
     let e = got.expect_err("a beta one short");
     assert!(e.contains("the fit was made on"), "{e}");

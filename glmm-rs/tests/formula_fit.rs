@@ -1759,7 +1759,6 @@ mod reml_rule {
         let vectors = [
             &r.beta,
             &r.se,
-            &r.tau2,
             &r.stddev_se,
             &r.fitted,
             &r.ranef,
@@ -2004,6 +2003,7 @@ mod weight_power_readers {
     fn parts(r: &FitResult) -> StoredParts {
         StoredParts {
             beta: r.beta.clone(),
+            aliased: r.aliased.clone(),
             vcov: r.vcov.clone(),
             model_vcov: r.model_vcov.clone(),
             varcorr: r.varcorr.clone(),
@@ -2432,7 +2432,7 @@ mod robust_fits {
         let t = a.contrast_t(&[0.0, 0.0, 1.0, 0.0]).unwrap();
         assert_eq!(
             t.notes,
-            vec![glmm::inference::contrast::ContrastNote::AliasedColumn { column: 2 }]
+            vec![glmm::inference::ContrastNote::AliasedColumn { column: 2 }]
         );
         let small = |fit: &Fit| {
             fit.diagnostics()
@@ -2472,7 +2472,7 @@ mod robust_fits {
     /// `RobustUnidentified`; one that leaves that column out keeps its CR2.
     #[test]
     fn robust_notes() {
-        use glmm::inference::contrast::ContrastNote;
+        use glmm::inference::ContrastNote;
         let kinds = |fit: &Fit| -> Vec<String> {
             fit.diagnostics()
                 .notes
@@ -2548,7 +2548,7 @@ mod robust_fits {
     /// `ModelBasedJointTest` (none without the pass). x2 has df below 4.
     #[test]
     fn contrasts_of_a_robust_fit() {
-        use glmm::inference::contrast::{ContrastError, ContrastNote, NoDfReason};
+        use glmm::inference::{ContrastError, ContrastNote, NoDfReason};
         let mut o = opts(ONE, ROBUST, None);
         o.satterthwaite = false;
         let m = fit_on("cr2_ri_s10", RI, &o);

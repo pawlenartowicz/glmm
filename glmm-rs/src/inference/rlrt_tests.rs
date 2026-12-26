@@ -312,7 +312,7 @@ fn refusals() {
     assert_eq!((good.mu.len(), good.n_minus_p, good.tail_df), (1, 6, 5));
     // `exact_rlrt` refuses before it reads the statistic: a positive, a zero
     // or a NaN one.
-    let cfg = config(1000, 20261043, false);
+    let cfg = config(1000, 20261043);
     let statistics = [5.0, 0.0, f64::NAN];
 
     for (i, (counts, s, c, want)) in refusal_cases().into_iter().enumerate() {
@@ -614,12 +614,8 @@ fn balanced(k: usize, j: usize) -> RlrtDesign {
     rlrt_design(&vec![jf; k], &vec![jf; k], &[(k * j) as f64]).expect("a balanced design")
 }
 
-fn config(nsim: usize, seed: u64, parallel_inner: bool) -> RlrtConfig {
-    RlrtConfig {
-        nsim,
-        seed,
-        parallel_inner,
-    }
+fn config(nsim: usize, seed: u64) -> RlrtConfig {
+    RlrtConfig { nsim, seed }
 }
 
 /// The draws to the bit.
@@ -644,7 +640,7 @@ fn balanced_null_matches_anova_f() {
         .zip(20261011u64..)
     {
         let n = k * j;
-        let null = rlrt_null(&balanced(k, j), &config(B, seed, true));
+        let null = rlrt_null(&balanced(k, j), &config(B, seed));
         let f = FisherF::new((k - 1) as f64, (n - k) as f64).expect("F(K - 1, n - K)");
         let atom = f.cdf(1.0);
         let n_zero = B - null.draws_pos.len();
@@ -670,37 +666,29 @@ fn balanced_null_matches_anova_f() {
     eprintln!("balanced: worst gap {worst:.3e}, band {band:.3e}");
 }
 
-/// Gate 8. The same seed gives the same draws to the bit, serial or over
-/// rayon (`parallel_inner`, live under `--features parallel` at any
-/// `RAYON_NUM_THREADS`); the first `B` draws of a `2B` run are a `B` run's
-/// draws; another seed gives other draws. Then the pins on Dyestuff's design
+/// Gate 8. The same seed gives the same draws to the bit; the first `B` draws
+/// of a `2B` run are a `B` run's draws; another seed gives other draws. Then the pins on Dyestuff's design
 /// (`K = 6`, `J = 5`), EXACT, not to the bit: `μ` comes from faer's EVD and
 /// the grid from the platform's `ln_1p`, whose last ulp may differ on another
 /// machine or on wasm32.
 #[test]
 fn determinism() {
     let d = balanced(6, 5);
-    // Two full 1024-draw chunks and a partial one.
     let (b, seed) = (2500, 20261031);
-    let serial = null_draws(&d, &config(b, seed, false));
-    assert_eq!(serial.len(), b);
-    let same = null_draws(&d, &config(b, seed, false));
-    assert_eq!(bits(&serial), bits(&same), "the same seed");
-    let par = null_draws(&d, &config(b, seed, true));
-    assert_eq!(bits(&serial), bits(&par), "serial against parallel_inner");
-    let longer = null_draws(&d, &config(2 * b, seed, true));
-    assert_eq!(bits(&serial), bits(&longer[..b]), "the first B of 2B");
-    let other = null_draws(&d, &config(b, seed + 1, false));
-    assert_ne!(bits(&serial), bits(&other), "another seed");
+    let draws = null_draws(&d, &config(b, seed));
+    assert_eq!(draws.len(), b);
+    let same = null_draws(&d, &config(b, seed));
+    assert_eq!(bits(&draws), bits(&same), "the same seed");
+    let longer = null_draws(&d, &config(2 * b, seed));
+    assert_eq!(bits(&draws), bits(&longer[..b]), "the first B of 2B");
+    let other = null_draws(&d, &config(b, seed + 1));
+    assert_ne!(bits(&draws), bits(&other), "another seed");
 
     // The pins move with the stream: a moved stream is re-pinned with its
     // provenance line, never absorbed by a band. There is no direct
     // rand_philox pin, so a `cargo update` may move them.
-    let pinned = null_draws(&d, &config(1000, seed, false));
-    let sum: f64 = rlrt_null(&d, &config(1000, seed, false))
-        .draws_pos
-        .iter()
-        .sum();
+    let pinned = null_draws(&d, &config(1000, seed));
+    let sum: f64 = rlrt_null(&d, &config(1000, seed)).draws_pos.iter().sum();
     eprintln!("pins: first three {:?}, sum {sum:?}", &pinned[..3]);
     // Pinned 2026-10-12 on pawel (x86_64), commonstats 0.2.2 and rand_philox
     // 0.2.1 (Cargo.lock). The third draw is an exact zero of the null.
@@ -742,7 +730,7 @@ fn zero_eigenvalue_merge() {
 fn zero_tail_df_branch() {
     let d = rlrt_design(&[1.0; 5], &[1.0; 5], &[5.0]).expect("a design");
     assert_eq!((d.mu.len(), d.n_minus_p, d.tail_df), (4, 4, 0));
-    let cfg = config(500, 20261031, false);
+    let cfg = config(500, 20261031);
     let tables = GridTables::new(&d.mu, &LAMBDA_GRID[..]);
     let normal = Normal::new(0.0, 1.0).expect("N(0, 1)");
     for (b, &(t, i)) in null_draws(&d, &cfg).iter().enumerate() {
@@ -766,7 +754,7 @@ fn zero_tail_df_branch() {
 fn p_value_rules() {
     let b = 1000;
     let floor = 1.0 / (b as f64 + 1.0);
-    let cfg = config(b, 20261031, false);
+    let cfg = config(b, 20261031);
     let d = balanced(6, 5);
     let draws: Vec<f64> = null_draws(&d, &cfg).iter().map(|d| d.0).collect();
     let null = rlrt_null(&d, &cfg);
@@ -785,7 +773,7 @@ fn p_value_rules() {
     for t in [f64::from_bits(top.to_bits() + 1), 2.0 * top, f64::INFINITY] {
         assert_eq!(null.p_value(t), floor, "t = {t}");
     }
-    let empty = rlrt_null(&d, &config(0, 20261031, false));
+    let empty = rlrt_null(&d, &config(0, 20261031));
     assert!(empty.draws_pos.is_empty());
     assert!(empty.p_value(1.0).is_nan());
     assert_eq!(empty.p_value(0.0), 1.0);
@@ -835,7 +823,7 @@ fn assert_zero_result(tag: &str, r: &RlrtResult, cfg: &RlrtConfig) {
 #[test]
 fn exact_rlrt_floor() {
     let (counts, s, c) = (vec![5.0; 6], vec![5.0; 6], [30.0]);
-    let cfg = config(1000, 20261041, false);
+    let cfg = config(1000, 20261041);
     let zero = exact_rlrt(&counts, &s, &c, 0.0, &cfg).unwrap();
     assert_zero_result("zero", &zero, &cfg);
     let r = exact_rlrt(&counts, &s, &c, f64::NAN, &cfg).unwrap();
@@ -856,7 +844,7 @@ fn exact_rlrt_fields() {
     let full = fit_of(&x, &y, &ids, p, &FitOptions::default());
     assert!(full.converged() && !is_pinned(&full), "an interior fit");
     let reduced = ols_reml(&x, &y, p);
-    let cfg = config(3000, 20261042, false);
+    let cfg = config(3000, 20261042);
     let r = exact_of(&full, &reduced, &cfg).expect("no refusal");
 
     let d = design_of("interior", &full).unwrap();
@@ -869,7 +857,7 @@ fn exact_rlrt_fields() {
     assert_eq!(r.p_value.to_bits(), null.p_value(t).to_bits());
     assert!(r.p_value > 0.0 && r.p_value <= 1.0);
 
-    let r = exact_of(&full, &reduced, &config(0, cfg.seed, false)).unwrap();
+    let r = exact_of(&full, &reduced, &config(0, cfg.seed)).unwrap();
     assert!(r.p_value.is_nan());
     assert_eq!(r.nsim, 0);
 }
@@ -904,7 +892,7 @@ fn rlrt_dyestuff_p_matches_anova_f() {
     let x = vec![1.0; n];
     let full = fit_of(&x, &y, &ids, 1, &FitOptions::default());
     assert!(full.converged() && !is_pinned(&full), "an interior fit");
-    let cfg = config(B, 20261015, true);
+    let cfg = config(B, 20261015);
     let r = exact_of(&full, &ols_reml(&x, &y, 1), &cfg).expect("no refusal");
 
     let (mut sum, mut rows) = (vec![0.0; k], vec![0.0; k]);

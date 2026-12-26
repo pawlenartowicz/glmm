@@ -284,7 +284,7 @@ GLMM: see the `Fit` doc comment (`src/fit/mod.rs`) for the exact per-field
 detail.
 
 - A search that stopped at its evaluation budget (`MaxFunReached`) still
-  reports coefficients, `se`, `vcov`, `dispersion`, `tau2` and `varcorr` at
+  reports coefficients, `se`, `vcov`, `dispersion` and `varcorr` at
   the best point found (the plateau policy). `stddev_se` is NaN, one entry
   per vech element, and `fitted` and the random-effect modes are NaN
   regardless. `df` is 0 for a GLMM at that
@@ -298,7 +298,7 @@ detail.
 and the other failure kinds) a caller sees for each case; exactly one is
 raised on every non-converged fit.
 
-`singular` (R's `isSingular(fit)`) reports a boundary fit — the same
+`singular` (R's `fit$singular`) reports a boundary fit — the same
 condition lme4 flags: at least one diagonal random-effect variance component
 collapsed to (or landed negligibly close to) zero. It is computed by the
 kernel, not left to the caller to infer from the variance components

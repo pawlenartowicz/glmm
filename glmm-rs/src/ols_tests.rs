@@ -26,57 +26,6 @@ fn build_x(n: usize, p: usize, mut fill: impl FnMut(usize, usize) -> f64) -> Mat
 }
 
 // ---------------------------------------------------------------------
-// aliased_columns rank-reveal tests
-// ---------------------------------------------------------------------
-
-/// Build the lower-tri Gram G = XᵀX (row-major X, n×p) into a faer Mat.
-fn gram_of(x: &[f64], n: usize, p: usize) -> faer::Mat<f64> {
-    let mut g = faer::Mat::<f64>::zeros(p, p);
-    for i in 0..n {
-        for a in 0..p {
-            let xa = x[i * p + a];
-            for b in 0..=a {
-                g[(a, b)] += xa * x[i * p + b];
-            }
-        }
-    }
-    g
-}
-
-/// A dependent column is dropped and the earlier ones kept: col2 = col0 +
-/// col1 exactly → column 2 aliased; an exact duplicate (col1 == col0) → the
-/// LATER column (1) aliased; a full-rank design flags none.
-#[test]
-fn aliased_columns_flags_only_the_later_dependent_column() {
-    let cases: [(Vec<f64>, usize, usize, Vec<bool>); 3] = [
-        // rows: [1, days, 1+days]
-        (
-            vec![
-                1.0, 0.0, 1.0, //
-                1.0, 1.0, 2.0, //
-                1.0, 2.0, 3.0, //
-                1.0, 3.0, 4.0, //
-            ],
-            4,
-            3,
-            vec![false, false, true],
-        ),
-        (vec![1.0, 1.0, 2.0, 2.0, 3.0, 3.0], 3, 2, vec![false, true]),
-        (
-            vec![1.0, 0.0, 1.0, 1.0, 1.0, 2.0, 1.0, 3.0],
-            4,
-            2,
-            vec![false, false],
-        ),
-    ];
-    for (x, n, p, want) in cases {
-        let g = gram_of(&x, n, p);
-        let a = super::aliased_columns(g.as_ref(), p, super::ALIAS_EPS);
-        assert_eq!(a, want, "n={n} p={p}");
-    }
-}
-
-// ---------------------------------------------------------------------
 // Suff-stats path tests
 // ---------------------------------------------------------------------
 

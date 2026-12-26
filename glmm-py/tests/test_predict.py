@@ -76,7 +76,7 @@ def test_population_mode_is_x_beta_plus_offset():
 
 
 def test_se_fit_returns_the_fit_its_se_and_the_interval():
-    m = quiet_fit("y ~ x + (1 | g)")
+    m = quiet_fit("y ~ x + (1 | g)", condvar=True)
     out = m.predict(D, se_fit=True)
     assert list(out) == ["fit", "se_fit", "lower", "upper"]
     np.testing.assert_array_equal(out["fit"], m.predict(D))
@@ -87,7 +87,7 @@ def test_se_fit_returns_the_fit_its_se_and_the_interval():
 
 
 def test_future_bounds_on_a_glmm():
-    m = quiet_fit("yb ~ x + (1 | g)", family="binomial")
+    m = quiet_fit("yb ~ x + (1 | g)", family="binomial", condvar=True)
     out = m.predict(D, future=True)
     assert list(out) == ["fit", "future_lower", "future_upper"]
     assert set(np.unique(out["future_lower"])) <= {0.0, 1.0}
@@ -168,7 +168,7 @@ def test_simulate_is_seeded_and_has_one_row_per_fitted_row():
 
 
 def test_ranef_blocks_carry_the_conditional_variances():
-    m = quiet_fit("ys ~ x + (1 + x | g)")
+    m = quiet_fit("ys ~ x + (1 + x | g)", condvar=True)
     (block,) = m.ranef_blocks
     levels, q = block["values"].shape
     assert block["postvar"].shape == (levels, q, q)
@@ -181,7 +181,7 @@ def test_ranef_blocks_carry_the_conditional_variances():
 def test_a_fit_without_conditional_variances_raises_a_clear_error():
     # Two groupings with slopes route to the sparse solver, which forms no
     # conditional variances.
-    m = quiet_fit("ys ~ x + (1 + x | g) + (1 + x | h)")
+    m = quiet_fit("ys ~ x + (1 + x | g) + (1 + x | h)", condvar=True)
     assert all(b["postvar"] is None and b["condsd"] is None for b in m.ranef_blocks)
     assert len(m.predict(D)) == _N
     with pytest.raises(ValueError, match="no conditional variances"):
@@ -189,9 +189,9 @@ def test_a_fit_without_conditional_variances_raises_a_clear_error():
     assert np.all(m.predict(D, re_form="NA", se_fit=True)["se_fit"] > 0)
 
 
-def test_condvar_false_skips_the_conditional_variances():
-    on = quiet_fit("ys ~ x + (1 + x | g)")
-    off = quiet_fit("ys ~ x + (1 + x | g)", condvar=False)
+def test_a_default_fit_skips_the_conditional_variances():
+    on = quiet_fit("ys ~ x + (1 + x | g)", condvar=True)
+    off = quiet_fit("ys ~ x + (1 + x | g)")
     (block,) = off.ranef_blocks
     assert block["postvar"] is None and block["condsd"] is None
     np.testing.assert_array_equal(block["values"], on.ranef_blocks[0]["values"])
@@ -200,7 +200,7 @@ def test_condvar_false_skips_the_conditional_variances():
 
 
 def test_a_crossed_fit_round_trips_its_stored_covariances():
-    m = quiet_fit("yc ~ x + (1 | g) + (1 | h)")
+    m = quiet_fit("yc ~ x + (1 | g) + (1 | h)", condvar=True)
     back = pickle.loads(pickle.dumps(m))
     want = m.predict(D, se_fit=True)["se_fit"]
     np.testing.assert_array_equal(back.predict(D, se_fit=True)["se_fit"], want)
@@ -228,8 +228,8 @@ def test_a_nested_slope_model_predicts_the_same_in_either_order():
         "g": [f"g{g:02d}" for g, _ in rows],
         "n": [f"n{g:02d}{k}" for g, k in rows],
     }
-    last = quiet_fit("yn ~ x + (1 | n) + (1 + x | g)", data=d)
-    first = quiet_fit("yn ~ x + (1 + x | g) + (1 | n)", data=d)
+    last = quiet_fit("yn ~ x + (1 | n) + (1 + x | g)", data=d, condvar=True)
+    first = quiet_fit("yn ~ x + (1 + x | g) + (1 | n)", data=d, condvar=True)
     assert last.loglik == first.loglik
     pl, pf = last.predict(d, se_fit=True), first.predict(d, se_fit=True)
     assert pl["fit"] == exact(pf["fit"])

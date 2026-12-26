@@ -32,7 +32,7 @@ use crate::{
 use bobyqa::{Bobyqa, Config, Outcome, Status};
 use counts::{count_terms, count_terms_dual, CountWork, LIFT_STEPS};
 use faer::{Mat, MatRef};
-use gaussian::{gaussian_ranef, gaussian_terms, gaussian_terms_at};
+use gaussian::{gaussian_ranef, gaussian_terms, gaussian_terms_at, Factors};
 use sandwich::{block_valid, names, sandwich, ParamKind, Sandwich, Terms};
 
 pub(crate) mod counts;
@@ -206,6 +206,8 @@ pub(crate) struct Groups {
     pub(crate) levels: Vec<Level>,
     /// `N_w = Σ_i w_i`, over [`Groups::w`].
     pub(crate) n_w: f64,
+    /// The Gaussian terms' factors of the rows; empty on the other families.
+    pub(crate) factors: Factors,
 }
 
 /// One level of a survey fit above the rows.
@@ -287,6 +289,7 @@ impl Groups {
             row: Vec::new(),
             levels: Vec::new(),
             n_w: w[0].iter().sum(),
+            factors: Factors::default(),
         };
         for (at, &i) in row.iter().enumerate() {
             // The highest level whose unit changes here: every level at or
@@ -331,6 +334,9 @@ impl Groups {
         g.row = row;
         if scaling != SurveyScaling::None {
             g.scale_rows(scaling, &w[1]);
+        }
+        if spec.family == Family::Gaussian {
+            g.factors = Factors::new(&g);
         }
         g
     }
@@ -476,7 +482,8 @@ pub(crate) fn fit(data: &Data<'_>, spec: &ModelSpec, opts: &FitOptions) -> Resul
     }
     // The start: the ordinary ML fit of the same model without the weights.
     // Only its β, covariance and σ̂² are read, so it computes no SEs: no
-    // coefficient SEs, and the cheap Rx covariance instead of the Hessian.
+    // coefficient SEs, and the cheap Rx covariance instead of the Hessian. It
+    // runs on one core, as the rest of a survey fit does.
     let mut plain = *data;
     plain.design.survey = None;
     // The ordinary fit refuses `nagq > 1` with more than one grouping, so a
@@ -499,6 +506,7 @@ pub(crate) fn fit(data: &Data<'_>, spec: &ModelSpec, opts: &FitOptions) -> Resul
         weight_power: None,
         satterthwaite: false,
         condvar: false,
+        max_cores: std::num::NonZeroUsize::new(1),
         ..opts.clone()
     };
     let start = fit_checked(&plain, spec, None, &start_opts)?;
@@ -1560,6 +1568,7 @@ fn assemble(
             n_grad: 0,
             outer_stop: None,
             outer_decrement: f64::NAN,
+            cores_used: 1,
             stop,
         },
         varcorr,

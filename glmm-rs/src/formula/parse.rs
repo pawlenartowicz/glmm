@@ -271,12 +271,10 @@ pub fn parse(input: &str) -> Result<ParsedFormula, ParseError> {
         ))
     } else if dep.starts_with("cbind(") {
         return Err(ParseError::Syntax {
-            pos: 0,
             msg: format!("cbind() takes exactly two column names, got '{dep}'"),
         });
     } else if !dep.is_empty() && !is_identifier(&dep) {
         return Err(ParseError::Syntax {
-            pos: 0,
             msg: format!("expected a response column name, got '{dep}'"),
         });
     } else {
@@ -292,12 +290,15 @@ pub fn parse(input: &str) -> Result<ParsedFormula, ParseError> {
     }
 
     // Read on the formula as written: the `+` cleaning below would drop a
-    // dangling `+`. `pos` counts characters, as identifiers may be non-ASCII.
+    // dangling `+`. The position is 0-based and counts characters, as
+    // identifiers may be non-ASCII.
     let written = input.trim_end();
     if written.ends_with('+') {
         return Err(ParseError::Syntax {
-            pos: written.chars().count() - 1,
-            msg: "the formula ends with '+': a term is missing after it".into(),
+            msg: format!(
+                "the formula ends with '+' at position {}: a term is missing after it",
+                written.chars().count() - 1
+            ),
         });
     }
 
@@ -318,14 +319,12 @@ pub fn parse(input: &str) -> Result<ParsedFormula, ParseError> {
         .collect();
     if offsets.len() > 1 {
         return Err(ParseError::Syntax {
-            pos: 0,
             msg: "at most one offset() term is allowed".into(),
         });
     }
     if let Some(expr) = offsets.into_iter().next() {
         if !(is_identifier(&expr) || parse_transform(&expr).is_some()) {
             return Err(ParseError::Syntax {
-                pos: 0,
                 msg: format!(
                     "offset() takes a column name or a whitelisted transform of one, got '{expr}'"
                 ),
@@ -347,7 +346,6 @@ pub fn parse(input: &str) -> Result<ParsedFormula, ParseError> {
         // guessed at.
         if explicit_intercept {
             return Err(ParseError::Syntax {
-                pos: 0,
                 msg: "the fixed part both writes the intercept (`1`) and removes it (`- 1` / `0`)"
                     .into(),
             });
@@ -390,7 +388,6 @@ pub fn parse(input: &str) -> Result<ParsedFormula, ParseError> {
     });
     if cbind.is_none() && predictors.iter().chain(slopes).any(|v| *v == dep) {
         return Err(ParseError::Syntax {
-            pos: 0,
             msg: format!("the response '{dep}' is also a term on the right-hand side"),
         });
     }
@@ -455,7 +452,6 @@ fn extract_stage(
             let name = &before[name_start..];
             if !name.is_empty() {
                 return Err(ParseError::Syntax {
-                    pos: 0,
                     msg: format!(
                         "'{name}{text}': a random-effect term `( … | g)` must stand alone, not \
                          after a name"
@@ -468,7 +464,6 @@ fn extract_stage(
         let after = snapshot[m.get(0).unwrap().end()..].trim_start();
         if !matches!(after.chars().next(), None | Some('+' | '-' | ')')) {
             return Err(ParseError::Syntax {
-                pos: 0,
                 msg: format!(
                     "'{text}{after}': a random-effect term `( … | g)` must stand alone, not \
                      before another term without a `+`"
@@ -507,7 +502,6 @@ fn re_lhs(lhs: &str) -> Result<(bool, Vec<String>), ParseError> {
     let tokens: Vec<&str> = rest.split('+').filter(|t| !t.is_empty()).collect();
     if let Some(token) = tokens.iter().find(|t| t.contains([':', '*'])) {
         return Err(ParseError::Syntax {
-            pos: 0,
             msg: format!(
                 "'{token}': a random slope on an interaction is not supported; compute it as a \
                  column and use that column as the slope"
@@ -516,7 +510,6 @@ fn re_lhs(lhs: &str) -> Result<(bool, Vec<String>), ParseError> {
     }
     if removed && tokens.contains(&"1") {
         return Err(ParseError::Syntax {
-            pos: 0,
             msg: format!(
                 "the random-effect term '{lhs}' both writes the intercept (`1`) and removes it \
                  (`- 1` / `0`)"
@@ -556,7 +549,6 @@ fn groupings(group: &str, what: &str) -> Result<Vec<String>, ParseError> {
         Ok(expand_grouping(group))
     } else {
         Err(ParseError::Syntax {
-            pos: 0,
             msg: format!("{what} takes column names joined by ':' or '/', got '{group}'"),
         })
     }
@@ -895,7 +887,6 @@ fn check_no_intercept_in_groups(s: &str) -> Result<(), ParseError> {
                             || EXPLICIT_INTERCEPT.is_match(inner))
                     {
                         return Err(ParseError::Syntax {
-                            pos: 0,
                             msg: "the intercept (`1`, `0` or `- 1`) cannot be written inside \
                                   parentheses"
                                 .into(),
@@ -921,7 +912,6 @@ const MAX_TERMS: usize = 10_000;
 /// The error of a piece past [`MAX_TERMS`].
 fn too_many_terms(piece: &str) -> ParseError {
     ParseError::Syntax {
-        pos: 0,
         msg: format!("'{piece}' expands to more than {MAX_TERMS} terms"),
     }
 }
@@ -974,7 +964,6 @@ impl GroupParser<'_> {
 
     fn syntax(&self, what: &str) -> ParseError {
         ParseError::Syntax {
-            pos: 0,
             msg: format!("{what} in term '{}'", self.s),
         }
     }
@@ -1163,7 +1152,6 @@ fn parse_single_identifier(s: &str) -> Result<String, ParseError> {
         Ok(s.to_string())
     } else {
         Err(ParseError::Syntax {
-            pos: 0,
             msg: format!("expected identifier, got '{s}'"),
         })
     }

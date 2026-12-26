@@ -104,6 +104,12 @@ impl EvalCounters {
         self.pending_pirls_iters = iters as u32;
     }
 
+    /// Keep the larger pending count of `self` and `other`: an evaluation run
+    /// as several solves commits its longest.
+    pub(crate) fn raise_pirls_iters(&mut self, other: &Self) {
+        self.pending_pirls_iters = self.pending_pirls_iters.max(other.pending_pirls_iters);
+    }
+
     pub(crate) fn commit_pirls_iters(&mut self) {
         let bucket = (self.pending_pirls_iters as usize).min(PIRLS_MAX_ITERS);
         self.pirls_hist[bucket] += 1;
@@ -145,6 +151,8 @@ impl EvalCounters {
     pub(crate) fn record_eval(&mut self, _stage: Stage, _obj: f64) {}
     #[inline(always)]
     pub(crate) fn set_pirls_iters(&mut self, _iters: usize) {}
+    #[inline(always)]
+    pub(crate) fn raise_pirls_iters(&mut self, _other: &Self) {}
     #[inline(always)]
     pub(crate) fn commit_pirls_iters(&mut self) {}
     #[inline(always)]

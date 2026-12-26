@@ -18,10 +18,6 @@ pub(crate) fn compare(inp: &mut Inputs) -> Result<Value, BindError> {
     check_response(&f1)?;
     let (family, link) = options::family_link(inp, &[&f0, &f1])?;
     let mut args = options::fit_options(inp, family, link, &[&f0, &f1])?;
-    // The ports hand both fits back as fits of their own, with no `condvar`
-    // argument, so they carry the conditional variances a port fit has by
-    // default.
-    args.options.condvar = true;
     let nsim = options::opt_nsim(inp)?;
     let seed = options::opt_seed(inp)?;
     let numeric = inp.numeric("numeric")?;

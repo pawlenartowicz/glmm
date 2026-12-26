@@ -24,8 +24,8 @@ lme4 has no sampling weights: its `weights` and fastglmm's are precision weights
 | `VarCorr(fit)` | `VarCorr(fit)` — SD/correlation-scale variance components, lme4-shaped, with a `Residual` row for a Gaussian mixed fit | `fit.varcorr` (vech-packed per grouping) plus `fit.stddev_corr(group_idx)`, which splits a grouping's block into a stddev vector and a correlation matrix |
 | `confint(fit)` | `confint(fit)`: Wald intervals off `vcov()`, on the t quantile where `summary()` tests with t (lmerTest's `contest1D(..., confint = TRUE)` on a Gaussian mixed model) and the normal quantile where it tests with z. lme4's default `confint(fit)` is the profile, not Wald | `fit.confint(level=0.95)`: the same intervals as a `(p, 2)` array in `fit.names` order, no `parm` argument |
 | `confint(fit, method = "profile")` | `confint(fit, method = "profile")`: lme4's profile-likelihood intervals of a Gaussian mixed model, one row per random-effect SD and correlation, `sigma` and coefficient, under lme4's `signames = FALSE` names (`sd_(Intercept)\|Subject`, `cor_Days.(Intercept)\|Subject`, `sigma`), with its `parm` shortcuts `"theta_"` and `"beta_"`. Profiled on the ML deviance; a REML fit is refitted by ML first, as lme4 does. The variance rows come block by block, each SD followed by its correlations, where lme4 2.0 lists every SD first, so match rows by name. A GLMM is refused, and `method = "boot"` is not available | `fit.profile_confint(level=0.95, parm=None)`: the same intervals as a `ProfileTable` with the ML estimates beside them |
-| `isSingular(fit)` | `isSingular(fit)` — boundary-fit flag, lme4's condition, computed by the kernel | `fit.singular` |
-| `ranef(fit)`, `ranef(fit, condVar = TRUE)` | `ranef(fit)` — named list of data frames, one per grouping, rows named by level, with lme4's `postVar` attribute (terms × terms × levels) unless `condVar = FALSE` | `fit.ranef_blocks` — a list of `{group, terms, levels, values, postvar, condsd}`, `values` an `(n_levels, n_terms)` array, `postvar` an `(n_levels, n_terms, n_terms)` array and `condsd` its diagonal's square roots, the two `None` on a fit that forms no conditional variances (not a DataFrame; the package's only dependency is numpy) |
+| `isSingular(fit)` | `fit$singular` — boundary-fit flag, lme4's condition, computed by the kernel. With lme4 loaded, lme4's `isSingular(fit)` returns the same flag | `fit.singular` |
+| `ranef(fit)`, `ranef(fit, condVar = TRUE)` | `ranef(fit)` — named list of data frames, one per grouping, rows named by level, with lme4's `postVar` attribute (terms × terms × levels) only when the fit was made with `condvar = TRUE` | `fit.ranef_blocks` — a list of `{group, terms, levels, values, postvar, condsd}`, `values` an `(n_levels, n_terms)` array, `postvar` an `(n_levels, n_terms, n_terms)` array and `condsd` its diagonal's square roots, the two `None` unless the fit was made with `condvar=True` (not a DataFrame; the package's only dependency is numpy) |
 | `fitted(fit)` | `fitted(fit)` — named numeric vector over the model frame's rows | `fit.fitted` — `(n,)` array |
 | `deviance(fit)` | `deviance(fit)`: as lme4 2.0-6, `lm` and `glm`: `-2 * logLik` on an ML Gaussian mixed model; on a REML one the REML criterion with a warning (`REML = TRUE` and `REML = FALSE`, which in lme4 give the ML deviance at the REML estimates, are errors; `-2 * logLik(fit)` gives the criterion without a warning); elsewhere the sum of squared deviance residuals at the conditional mean, the weighted residual sum of squares on OLS | no counterpart: `fit.deviance` is the optimizer criterion |
 | `predict(fit, newdata, re.form, type, allow.new.levels, se.fit)` | `predict(fit, newdata, re.form = NULL, type = "link", allow.new.levels = TRUE, se.fit = FALSE, level = 0.95, future = FALSE)`: a named vector, or with `se.fit` or `future` a list of `fit`, `se.fit`, `lower`, `upper`, `future.lower`, `future.upper`; `re.form` takes `NULL` or `NA` only | `fit.predict(newdata, type="link", re_form=None, allow_new_levels=True, se_fit=False, level=0.95, future=False)`: an array, or a dict of arrays; `re_form="NA"` for the fixed effects only |
@@ -98,6 +98,7 @@ four oracles (lme4, glmmTMB, MixedModels.jl, GLMMadaptive).
   `(1 | A:B)` matches lme4 exactly, since both sort lexicographically on the
   joined label. The profile intervals keep glmm's name for the inner block:
   `sd_(Intercept)|A:B`, where lme4 writes `sd_(Intercept)|B:A`.
+- Next to an intercept, a predictor whose spread is between 1e-7 and 1e-12 of its size (for example `x + 1e8` with a spread of 1) is kept, where lme4 and `lm` drop it as a copy of the intercept. glmm reports one coefficient more there.
 - An LMM is fitted by REML unless you ask for ML, as in lme4: `REML = FALSE`
   (Python `reml=False`) fits it by maximum likelihood, and that summary prints
   "Note: p-values can be somewhat anticonservative." under its title. On the
@@ -194,9 +195,12 @@ four oracles (lme4, glmmTMB, MixedModels.jl, GLMMadaptive).
   binomial logit or a Poisson log GLMM the two are the same. On a Gamma GLMM
   lme4's estimates also differ from the maximum-likelihood ones that glmm and
   glmmTMB report, so its predictions differ too.
-- **Some fits have no conditional variances**: a fit made with
-  `condvar = FALSE` (Python `condvar=False`), which skips them to save time
-  (up to about the time of the fit on a large crossed model), a model with
+- **Conditional variances need `condvar = TRUE` in the fit** (Python
+  `condvar=True`): `postVar` in `ranef(fit)`, and `predict(fit, se.fit = TRUE)`
+  with the random effects. The default skips them to save time
+  (up to about the time of the fit on a large crossed model).
+- **Some fits have no conditional variances**: a fit made without
+  `condvar = TRUE`, a model with
   random slopes on two or more groupings, a Gaussian model where glmm cannot pick a first grouping that leaves at most 500 levels, and no random slope, in the other crossed groupings, a model over the
   dense size limits (a random-effect block wider than 8, for example), and the
   larger GLMMs that use the packed layout (more than 5,792 crossed levels, for example). There `ranef(fit)` has no `postVar`

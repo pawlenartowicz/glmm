@@ -2,12 +2,14 @@
 //! A fit, its likelihood-ratio term table and a vector AGQ fit start no
 //! threads while in-fit parallelism is off. faer reads its global parallelism
 //! wherever a call does not pass `Par` itself, and when another crate in the
-//! build turns on faer's `rayon` feature that starts rayon's global pool; in a `parallel` build the AGQ kernels run on
-//! rayon whenever they are handed a cluster index. The test is the only one in
-//! its binary, so no other test can start the pool first.
+//! build turns on faer's `rayon` feature that starts rayon's global pool. In a
+//! `parallel` build an AGQ fit runs on rayon only when it has more than one
+//! block of clusters (over 256 rows) and may use more than one core; a survey
+//! fit never does. The test is the only one in its binary, so no other test can
+//! start the pool first.
 
 use glmm::formula::anova::{term_tests, TermTestOptions};
-use glmm::formula::{Column, Table};
+use glmm::formula::{lower, Column, Table};
 use glmm::inference::LinearKind;
 use glmm::{BinomialLink, Family, FitOptions, PoissonLink, WaldSe};
 
@@ -60,14 +62,44 @@ fn term_tables_and_vector_agq_fits_start_no_threads() {
     let terms = term_tests(&model, &TermTestOptions::default()).unwrap();
     assert_eq!(terms.choice.test, LinearKind::LikelihoodRatio);
 
-    // A random slope makes the AGQ vector (q = 2); `WaldSe::Rx` keeps its SE
-    // off the exact-derivative path, which runs on rayon in a `parallel` build.
-    let mut opts = FitOptions::default();
-    opts.nagq = 3;
-    opts.wald_se = WaldSe::Rx;
+    // A random slope makes the AGQ vector (q = 2). One block at the default
+    // `max_cores`, then several blocks on one core.
     let binomial = Family::Binomial {
         link: BinomialLink::Logit,
     };
-    glmm::formula::fit("yb ~ x + (1 + x | g)", &table, binomial, &opts).unwrap();
-    assert_eq!(threads(), before);
+    let big = Table {
+        columns: ["yb", "x", "g"]
+            .iter()
+            .map(|name| {
+                let (_, col) = table.columns.iter().find(|(c, _)| c == name).unwrap();
+                let rows = (0..10 * n).map(|i| i % n);
+                let col = match col {
+                    Column::Numeric(v) => Column::Numeric(rows.map(|i| v[i]).collect()),
+                    _ => {
+                        Column::factor_from_labels(&rows.map(|i| g[i].clone()).collect::<Vec<_>>())
+                    }
+                };
+                (name.to_string(), col)
+            })
+            .collect(),
+        n: 10 * n,
+    };
+    for (table, max_cores) in [(&table, None), (&big, std::num::NonZeroUsize::new(1))] {
+        for wald_se in [WaldSe::Rx, WaldSe::Hessian] {
+            let mut opts = FitOptions::default();
+            opts.nagq = 3;
+            opts.max_cores = max_cores;
+            opts.wald_se = wald_se;
+            glmm::formula::fit("yb ~ x + (1 + x | g)", table, binomial, &opts).unwrap();
+            assert_eq!(threads(), before, "{} rows, {wald_se:?}", table.n);
+        }
+    }
+
+    // A survey fit runs on one core, its unweighted AGQ start included.
+    let mut survey = lower("yb ~ x + (1 + x | g)", &big, binomial).unwrap();
+    survey.survey = Some(vec![vec![1.0; big.n]; 2]);
+    let mut opts = FitOptions::default();
+    opts.nagq = 3;
+    glmm::fit(&survey.data(), survey.spec(), &opts).unwrap();
+    assert_eq!(threads(), before, "survey fit");
 }

@@ -151,6 +151,7 @@ fit = glmm.fit(data, "s ~ x1 + (1 | group)", "binomial", link="probit", nagq=7)
   computed (satterthwaite=False)", `fit.confint()` gives normal intervals, and
   `fit.df_method` is `"disabled"`. OLS and the gamma and inverse-gaussian GLMs
   keep their residual df `n − p` whatever it says; no other family reads it.
+- `condvar`: `False` (default) skips the conditional variances of the random effects, which on a crossed model with many levels can take about as long as the fit. `True` computes them: `postvar` and `condsd` in `fit.ranef_blocks`, and `fit.predict(se_fit=True)` or `future=True` with the random effects, need it. See [`coming-from-lme4.md`](coming-from-lme4.md#predictions-simulation-and-conditional-variances) for the models that have none.
 - `reml`: `None` (default) or `True` fits a Gaussian mixed model by REML, except a survey fit,
   `False` by maximum likelihood, as lme4's `REML = FALSE`. The summary of an
   ML fit is titled "Linear mixed model fit by maximum likelihood [glmm]",
@@ -174,6 +175,7 @@ fit = glmm.fit(data, "s ~ x1 + (1 | group)", "binomial", link="probit", nagq=7)
   rows; `"Wald"` never makes them. They cost one refit per reduced model, and
   under `"auto"` one more for the fit itself; the fit itself is the same under
   every value.
+- `max_cores`: the most cores a fit by adaptive quadrature (`fit.nagq` above 1, not a survey fit) may use; every other fit uses one. `-1` (default) is every core this process may use, or the number in the environment variable `OMP_NUM_THREADS` when that is smaller. A whole number of at least 1 is cut only to the available cores, whatever `OMP_NUM_THREADS` says. Anything else raises `ValueError`. The results are the same on any number of cores. The refits of `glmm.anova`, `fit.r2()` and `fit.icc()` use the same argument. In Pyodide a fit always uses one core.
 
 **Survey weights.** `survey_weights=("w1", "w2")` names one column of `data` per level that holds its sampling weights, the level-1 (row) weight first and the top level last, as WeMix's `mix()` takes them: two columns for one grouping factor, three for students in classes in schools (`("w1", "w2", "w3")` with `(1 | school/class)`). They are not `weights`: `weights` are precision weights or trial counts and change how much each row's variance counts, while survey weights say how many units of the population a sampled row and a sampled group stand for. The fit maximizes the pseudo-likelihood of Rabe-Hesketh and Skrondal (2006) and reports sandwich standard errors with z tests; the two kinds of weights cannot be combined. `conditional_weights=True` says each column below the top holds weights conditional on the level above. `survey_scaling="size"` (or `"effective"`) rescales the row weights within each unit of the lowest grouping before the fit, as Stata's `pwscale()` does; the default `"none"` uses them as given, as WeMix does. A survey fit takes nested grouping factors, one per level above the rows, and a Gaussian (any number of levels), binomial (logit, 0/1 response) or Poisson (log) family at two or three levels; which grouping is which level comes from the data. A binomial or Poisson survey fit uses 25 quadrature nodes by default, and the Laplace approximation with an `AgqFallbackWarning` when the model has more than 3 random effects over all levels; pass `nagq=13` to match WeMix. There `nagq` above 1 takes at most 3 random effects over all levels. `fit.survey` holds the number of units of each grouping (`n_groups`, a dict), the grouping of each level (`levels`) and the covariance of all parameters; `fit.aic` and `fit.bic` are `nan`, and likelihood-ratio tests and `fit.simulate` do not apply. A survey fit is ML only: `reml=None` fits it by ML, and `reml=True` is an error on a Gaussian survey fit. `fit.loglik` is a pseudo-log-likelihood. `glmm.anova(fit)` gives Wald χ² rows on every family. `fit.r2()` and `fit.profile_confint()` are refused. `fit.icc()` gives only the adjusted ICC, and only on a Gaussian or binomial model with a random intercept and no random slope. See [`coming-from-wemix.md`](coming-from-wemix.md).
 
@@ -205,11 +207,11 @@ them). It is returned by `fit`, never constructed by callers.
 | `names` | coefficient names, aligned with `beta` |
 | `aliased` | `(p,)` bool — rank-deficient columns dropped (lme4's `NA` coefficients) |
 | `varcorr` | per grouping, in the order the groupings appear in the formula (lme4 instead sorts by decreasing number of levels): vech-packed lower-triangular RE covariance D̂ |
-| `tau2` | legacy per-element RE variances (q=1 only) — prefer `varcorr` |
 | `stddev_se` | SE of each RE stddev, θ layout (not beta-aligned): at the stddev's diagonal slot, `NaN` at the off-diagonal slots and where unavailable; not printed by `summary()` |
 | `dispersion` | φ (gamma / inverse-gaussian) / θ (negbin) / residual σ² (gaussian) / 1.0 (binomial, poisson) |
 | `re_groups` | per grouping, in `varcorr` order (formula order): `(name, [term names])` — what `summary()` labels the RE block with |
 | `n_eval` | optimizer objective evaluations (0 on the closed-form/IRLS paths) |
+| `cores_allowed`, `cores_used` | the number `max_cores` came to on this machine, and the cores the fit used: at most one per block of about 64 rows, and 1 on every fit without adaptive quadrature |
 | `n_grad`, `outer_stop`, `outer_decrement` | the gradient (BFGS) search, on the models `GradientSearchFallbackWarning` names: its gradient evaluations (not in `n_eval`), why it stopped (`"fdelta"`, `"pgrad"`, `"noise_floor"`, `"line_search"`, `"max_iter"`, `"grad_unavailable"`, `"non_finite"`), and its estimate of the deviance decrease left at the endpoint; `0` / `None` / `NaN` on every other fit |
 | `deviance` | minimized optimizer criterion — **not** comparable across models, and not an AIC input (see below) |
 | `loglik` | log-likelihood on `logLik()`'s scale (R/lme4); the REML criterion on a REML fit (see `reml`), the pseudo-log-likelihood on a survey fit, the ordinary log-likelihood on every other fit; `NaN` wherever `deviance`'s failure modes apply |
@@ -219,7 +221,7 @@ them). It is returned by `fit`, never constructed by callers.
 | `fitted` | `(n,)` fitted means μ̂ per row; NaN on non-converged fits |
 | `ranef` | random-effect conditional modes b̂, one block per grouping in `varcorr`/`re_groups` order, level-major; NaN on non-converged fits — prefer `ranef_blocks` for the labelled form, and do not slice this array yourself |
 | `ranef_levels` | level count per grouping, for slicing `ranef`; filled on every fit with random effects, also one that did not converge |
-| `ranef_blocks` | the same conditional modes, labelled: a list of dicts per grouping (`group`, `terms`, `levels`, `values`); empty on a fit without random effects, and on one that did not converge (where `ranef` is NaN) |
+| `ranef_blocks` | the same conditional modes, labelled: a list of dicts per grouping (`group`, `terms`, `levels`, `values`, and `postvar` and `condsd`, which are `None` unless the fit was made with `condvar=True`); empty on a fit without random effects, and on one that did not converge (where `ranef` is NaN) |
 | `converged` | numerical failure signals here (not an exception) — check before trusting `beta`/`se` |
 | `singular` | boundary (singular) fit — `>=1` RE variance component pinned at 0; mirrors lme4's `isSingular` |
 | `offset` | `(n,)` the offset the model was fitted with; `None` without one |
@@ -347,6 +349,7 @@ fixed term of one fit and returns a `TermTable`. Two models are compared in one 
 glmm.anova(fit)
 
 # Two formulas: glmm.compare fits both on the same rows, picking the estimator.
+# It takes nagq= and max_cores= as glmm.fit does.
 cmp = glmm.compare(data, "y ~ x1", "y ~ x1 + (1 | group)")
 cmp.table                  # a ComparisonTable; cmp.table["Pr(>Chisq)"]
 cmp.fit1                   # the Fit of the second formula

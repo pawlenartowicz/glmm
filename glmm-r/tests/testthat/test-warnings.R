@@ -124,7 +124,7 @@ test_that("singular is stored and printed", {
     "affected random effect. Affected: (Intercept) in g."))
   expect_identical(conditionMessage(got$cond), printed(row))
   expect_identical(got$fit$warnings$kind, "singular")
-  expect_true(isSingular(got$fit))
+  expect_true(got$fit$singular)
 })
 
 test_that("a single-level grouping is dropped with a warning, keeping the other grouping", {

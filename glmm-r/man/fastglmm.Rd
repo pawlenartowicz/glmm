@@ -18,7 +18,7 @@ fastglmm(
   dispersion = NULL,
   init.theta = NULL,
   satterthwaite = TRUE,
-  condvar = TRUE,
+  condvar = FALSE,
   REML = NULL,
   anova_test = c("auto", "Wald", "LRT"),
   weight_power = NULL,
@@ -26,6 +26,7 @@ fastglmm(
   survey_weights = NULL,
   cWeights = FALSE,
   survey_scaling = "none",
+  max_cores = -1,
   ...
 )
 }
@@ -114,8 +115,8 @@ then use z and normal quantiles and say "df not computed", and
 keep their residual df whatever it says.}
 
 \item{condvar}{compute the conditional variances of the random effects
-(default \code{TRUE}), which \link[=ranef.fastglmm]{ranef()}'s \code{postVar} attribute
-and a conditional \link[=predict.fastglmm]{predict()} with \code{se.fit} or \code{interval}
+(default \code{FALSE}), which \link[=ranef.fastglmm]{ranef()}'s \code{postVar} attribute
+and a conditional \link[=predict.fastglmm]{predict()} with \code{se.fit} or \code{future}
 read. \code{FALSE} skips them, which saves up to about the time of the fit
 itself on a crossed model with many levels: \code{ranef()} then leaves
 \code{postVar} off, and \code{ranef(fit, condVar = TRUE)} and such a \code{predict()} are
@@ -218,6 +219,17 @@ are scaled; the weights of level 2 and above are used as given. Stata's
 \code{mixed} calls these \code{pwscale(size)} and \code{pwscale(effective)}. Any value
 but \code{"none"} needs \code{survey_weights}.}
 
+\item{max_cores}{how many cores an adaptive quadrature fit (\code{nAGQ} above 1,
+without \code{survey_weights}) may use; every other fit uses one. The results
+are the same on any number of cores. \code{-1} (the default) is every core this
+process may use, but at most the smallest of these limits that is set:
+\code{getOption("mc.cores")}, the environment variable \code{OMP_THREAD_LIMIT}, and
+2 while \verb{_R_CHECK_LIMIT_CORES_} limits the cores of an \verb{R CMD check}. A
+whole number of at least 1 is at most that many cores, whatever these
+limits say, and never more than the process may use. In webR a fit always
+uses one core. The refits of \link[=anova.fastglmm]{anova()}, \code{\link[=r2]{r2()}} and \code{\link[=icc]{icc()}}
+use the same argument, and read the limits again when they run.}
+
 \item{...}{intercepted, never silently swallowed. The known lme4 arguments
 (\code{control}, \code{verbose}, \code{contrasts}) raise errors saying why they cannot
 be honored; unknown names error as unused arguments.}
@@ -225,7 +237,7 @@ be honored; unknown names error as unused arguments.}
 \value{
 An object of class \code{"fastglmm"}: fixed effects (\link{fixef}), Wald
 covariance (\code{vcov()}), variance components on the SD/correlation scale
-(\link{VarCorr}), \code{converged} and \code{singular} flags (\link{isSingular}), a
+(\link{VarCorr}), \code{converged} and \code{singular} flags (\link[=isSingular.fastglmm]{isSingular}), a
 \code{diagnostics} list (the solver's own report: \code{boundary}, \code{pinned},
 \code{notes}, plus the three flags above), a \code{warnings} data.frame (one row
 per warning the call raised: \code{tier}, \code{kind}, \code{title}, \code{message}; match on
@@ -238,7 +250,10 @@ it converged, otherwise \code{"line_search"}, \code{"max_iter"},
 decrease left; it runs on the models the
 \code{"fastglmm_gradient_search_fallback"} warning names, and they describe it
 even when the derivative-free search finished the fit; \code{0},
-\code{NA_character_} and \code{NaN} on every fit that ran no gradient search), the
+\code{NA_character_} and \code{NaN} on every fit that ran no gradient search),
+\code{cores_allowed} (the number of cores \code{max_cores} came to on this machine)
+and \code{cores_used} (how many the fit used, 1 on a fit without adaptive
+quadrature), the
 per-coefficient \code{coef_df} (the t test's degrees of freedom,
 \code{NaN} where the test is z and on an OLS or dispersion-GLM fit that did not
 converge) and \code{coef_p} (its p-value), \code{df_method}

@@ -177,8 +177,8 @@
 #'   `$df_method` is `"disabled"`. OLS and the Gamma and inverse-Gaussian GLMs
 #'   keep their residual df whatever it says.
 #' @param condvar compute the conditional variances of the random effects
-#'   (default `TRUE`), which [ranef()][ranef.fastglmm]'s `postVar` attribute
-#'   and a conditional [predict()][predict.fastglmm] with `se.fit` or `interval`
+#'   (default `FALSE`), which [ranef()][ranef.fastglmm]'s `postVar` attribute
+#'   and a conditional [predict()][predict.fastglmm] with `se.fit` or `future`
 #'   read. `FALSE` skips them, which saves up to about the time of the fit
 #'   itself on a crossed model with many levels: `ranef()` then leaves
 #'   `postVar` off, and `ranef(fit, condVar = TRUE)` and such a `predict()` are
@@ -273,13 +273,23 @@
 #'   are scaled; the weights of level 2 and above are used as given. Stata's
 #'   `mixed` calls these `pwscale(size)` and `pwscale(effective)`. Any value
 #'   but `"none"` needs `survey_weights`.
+#' @param max_cores how many cores an adaptive quadrature fit (`nAGQ` above 1,
+#'   without `survey_weights`) may use; every other fit uses one. The results
+#'   are the same on any number of cores. `-1` (the default) is every core this
+#'   process may use, but at most the smallest of these limits that is set:
+#'   `getOption("mc.cores")`, the environment variable `OMP_THREAD_LIMIT`, and
+#'   2 while `_R_CHECK_LIMIT_CORES_` limits the cores of an `R CMD check`. A
+#'   whole number of at least 1 is at most that many cores, whatever these
+#'   limits say, and never more than the process may use. In webR a fit always
+#'   uses one core. The refits of [anova()][anova.fastglmm], [r2()] and [icc()]
+#'   use the same argument, and read the limits again when they run.
 #' @param ... intercepted, never silently swallowed. The known lme4 arguments
 #'   (`control`, `verbose`, `contrasts`) raise errors saying why they cannot
 #'   be honored; unknown names error as unused arguments.
 #'
 #' @return An object of class `"fastglmm"`: fixed effects ([fixef]), Wald
 #'   covariance (`vcov()`), variance components on the SD/correlation scale
-#'   ([VarCorr]), `converged` and `singular` flags ([isSingular]), a
+#'   ([VarCorr]), `converged` and `singular` flags ([isSingular][isSingular.fastglmm]), a
 #'   `diagnostics` list (the solver's own report: `boundary`, `pinned`,
 #'   `notes`, plus the three flags above), a `warnings` data.frame (one row
 #'   per warning the call raised: `tier`, `kind`, `title`, `message`; match on
@@ -292,7 +302,10 @@
 #'   decrease left; it runs on the models the
 #'   `"fastglmm_gradient_search_fallback"` warning names, and they describe it
 #'   even when the derivative-free search finished the fit; `0`,
-#'   `NA_character_` and `NaN` on every fit that ran no gradient search), the
+#'   `NA_character_` and `NaN` on every fit that ran no gradient search),
+#'   `cores_allowed` (the number of cores `max_cores` came to on this machine)
+#'   and `cores_used` (how many the fit used, 1 on a fit without adaptive
+#'   quadrature), the
 #'   per-coefficient `coef_df` (the t test's degrees of freedom,
 #'   `NaN` where the test is z and on an OLS or dispersion-GLM fit that did not
 #'   converge) and `coef_p` (its p-value), `df_method`
@@ -362,7 +375,7 @@ fastglmm <- function(formula, data, family = gaussian(),
                      dispersion = NULL,
                      init.theta = NULL,
                      satterthwaite = TRUE,
-                     condvar = TRUE,
+                     condvar = FALSE,
                      REML = NULL,
                      anova_test = c("auto", "Wald", "LRT"),
                      weight_power = NULL,
@@ -370,6 +383,7 @@ fastglmm <- function(formula, data, family = gaussian(),
                      survey_weights = NULL,
                      cWeights = FALSE,
                      survey_scaling = "none",
+                     max_cores = -1,
                      ...) {
   .check_dots(...)
   anova_test <- .choice(anova_test, c("auto", "Wald", "LRT"))
@@ -480,11 +494,11 @@ fastglmm <- function(formula, data, family = gaussian(),
     anova_test = if (identical(anova_test, "auto")) "Wald" else anova_test,
     weight_power = weight_power, se_type = se_type,
     survey_levels = .survey_levels(frame), survey_scaling = survey_scaling,
-    row_index = row_index, row_base = 1L
+    max_cores = .max_cores(max_cores), row_index = row_index, row_base = 1L
   ))
 
   fit <- .fit_object(r, store, fam$object, f_str, frame, cols$factors, row_index, match.call(),
-                     data_name)
+                     data_name, max_cores)
   if (!is.null(fit$survey)) {
     fit$survey$weights <- survey_weights
     fit$survey$conditional <- cWeights
@@ -505,8 +519,10 @@ fastglmm <- function(formula, data, family = gaussian(),
 # "fastglmm" list. fastglmm() and compare() share it, so a fit made by
 # compare() is the object fastglmm() makes. `row_index` is each frame row's
 # 1-based position in the caller's data; `factors` the factor columns of
-# `frame` as .marshal() built them for the fit.
-.fit_object <- function(r, store, family, f_str, frame, factors, row_index, call, data_name) {
+# `frame` as .marshal() built them for the fit; `max_cores` the caller's
+# argument as given.
+.fit_object <- function(r, store, family, f_str, frame, factors, row_index, call, data_name,
+                        max_cores) {
   # The options the fit did not use, worded by the native code in this port's
   # spelling, after the data-prep warning and before the fit's own.
   for (w in r$argument_notes) .warn_entry(store, w, .note_class(w$kind))
@@ -625,6 +641,15 @@ fastglmm <- function(formula, data, family = gaussian(),
     n_grad = r$n_grad,
     outer_stop = r$outer_stop %||% NA_character_,
     outer_decrement = r$outer_decrement,
+    # How many cores `max_cores` allowed on this machine, and how many the fit
+    # used: more than 1 only on an adaptive-quadrature fit.
+    cores_allowed = r$cores_allowed,
+    cores_used = r$cores_used,
+    # `max_cores` as the caller gave it, private: a refit works the limits out
+    # again, so in a worker process it keeps to that worker's. NULL on a fit
+    # saved before it, which .max_cores() callers read as the default. Mirrors
+    # the Python port - change together.
+    .max_cores = max_cores,
     deviance = r$deviance,
     # logLik()/AIC()/BIC() inputs. `reml` says the `loglik` is a REML criterion
     # (a Gaussian mixed model fitted by REML, or an OLS fit made with
@@ -980,6 +1005,37 @@ fastglmm <- function(formula, data, family = gaussian(),
     }
   }
   list(numeric = numeric_cols, factors = factor_cols)
+}
+
+# The caller's `max_cores` as the native code takes it: a -1 becomes the
+# smallest limit that is set, and every other value goes unchanged to the
+# native check. That check reads NULL as an argument left out, so NULL is
+# refused here, in its words (glmm-bind/src/options.rs) - change together.
+.max_cores <- function(x) {
+  if (is.null(x)) {
+    stop("max_cores must be -1 (every available core) or a whole number of at least 1, got NULL",
+         call. = FALSE)
+  }
+  if (is.numeric(x) && length(x) == 1L && x %in% -1) .default_cores() else x
+}
+
+# The smallest limit on the default `max_cores`, or -1 when none is set. R
+# itself reads _R_CHECK_LIMIT_CORES_ this way in parallel::makeCluster().
+.default_cores <- function() {
+  check <- tolower(Sys.getenv("_R_CHECK_LIMIT_CORES_"))
+  limits <- c(.core_limit(getOption("mc.cores")), .core_limit(Sys.getenv("OMP_THREAD_LIMIT")),
+              if (nzchar(check) && check != "false") 2)
+  if (length(limits)) min(limits) else -1
+}
+
+# The whole number of at least 1 that a setting of another program starts
+# with ("4", 4 or "4,2"), or NULL: a bad value there must not stop a fit.
+# useBytes, because matching an invalid string is an error without it.
+.core_limit <- function(v) {
+  v <- if (is.atomic(v)) as.character(v)[1L] else ""
+  if (!grepl("^[ \t]*[0-9]+[ \t]*(,|$)", v, useBytes = TRUE)) return(NULL)
+  n <- as.numeric(sub(",.*", "", v, useBytes = TRUE))
+  if (n >= 1) n
 }
 
 # The classes of a note of `kind`: "fastglmm_<kind>", then

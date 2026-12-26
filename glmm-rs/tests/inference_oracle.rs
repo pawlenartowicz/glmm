@@ -324,10 +324,12 @@ const GAMMA_WALD_F: &str = "anova_linear_hypothesis_glm_gamma";
 /// `(1 | g)` against OLS, both REML). Only their statistic is gated here
 /// (their p is gated in `src/inference/rlrt_oracle_tests.rs`), so any valid
 /// count does.
-const ENVELOPE_OPTS: CompareOptions = CompareOptions {
-    nsim: 1000,
-    seed: 20261012,
-};
+fn envelope_opts() -> CompareOptions {
+    let mut o = CompareOptions::default();
+    o.nsim = 1000;
+    o.seed = 20261012;
+    o
+}
 
 /// One fitted side of a comparison, or the one fit of a per-term table, with
 /// the options it was fitted with.
@@ -559,7 +561,7 @@ fn anova_pairs(compared: &mut BTreeSet<String>) {
                         (full.model.fit(), full_ll),
                     ],
                 );
-                let c = compare(&reduced.model, &full.model, &ENVELOPE_OPTS)
+                let c = compare(&reduced.model, &full.model, &envelope_opts())
                     .unwrap_or_else(|err| panic!("{at}: {err}"));
                 let ComparisonTest::Lr(test) = &c.test else {
                     panic!("{at}: not a likelihood-ratio test")
@@ -597,7 +599,7 @@ fn anova_pairs(compared: &mut BTreeSet<String>) {
                         (sides[1].model.fit(), logliks[1]),
                     ],
                 ) || other_objective);
-            let c = compare(&sides[0].model, &sides[1].model, &ENVELOPE_OPTS)
+            let c = compare(&sides[0].model, &sides[1].model, &envelope_opts())
                 .unwrap_or_else(|err| panic!("{name}: {err}"));
             match (reference, &c.test) {
                 ("f", ComparisonTest::Linear(test)) => {
@@ -1844,8 +1846,8 @@ fn assert_inference_divergences_all_fired(compared: &BTreeSet<String>) {
 
 /// The GLM conditioning band report and its one gate. Every fit goes through
 /// the loop tier with the default standardization: `glmm::fit` runs the alias
-/// gate, which drops design a's last column once its raw pivot passes
-/// `ALIAS_EPS`, and the loop tier skips that gate.
+/// gate, which drops design a's last column once its raw pivot ratio falls
+/// below `ALIAS_TOL`² = 1e-14, and the loop tier skips that gate.
 #[cfg(feature = "loop_advanced")]
 mod conditioning {
     use super::{inference, member_family, number, numbers};

@@ -27,7 +27,7 @@ How it is validated, how the solvers work and why it is fast: see the [project R
 GLMM is in beta. Not all features are implemented yet, and not all edge cases are tested. Every release is strictly tested on almost 1,000 test models and compared with other packages.
 
 Planned next:
-- parallel fits by default and lower memory use
+- lower memory use
 - more than one start for fits that can stop at a worse local optimum
 - an HTML report of a fit
 
@@ -70,7 +70,7 @@ fixef(fit)       # fixed effects
 vcov(fit)        # full Wald covariance
 VarCorr(fit)     # SD/correlation-scale variance components, lme4-shaped
 confint(fit)     # Wald intervals on the summary's t or z quantiles
-isSingular(fit)  # boundary-fit flag, lme4's condition
+fit$singular     # boundary-fit flag, lme4's condition
 anova(fit)       # tests of the fixed terms (Type III)
 compare(data, y ~ x1, y ~ x1 + (1 | subject))  # two nested models, fitted and compared
 pairwise(fit, "f")   # pairwise comparisons of the levels of factor f (Holm)
@@ -78,6 +78,10 @@ predict(fit, newdata = new_data)  # predictions on new rows
 ```
 
 `nAGQ = k` (odd, up to 25) turns on adaptive quadrature for binomial, Poisson, negative binomial and Gamma models with one grouping factor and up to 3 random effects per group. With two or more grouping factors it is an error, as in lme4: use `nAGQ = 1`. With more than 3 random effects per group, fastglmm **warns and uses Laplace instead**, where lme4 stops with an error, so watch for the warning.
+
+## Cores
+
+A fit by adaptive quadrature (`nAGQ` above 1) can use every core the R process may use, or as many as `getOption("mc.cores")` or `OMP_THREAD_LIMIT` says when that is smaller. `max_cores = n` limits it to `n` cores. Every other fit, and every survey-weighted fit, uses one core. The results are the same on any number of cores. To run many fits at once with `parallel::mclapply` or `parallel::parLapply`, see [Running many fits](https://github.com/pawlenartowicz/glmm/blob/main/documentation/many-fits.md).
 
 ## Documentation
 

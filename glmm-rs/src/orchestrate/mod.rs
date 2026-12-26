@@ -31,8 +31,7 @@ pub use design::{
 };
 pub use fit::{
     compare_options, run_compare, run_fit, term_columns, CompareResult, DesignSummary, DfMethod,
-    FitResult, NoteInfo, RanefBlock, SurveyRecord, TermColumns, TermTableError, DEFAULT_NSIM,
-    DEFAULT_SEED, MAX_NSIM,
+    FitResult, NoteInfo, RanefBlock, SurveyRecord, TermColumns, TermTableError, MAX_NSIM,
 };
 pub use predict::{predict, predict_columns, simulate, PredictResult};
 pub use stored::{
@@ -51,6 +50,7 @@ pub use crate::fit::vech_stddev_corr;
 /// Why a fit did not converge, as [`FitResult::stop`] carries it.
 pub use crate::fit::StopReason;
 use crate::formula::anova::{ChoiceReason, TestChoice};
+pub use crate::formula::anova::{DEFAULT_NSIM, DEFAULT_SEED};
 use crate::formula::{Adjust, RatioKind};
 use crate::inference::{LinearKind, Objective};
 /// The per-entry θ box of the LMM and GLMM searches, which the ports'

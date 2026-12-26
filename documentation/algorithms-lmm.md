@@ -1290,7 +1290,7 @@ a positive one against `nsim = 0` (a caller error) gives NaN.
 
 **The draws and the stream tag** (`null_draws`). `RlrtConfig` carries `nsim`
 and `seed`, both chosen by the caller (`rlrt.rs` keeps no default and no RNG
-state), and `parallel_inner`. Draw `b` (`b = 0, …, nsim − 1`) reads only its
+state). Draw `b` (`b = 0, …, nsim − 1`) reads only its
 own stream, `CommonStatsRng::new_tagged(seed, b, STREAM_TAG_RLRT)` from
 `commonstats` (the tag is `0x524C_5254_4E55_4C4C`, ASCII `RLRTNULL`):
 
@@ -1303,10 +1303,7 @@ own stream, `CommonStatsRng::new_tagged(seed, b, STREAM_TAG_RLRT)` from
    word is drawn.
 
 So a draw is a pure function of `(seed, b)` and the design: the first `B`
-draws of a longer run are the same values, and the draws run in fixed chunks
-of `NULL_CHUNK = 1024`, each writing its own slice of the output, so
-`parallel_inner` (live only in a `parallel` build on a non-`wasm32` target)
-is bitwise the serial loop. Of the result (`RlrtResult`), a caller reads
+draws of a longer run are the same values. Of the result (`RlrtResult`), a caller reads
 `statistic`, `p_value`, `nsim` (the draws made) and `seed`.
 
 **The envelope and the refusals.** `exact_rlrt` checks neither the criterion

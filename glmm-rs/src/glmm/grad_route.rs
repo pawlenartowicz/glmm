@@ -83,10 +83,10 @@ struct GradSearch<'a, 'd> {
     /// Quadrature nodes: 1 (Laplace) or the AGQ order.
     nagq: u8,
     /// The AGQ gradient's own row index and buffers (`ws.agq_gd`); `Some`
-    /// exactly when `nagq > 1`.
+    /// exactly when `nagq > 1` on a fit without blocks (`sc.agq_blocks`).
     agq_gd: Option<&'a mut agq_gradient::AgqGd>,
     /// The fit's evaluation buffers, handed to each value evaluation as the
-    /// joint search hands them (`cluster_rows` is `None` at `nagq == 1`).
+    /// joint search hands them (`cluster_rows` is empty at `nagq == 1`).
     sc: &'a mut EvalScratch<'d>,
     pirls_exhausted: &'a mut u32,
     counters: &'a mut crate::counters::EvalCounters,
@@ -179,23 +179,31 @@ impl crate::optim::GradObjective for GradSearch<'_, '_> {
         self.u_inc[..k].copy_from_slice(&self.sc.pirls.u[..k]);
         let d = self.data;
         let (n_theta, p, n) = (self.n_theta, d.p, d.n);
-        if let Some(gd) = self.agq_gd.as_deref_mut() {
-            // AGQ: `[λ | β]` in the caller's units, so `d.x` is the design.
-            // A row at the link's clamp leaves the gradient undefined: a
-            // silent hand-over, as an undefined Laplace gradient is.
-            let ok = agq_gradient::assemble(
-                d.family,
-                self.nagq,
-                d.groupings.n_primary,
-                self.sc.pirls,
-                d.prior_w,
-                d.x,
-                d.y,
-                &gd.idx,
-                self.x_last,
-                &mut gd.sc,
-                g,
-            );
+        // AGQ: `[λ | β]` in the caller's units, so `d.x` is the design. A row
+        // at the link's clamp leaves the gradient undefined: a silent
+        // hand-over, as an undefined Laplace gradient is.
+        let agq = if self.nagq == 1 {
+            None
+        } else if let Some(blocks) = self.sc.agq_blocks.as_deref_mut() {
+            Some(blocks.gradient(self.sc.cores, d, self.nagq, self.x_last, g))
+        } else {
+            self.agq_gd.as_deref_mut().map(|gd| {
+                agq_gradient::assemble(
+                    d.family,
+                    self.nagq,
+                    d.groupings.n_primary,
+                    self.sc.pirls,
+                    d.prior_w,
+                    d.x,
+                    d.y,
+                    &gd.idx,
+                    self.x_last,
+                    &mut gd.sc,
+                    g,
+                )
+            })
+        };
+        if let Some(ok) = agq {
             if !ok || !g.iter().all(|v| v.is_finite()) {
                 return false;
             }
@@ -513,12 +521,13 @@ pub(super) fn gradient_route<'a>(
         }
     }
     beta_scale.to_search(&mut params[n_theta..nb_col]);
-    // AGQ: the gradient's row index and buffers, built on the first such
-    // fit and kept for the SE step's gradient-difference Hessian.
-    if nagq > 1 && !agq_gd.as_ref().is_some_and(|g| g.matches_shape(p, nagq)) {
+    // AGQ without blocks: the gradient's row index and buffers, built on the
+    // first such fit and kept for the SE step's gradient-difference Hessian.
+    let whole = nagq > 1 && sc.agq_blocks.is_none();
+    if whole && !agq_gd.as_ref().is_some_and(|g| g.matches_shape(p, nagq)) {
         *agq_gd = Some(Box::new(agq_gradient::AgqGd::for_shape(p, nagq)));
     }
-    let mut agq_gd = agq_gd.as_deref_mut().filter(|_| nagq > 1);
+    let mut agq_gd = agq_gd.as_deref_mut().filter(|_| whole);
     if let Some(gd) = agq_gd.as_deref_mut() {
         gd.idx.ensure(&cluster_ids[..n], groupings.n_primary);
     }

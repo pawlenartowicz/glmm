@@ -72,9 +72,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env:
-      # The dhat bounded-allocation gates assert exact alloc counts; faer/rayon
-      # multi-thread jitter perturbs them, so pin the pool to one thread.
-      RAYON_NUM_THREADS: 1
+      # Rayon's global pool: 4 threads on the `parallel` leg, so that its fits
+      # really run on several cores; one thread on the others.
+      RAYON_NUM_THREADS: ${{ matrix.name == 'parallel' && 4 || 1 }}
     strategy:
       # A failing feature config must not cancel the others — we want every
       # leg's result on one push, not just the first to break.
@@ -85,9 +85,11 @@ jobs:
         #   loop_advanced  — unstable scratch-explicit surface, off by default;
         #                    must still compile+pass so the hot-path consumer
         #                    never breaks silently.
-        #   parallel       — rayon in-fit parallelism (AGQ cluster loop), off by
-        #                    default; includes the bit-identity test pinning it
-        #                    to the serial path's exact output.
+        #   parallel       — adaptive-quadrature fits on several cores, by
+        #                    blocks of clusters, off by default; includes the
+        #                    tests that every number of cores gives the same
+        #                    bits. With loop_advanced, whose `max_cores: None`
+        #                    means one core.
         #   no-default     — the parse-once/fit-many formula-free kernel; the
         #                    formula tests are #![cfg(feature = "formula")] and
         #                    skip themselves.
@@ -101,7 +103,7 @@ jobs:
         include:
           - { name: default, flags: "" }
           - { name: loop_advanced, flags: "--features loop_advanced" }
-          - { name: parallel, flags: "--features parallel" }
+          - { name: parallel, flags: '--features "parallel loop_advanced"' }
           - { name: no-default, flags: "--no-default-features" }
           - { name: counters, flags: "--features counters" }
           - { name: orchestrate, flags: "--features orchestrate" }
@@ -148,6 +150,8 @@ jobs:
         # rayon is target-dep-excluded on wasm32, so the feature must compile to
         # a no-op here, never pull rayon in or break the build.
         run: cargo check --target wasm32-unknown-unknown --features parallel
+      - name: check (glmm-bind, the layer under the Python and R packages)
+        run: cargo check -p glmm-bind --target wasm32-unknown-unknown
 
   # ── wasm-test: run the lib tests on wasm32 under wasmtime ─────────────────
   # The check above only compiles. Fits on wasm32 round differently (no FMA

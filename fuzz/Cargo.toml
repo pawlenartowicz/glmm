@@ -1,0 +1,30 @@
+[package]
+name = "glmm-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2021"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+# The parser is public only with `orchestrate`.
+glmm = { path = "../glmm-rs", features = ["orchestrate"] }
+
+# Its own workspace: the root one builds on stable.
+[workspace]
+
+[[bin]]
+name = "formula_parse"
+path = "fuzz_targets/formula_parse.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "formula_lower"
+path = "fuzz_targets/formula_lower.rs"
+test = false
+doc = false
+bench = false

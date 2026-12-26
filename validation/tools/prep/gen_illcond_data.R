@@ -19,8 +19,8 @@
 #                          min/max L-diagonal statistic would throw the whole
 #                          fit away purely over a choice of units.
 #   sim_entangled_pair_lmm y ~ 1 + t + v + z + (1|g)  v = t*(1 + 3e-6*(-1)^i),
-#                          near-collinear with t but four orders clear of
-#                          ALIAS_EPS, so nothing is redundant and no column may
+#                          near-collinear with t but 30 times clear of the
+#                          alias gate, so nothing is redundant and no column may
 #                          be dropped. t and v are not separately identified to
 #                          any useful precision and BOTH engines say so, each
 #                          reporting |beta| ~ 3.8e7 with a standard error of the

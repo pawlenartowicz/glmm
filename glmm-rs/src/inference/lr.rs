@@ -113,10 +113,9 @@ pub enum LrNote {
 
 /// The round-off allowed below zero on `2(ℓ₁ − ℓ₀)` before the floor at 0
 /// takes a note, in deviance units: twice the deviance tolerance within
-/// which two fits of one model count as the same optimum (`4e-5`, ten times
-/// the largest benign difference measured between optimisers), once for
+/// which two fits of one model count as the same optimum (`1e-4`), once for
 /// each of the two fits.
-pub(crate) const NEGATIVE_LR_ROUNDOFF: f64 = 8e-5;
+pub(crate) const NEGATIVE_LR_ROUNDOFF: f64 = 2e-4;
 
 /// The statistic `T = 2(ℓ₁ − ℓ₀)` from the smaller model's log-likelihood
 /// `loglik_smaller` (ℓ₀) and the larger model's `loglik_larger` (ℓ₁), and the

@@ -9,8 +9,8 @@
 \arguments{
 \item{object}{a \link{fastglmm} fit.}
 
-\item{condVar}{\code{TRUE} (the default) to attach the conditional variances as
-a \code{postVar} attribute, \code{FALSE} for the modes alone.}
+\item{condVar}{\code{TRUE} (the default) to attach the conditional variances, if
+the fit has them, as a \code{postVar} attribute, \code{FALSE} for the modes alone.}
 
 \item{...}{unused.}
 }
@@ -29,16 +29,17 @@ a grouping factor lands in is a data-dependent speed decision, so only the
 layer that made it can say which level a number belongs to. Padded slots of a
 nested grouping carry no level and are not reported.
 
-With \code{condVar = TRUE} (the default) each data frame carries a \code{postVar}
-attribute, as lme4's does: an array of terms x terms x levels holding each
-level's conditional covariance of its random effects given the data, at the
-fitted parameters. A fit made with \code{condvar = FALSE} has none, and some
+On a fit made with \code{condvar = TRUE} (see \code{\link[=fastglmm]{fastglmm()}}) each data frame
+carries a \code{postVar} attribute, as lme4's does: an array of terms x terms x
+levels holding each level's conditional covariance of its random effects
+given the data, at the fitted parameters. A fit made with
+\code{condvar = FALSE}, the default, has none, and some
 layouts form none: a model with random slopes on two or more groupings, a
 Gaussian model where the fit cannot pick a first grouping that leaves at most
 500 levels, and no random slope, in the other crossed groupings, one over
 the dense size limit (all fitted by the sparse solver), and a GLMM on the
-packed layout. There an explicit \code{condVar = TRUE} is an error, and
-the default leaves the attribute off.
+packed layout. On all of these an explicit \code{condVar = TRUE} is an error, and
+the default leaves the attribute off without a message.
 
 Adds a method to \code{nlme::ranef}, the generic \code{lme4::ranef} also uses (lme4
 adds methods to nlme's generic rather than declaring its own), so a

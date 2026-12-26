@@ -289,6 +289,8 @@ def fit_one(cell):
         kw["anova_test"] = "Wald"
         # condvar off, as the Rust engine fits with FitOptions::default().
         kw["condvar"] = False
+        # One core, as the Rust engine: times do not depend on the core count.
+        kw["max_cores"] = 1
         fh = timed_fit(
             lambda sat: glmm.fit(
                 data, formula, _FAMILY[cell["family"]], wald_se="hessian", satterthwaite=sat, **kw

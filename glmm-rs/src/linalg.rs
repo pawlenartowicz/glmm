@@ -2,6 +2,13 @@
 
 use crate::scalar::Scalar;
 
+/// `y ← y + c·x` over `x`'s length.
+pub(crate) fn axpy(c: f64, x: &[f64], y: &mut [f64]) {
+    for (y, x) in y.iter_mut().zip(x) {
+        *y += c * x;
+    }
+}
+
 /// In-place lower Crout Cholesky of a `q×q` block stored row-major in `blk`
 /// (lower triangle read; on return the lower triangle holds L). Returns false on
 /// a non-positive pivot — the module's failure surface. Shared by the GLMM

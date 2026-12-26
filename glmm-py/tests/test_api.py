@@ -112,6 +112,7 @@ def test_fit_signature_matches_spec():
         "survey_weights",
         "conditional_weights",
         "survey_scaling",
+        "max_cores",
     ]
     p = sig.parameters
     assert p["family"].default == "gaussian"
@@ -134,13 +135,14 @@ def test_fit_signature_matches_spec():
         "survey_weights",
         "conditional_weights",
         "survey_scaling",
+        "max_cores",
     ]:
         assert p[name].kind is inspect.Parameter.KEYWORD_ONLY, name
     assert p["link"].default is None
     assert p["wald_se"].default == "hessian"
     assert p["nagq"].default is None
     assert p["satterthwaite"].default is True
-    assert p["condvar"].default is True
+    assert p["condvar"].default is False
     assert p["reml"].default is None
     assert p["anova_test"].default == "auto"
     assert p["weight_power"].default is None
@@ -148,6 +150,7 @@ def test_fit_signature_matches_spec():
     assert p["survey_weights"].default is None
     assert p["conditional_weights"].default is False
     assert p["survey_scaling"].default == "none"
+    assert p["max_cores"].default == -1
 
 
 # `reml=`: twelve groups of eight rows with a random intercept, a Gaussian, a
@@ -342,6 +345,7 @@ def test_a_fit_stored_by_0_6_x_prints_its_summary_and_refuses_r2_and_icc():
     m = _sleep_fit("Reaction ~ Days + (Days | Subject)")
     o = object.__new__(glmm.Fit)
     o.__dict__.update({k: v for k, v in m.__dict__.items() if k != "_kernel_parts"})
+    o.__dict__["tau2"] = np.array([1.0])  # a field such a fit has and `Fit` lacks
     old = pickle.loads(pickle.dumps(o))
     assert old.summary_object().text() == m.summary_object().text().replace(_r2_line(m) + "\n", "")
     for method in (old.r2, old.icc, old.profile_confint):

@@ -22,7 +22,7 @@
 # here; beta, se and the variance component are.
 
 suppressPackageStartupMessages(library(lme4))
-suppressPackageStartupMessages(library(fastglmm)) # after lme4 (both export fixef/VarCorr/isSingular/ranef; the later library() call wins)
+suppressPackageStartupMessages(library(fastglmm)) # after lme4 (both export fixef/VarCorr/ranef; the later library() call wins)
 
 script_dir <- local({
   args <- commandArgs(trailingOnly = FALSE)

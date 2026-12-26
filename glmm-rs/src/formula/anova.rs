@@ -290,10 +290,24 @@ fn diagonal(block: &[f64]) -> impl Iterator<Item = f64> + '_ {
     (0..q).map(move |i| block[vech_at(q, i, i)])
 }
 
+/// The default seed of the exact restricted likelihood-ratio test in a
+/// comparison ([`compare`], and the ports' `anova(m0, m1)`): the same call
+/// gives the same p-value on every run and in both ports, whatever the caller's
+/// own random state. Any fixed value serves.
+pub const DEFAULT_SEED: u64 = 20_261_008;
+
+/// The default number of draws of the exact test's simulated null, RLRsim's
+/// default (Monte Carlo standard error about 2.2e-3 at p = 0.05).
+pub const DEFAULT_NSIM: usize = 10_000;
+
 /// The options of a comparison: the draws and the seed of the exact
 /// restricted likelihood-ratio test. `nsim` is not checked here; callers
 /// take `orchestrate::compare_options`, which bounds it at
 /// `orchestrate::MAX_NSIM`.
+///
+/// `CompareOptions::default()` gives the ports' defaults: 10,000 draws
+/// (RLRsim's default) from seed 20261008.
+#[non_exhaustive]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CompareOptions {
     /// The number of draws to make; none are made when the statistic is 0
@@ -301,6 +315,15 @@ pub struct CompareOptions {
     pub nsim: usize,
     /// The seed of the simulation.
     pub seed: u64,
+}
+
+impl Default for CompareOptions {
+    fn default() -> Self {
+        Self {
+            nsim: DEFAULT_NSIM,
+            seed: DEFAULT_SEED,
+        }
+    }
 }
 
 /// What a comparison reports of one side, as given.
@@ -889,7 +912,6 @@ fn lr_test(
                             let cfg = RlrtConfig {
                                 nsim: opts.nsim,
                                 seed: opts.seed,
-                                parallel_inner: false,
                             };
                             exact_rlrt(counts, s, c, statistic, &cfg)
                         };

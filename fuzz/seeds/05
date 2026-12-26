@@ -1,0 +1,1 @@
+y ~ sqrt(x) + I(z^2) + offset(exp(z))

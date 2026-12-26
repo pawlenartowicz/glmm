@@ -257,12 +257,12 @@ pub(crate) struct GlmmDualScratch {
     pub(super) lanes: DualLanes,
     /// The index the AGQ cluster-outer arm needs, built once when the scratch
     /// is (re)allocated. The AGQ dual entry hands it to
-    /// `agq_deviance`/`agq_deviance_vec` as `Some(idx)` EXPLICITLY, and the
+    /// `agq_deviance`/`agq_deviance_vec` EXPLICITLY, and the
     /// f64 mode solve reads the same index so it runs the identical
     /// cluster-outer arm before the dual kernel ever sees the mode — never
-    /// `ws.cluster_rows`, which `fit_glmm` fills only under the `parallel`
-    /// feature or for serial vector AGQ without extra groupings, so a serial
-    /// scalar-AGQ fit would silently drop to the node-outer arm.
+    /// `ws.cluster_rows`, which `fit_glmm` fills only for vector AGQ, so a
+    /// scalar-AGQ fit would silently drop to the node-outer arm. Unused in a
+    /// scratch of `agq_blocks`, whose blocks hand in their own.
     pub(super) idx: ClusterRowIndex,
     /// The mode-transfer snapshot/restore buffers.
     pub(super) mode: GlmmModeBufs,
@@ -1387,7 +1387,7 @@ fn eval_objective<T: TailKernel>(
             nagq,
             Some(tol),
             n,
-            Some(idx),
+            idx,
             offset,
             counters,
         ));
@@ -2118,6 +2118,9 @@ pub(crate) fn laplace_hessian(
     let Some(nl) = NLanes::pick(m, true) else {
         return DerivStatus::Unsupported;
     };
+    if ws.agq_blocks.is_some() {
+        return block_hessian(ws, nl, x, y, cluster_ids, extra_ids, p, n, grad, hess);
+    }
 
     // Reuse policy: same as `laplace_gradient` — a request at the same
     // `(order, N)` and shape reuses the stored scratch, a different one
@@ -2251,38 +2254,111 @@ pub(crate) fn laplace_hessian(
 
     // --- dual evaluation(s), entered at the mode ---
     let GlmmDualScratch { lanes, idx, mode } = scratch;
+    hyper_dual_hessian(
+        lanes,
+        &data,
+        nb_theta,
+        pattern,
+        wx,
+        &prm[..m],
+        &mode.u_mode[..k],
+        tol,
+        nagq,
+        idx,
+        grad,
+        hess,
+    )
+}
+
+/// [`laplace_hessian`] on an AGQ fit of more than one block: each block solves
+/// its own modes, seeded from `ws.pirls.u`, which stays as found.
+#[allow(clippy::too_many_arguments)]
+fn block_hessian(
+    ws: &mut GlmmWorkspace,
+    nl: NLanes,
+    x: MatRef<f64>,
+    y: &[f64],
+    cluster_ids: &[u32],
+    extra_ids: &[Vec<u32>],
+    p: usize,
+    n: usize,
+    grad: &mut [f64],
+    hess: &mut Mat<f64>,
+) -> DerivStatus {
+    let tol = ws
+        .fd
+        .pirls_tol_override
+        .unwrap_or_else(|| super::pirls_tol_fd(ws.family));
+    let m = ws.n_theta + p;
+    let Some(blocks) = ws.agq_blocks.as_deref_mut() else {
+        return DerivStatus::Unsupported;
+    };
+    let data = FitData {
+        family: ws.family,
+        groupings: &ws.groupings,
+        layout: ws.layout,
+        x,
+        y,
+        prior_w: &ws.prior_w[..n],
+        weighted: ws.weighted,
+        cluster_ids,
+        extra_ids,
+        z_buf: &ws.z_buf,
+        offset: ws.offset.as_deref(),
+        n,
+        p,
+    };
+    blocks.hessian(
+        &ws.cores,
+        &data,
+        ws.nb_theta,
+        ws.nagq,
+        nl,
+        &ws.params[..m],
+        tol,
+        &ws.pirls.u,
+        &mut grad[..m],
+        hess,
+    )
+}
+
+/// [`run_hessian`] on whichever `HyperDual` buffers `lanes` holds.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn hyper_dual_hessian(
+    lanes: &mut DualLanes,
+    data: &FitData,
+    nb_theta: f64,
+    pattern: &mut StructuredPattern,
+    wx: &mut Mat<f64>,
+    params: &[f64],
+    u_mode: &[f64],
+    tol: f64,
+    nagq: u8,
+    idx: &ClusterRowIndex,
+    grad: &mut [f64],
+    hess: &mut Mat<f64>,
+) -> DerivStatus {
+    let n_theta = data.groupings.n_theta();
     // One arm body, five instantiations — the same local-macro shape
     // `for_shape`/`matches_shape` use, so the argument list is written once
     // and a new rung is one line.
     macro_rules! hess_arm {
-        ($bufs:expr, $idx:expr, $mode:expr) => {
+        ($bufs:expr) => {
             run_hessian(
-                $bufs,
-                &data,
-                nb_theta,
-                pattern,
-                wx,
-                &prm[..m],
-                &$mode.u_mode[..k],
-                n_theta,
-                tol,
-                nagq,
-                $idx,
-                grad,
+                $bufs, data, nb_theta, pattern, wx, params, u_mode, n_theta, tol, nagq, idx, grad,
                 hess,
             )
         };
     }
     match lanes {
-        DualLanes::H4(bufs) => hess_arm!(bufs, idx, mode),
-        DualLanes::H5(bufs) => hess_arm!(bufs, idx, mode),
-        DualLanes::H6(bufs) => hess_arm!(bufs, idx, mode),
-        DualLanes::H8(bufs) => hess_arm!(bufs, idx, mode),
-        DualLanes::H12(bufs) => hess_arm!(bufs, idx, mode),
-        // Unreachable: `ws.hyper_scratch` is written only from `pick(m,
-        // true)`, so this slot only ever holds a `HyperDual` variant — a
-        // `Dual` arm here can't happen. The arm exists because the match is
-        // exhaustive over the one shared enum; fall back to `Unsupported`
+        DualLanes::H4(bufs) => hess_arm!(bufs),
+        DualLanes::H5(bufs) => hess_arm!(bufs),
+        DualLanes::H6(bufs) => hess_arm!(bufs),
+        DualLanes::H8(bufs) => hess_arm!(bufs),
+        DualLanes::H12(bufs) => hess_arm!(bufs),
+        // Unreachable: both callers build their scratch from `pick(m, true)`,
+        // which gives a `HyperDual` variant. The arm exists because the match
+        // is exhaustive over the one shared enum; fall back to `Unsupported`
         // rather than panic.
         DualLanes::D4(..)
         | DualLanes::D5(..)

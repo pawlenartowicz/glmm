@@ -157,7 +157,7 @@ def _fits():
         data = _data(state, family, shape)
         formula = _formula(state, shape)
         reduced_formula = formula.replace(" + x", "", 1)
-        m = _quiet(glmm.fit, data, formula, family)
+        m = _quiet(glmm.fit, data, formula, family, condvar=True)
         try:
             reduced = _quiet(glmm.fit, data, reduced_formula, family)
         except ValueError as e:
@@ -297,6 +297,8 @@ CALLS = {
     ),
     "converged": (False, lambda c: _flat(c.m.converged)),
     "design_summary": (False, lambda c: _flat(*(c.m.design_summary or {}).values())),
+    "cores_allowed": (False, lambda c: _flat(c.m.cores_allowed)),
+    "cores_used": (False, lambda c: _flat(c.m.cores_used)),
     "deviance": (True, lambda c: _flat(c.m.deviance)),
     "df": (False, lambda c: _flat(c.m.df)),
     "df_method": (False, lambda c: _none(c.m.df_method)),
@@ -354,7 +356,6 @@ CALLS = {
     "survey('scaling')": (False, lambda c: _none((c.m.survey or {}).get("scaling"))),
     "summary": (False, lambda c: _none(c.m.summary())),
     "summary_object": (True, lambda c: _summary_numbers(c.m)),
-    "tau2": (True, lambda c: _flat(c.m.tau2)),
     "term_table_type2": (True, lambda c: _term_dict(c.m.term_table_type2)),
     "term_table_type2_lrt": (True, lambda c: _term_dict(c.m.term_table_type2_lrt)),
     "term_table_type3": (True, lambda c: _term_dict(c.m.term_table_type3)),

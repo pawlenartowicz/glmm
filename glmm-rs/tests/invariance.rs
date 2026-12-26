@@ -1394,8 +1394,8 @@ fn sandwich2(t: [[f64; 2]; 2], m: &[f64]) -> [f64; 4] {
 /// they put on the REML objective (`log|X′V⁻¹X|` moves by `2·ln|det T⁻¹|`).
 /// `x + a` is compared with the fit on `(x + a) − a`, which is exact in f64
 /// (Sterbenz), so both fits see the same `x` and only the algorithm can tell
-/// them apart. `a` stops at 1e6: from 1e7 on, the alias gate drops `x + a`
-/// as collinear with the intercept (as R's `lm` does at its 1e-7 tolerance).
+/// them apart. `a` runs to 1e10, because the alias check judges `x + a` on its
+/// spread around the intercept.
 struct Transform {
     name: String,
     x_base: Vec<f64>,
@@ -1418,7 +1418,7 @@ fn predictor_transforms() -> Vec<Transform> {
             reml_shift: 2.0 * c.ln(),
         });
     }
-    for a in [1e5, 1e6] {
+    for a in [1e5, 1e6, 1e7, 1e8, 1e10] {
         let shifted: Vec<f64> = (0..N).flat_map(|i| [1.0, x_seq(i) + a]).collect();
         let back = shifted.chunks(2).flat_map(|r| [1.0, r[1] - a]).collect();
         let t = [[1.0, -a], [0.0, 1.0]];
@@ -1539,7 +1539,7 @@ fn predictor_location_and_scale_map_the_fit() {
     t.assert_clean();
     assert_eq!(
         (t.cases, t.compared, t.outside, t.flagged),
-        (30, 1854, 0, 0)
+        (45, 2781, 0, 0)
     );
 }
 
@@ -1637,7 +1637,7 @@ fn predictor_location_and_scale_map_the_profile_intervals() {
         }
     }
     t.assert_clean();
-    assert_eq!((t.cases, t.compared, t.outside, t.flagged), (10, 150, 0, 0));
+    assert_eq!((t.cases, t.compared, t.outside, t.flagged), (13, 177, 0, 0));
 }
 
 /// [`profile_case`] on `(1 | g) + (1 + x | h)` under `x + a`, on the rows
@@ -1666,7 +1666,7 @@ fn predictor_location_maps_the_profile_intervals_of_a_crossed_random_slope() {
         );
     }
     t.assert_clean();
-    assert_eq!((t.cases, t.compared, t.outside, t.flagged), (2, 18, 0, 0));
+    assert_eq!((t.cases, t.compared, t.outside, t.flagged), (5, 45, 0, 0));
 }
 
 /// Every prior weight × `k` on a binomial and a Poisson GLM: the weights
@@ -1721,7 +1721,6 @@ fn tiny_prior_weights_rescale_the_binomial_and_poisson_glm() {
 /// singular with every `varcorr` entry 0 and β at the unit-weight GLM's, or
 /// it carries a note.
 #[test]
-#[ignore = "binomial and Poisson GLMMs whose prior weights are all far below 1 stop at their start and report it as converged"]
 fn tiny_prior_weights_give_the_binomial_and_poisson_glmm_a_zero_variance() {
     let models = [
         ("binomial logit (1 | g)", binomial_logit(), binary_y()),

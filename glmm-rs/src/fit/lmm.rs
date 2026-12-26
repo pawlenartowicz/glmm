@@ -246,6 +246,7 @@ impl LmmResultView<'_> {
             n_grad: self.fit.grad_report.map_or(0, |r| r.1 as u32),
             outer_stop: self.fit.grad_report.map(|r| r.0.into()),
             outer_decrement: self.fit.grad_report.map_or(f64::NAN, |r| r.2),
+            cores_used: 1,
             // `lmm_view_to_fit` notes it on the same condition.
             theta_at_limit: self.fit.deviance.is_finite()
                 && super::common::theta_at_limit(self.theta, 1.0),

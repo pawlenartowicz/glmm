@@ -4,7 +4,7 @@
 //! throwaway workspaces at `n == sized shape`, so they cannot catch stale state,
 //! `n_max` over-reads, or option-reset misses — this suite is that guard.
 
-use super::{build_workspace, fit_on, FitKind};
+use super::{build_workspace, fit_on, AgqCores, FitKind, FitWorkspace, NonZeroUsize};
 use crate::fit::{
     common_tests::{
         assert_dev_close, assert_exact, assert_loglik_not_worse, assert_no_se,
@@ -1724,7 +1724,6 @@ fn prep_glmm_design_on_the_same_ids_allocates_nothing() {
                 None,
                 Some(&offset),
                 n,
-                &opts,
             )
             .unwrap();
         };
@@ -2666,6 +2665,143 @@ fn fit_on_panics_when_the_criterion_moves_off_its_build() {
     let mut ws = build_workspace(&model, &ids, n, p, &opts);
     opts.reml = None;
     let _ = fit_on(&mut ws, &Data::new(&x, &y, n, p), None, &opts).unwrap();
+}
+
+/// `max_cores` is frozen at build, as `nagq` is.
+#[test]
+#[should_panic(expected = "fit_on: max_cores is frozen at build")]
+fn fit_on_refuses_changed_max_cores() {
+    let (x, y, n, p, model, ids, mut opts) = lmm_intercept_case();
+    let mut ws = build_workspace(&model, &ids, n, p, &opts);
+    opts.max_cores = NonZeroUsize::new(2);
+    let _ = fit_on(&mut ws, &Data::new(&x, &y, n, p), None, &opts).unwrap();
+}
+
+/// The cores of the workspace's AGQ evaluations.
+fn agq_cores(ws: &mut FitWorkspace) -> &mut AgqCores {
+    match &mut ws.kind {
+        FitKind::Glmm { ws } => &mut ws.cores,
+        _ => panic!("a GLMM workspace"),
+    }
+}
+
+/// cbpp's Bernoulli rows at AGQ order 5, the design of the `max_cores` tests.
+fn cbpp_agq_case(max_cores: usize) -> (Vec<f64>, Vec<f64>, usize, ModelSpec, GroupIds, FitOptions) {
+    let (x, y, primary, n) = crate::fit::glmm_tests::cbpp_design();
+    let ids = GroupIds {
+        primary,
+        extra: vec![],
+    };
+    let opts = FitOptions {
+        nagq: 5,
+        max_cores: NonZeroUsize::new(max_cores),
+        ..FitOptions::default()
+    };
+    (x, y, n, crate::fit::glmm_tests::cbpp_model(), ids, opts)
+}
+
+/// The threads an AGQ evaluation may use, by door and `max_cores` (0 stands
+/// for `None`), for a caller in a rayon pool of 3. One thread means the
+/// evaluation stays on the calling thread; more means it runs in a pool of
+/// that size. A build without `parallel`, or for `wasm32`, is serial on
+/// every row. The fit reaches the same bits on every row.
+#[test]
+fn max_cores_follows_the_table() {
+    #[cfg(all(feature = "parallel", not(target_arch = "wasm32")))]
+    let (available, caller) = (
+        std::thread::available_parallelism().unwrap().get(),
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(3)
+            .build()
+            .unwrap(),
+    );
+    #[cfg(not(all(feature = "parallel", not(target_arch = "wasm32"))))]
+    let available = 1;
+    let caller_threads = if cfg!(all(feature = "parallel", not(target_arch = "wasm32"))) {
+        3
+    } else {
+        1
+    };
+    let want_bits = std::sync::OnceLock::new();
+    for (max_cores, stable, loop_tier) in [
+        (0, caller_threads, 1),
+        (1, 1, 1),
+        (2, available.min(2), available.min(2)),
+        // cbpp has nine blocks, and a pool has at most one thread per block.
+        (100_000, available.min(9), available.min(9)),
+    ] {
+        let check = || {
+            let (x, y, n, model, ids, opts) = cbpp_agq_case(max_cores);
+            let (fit, mut ws) = crate::fit::fit_keep_workspace(
+                &Data::new(&x, &y, n, 4).ids(&ids),
+                &model,
+                None,
+                &opts,
+            )
+            .unwrap();
+            let mut loop_ws = build_workspace(&model, &ids, n, 4, &opts);
+            let data = Data::new(&x, &y, n, 4);
+            let loop_dev = fit_on(&mut loop_ws, &data, None, &opts)
+                .unwrap()
+                .into_fit(&data, &model, &opts)
+                .deviance;
+            assert!(fit.converged());
+            let bits = (fit.deviance.to_bits(), loop_dev.to_bits());
+            assert_eq!(
+                *want_bits.get_or_init(|| bits),
+                bits,
+                "{max_cores}: deviance"
+            );
+            for (door, ws, want) in [
+                ("stable", &mut ws, stable),
+                ("loop", &mut loop_ws, loop_tier),
+            ] {
+                let cores = agq_cores(ws);
+                assert_eq!(cores.threads(3), want, "{door}, max_cores {max_cores}");
+                let here = std::thread::current().id();
+                let there = cores.run(|| std::thread::current().id());
+                if want == 1 {
+                    assert_eq!(here, there, "{door}, max_cores {max_cores}");
+                }
+                #[cfg(all(feature = "parallel", not(target_arch = "wasm32")))]
+                if want > 1 {
+                    let ran_on = cores.run(rayon::current_num_threads);
+                    assert_eq!(ran_on, want, "{door}, max_cores {max_cores}");
+                }
+            }
+        };
+        #[cfg(all(feature = "parallel", not(target_arch = "wasm32")))]
+        caller.install(check);
+        #[cfg(not(all(feature = "parallel", not(target_arch = "wasm32"))))]
+        check();
+    }
+}
+
+/// A workspace builds its own pool in its first AGQ fit and keeps it for the
+/// next ones; a Laplace fit and an AGQ fit on one core build none.
+#[cfg(all(feature = "parallel", not(target_arch = "wasm32")))]
+#[test]
+fn pool_built_once_and_only_when_used() {
+    let has_cores = std::thread::available_parallelism().unwrap().get() > 1;
+    for (nagq, max_cores) in [(5, 2), (5, 1), (1, 2)] {
+        let (x, y, n, model, ids, mut opts) = cbpp_agq_case(max_cores);
+        opts.nagq = nagq;
+        let mut ws = build_workspace(&model, &ids, n, 4, &opts);
+        assert!(agq_cores(&mut ws).pool.is_none(), "built before a fit");
+        // The pool's thread ids: another pool would have others.
+        let mut fit = || {
+            fit_on(&mut ws, &Data::new(&x, &y, n, 4), None, &opts).unwrap();
+            let pool = agq_cores(&mut ws).pool.as_ref();
+            pool.map(|p| p.broadcast(|_| std::thread::current().id()))
+        };
+        let first = fit();
+        assert_eq!(
+            first.is_some(),
+            nagq > 1 && max_cores > 1 && has_cores,
+            "nagq {nagq}, max_cores {max_cores}"
+        );
+        assert_eq!(first, fit(), "nagq {nagq}, max_cores {max_cores}");
+    }
 }
 
 /// `condvar` picks the Gaussian kernel at build: a crossed tail of 65
@@ -3709,8 +3845,7 @@ const PRECISE_TWO_ZERO_SLOPES_LME4_DEVIANCE: f64 = 501.9295953724;
 /// the intercept's. On the fixture the search pins both slopes, and the fit
 /// ends within the DEVIANCE band of the optimum (of a warm start from the
 /// reported fit, and no worse than lme4's), with both slopes pinned and the fit
-/// converged; under `parallel` the `parallel_inner` fit is bit-equal. The fit
-/// is polished once. Without the polish's θ scaling, or with the probe (whose
+/// converged. The fit is polished once. Without the polish's θ scaling, or with the probe (whose
 /// curvatures give the scaling) skipped when the pin's drop alone triggers the
 /// polish, it stops 0.65 above the optimum on aarch64 macOS. The re-pin of
 /// the polished endpoint is covered by `reported_pins_match_zero_diagonals`.
@@ -3740,19 +3875,6 @@ fn trough_polish_reaches_the_optimum_on_precise_data() {
         -0.5 * PRECISE_TWO_ZERO_SLOPES_LME4_DEVIANCE,
         "vs lme4",
     );
-    #[cfg(feature = "parallel")]
-    {
-        let par_opts = FitOptions {
-            parallel_inner: true,
-            ..FitOptions::default()
-        };
-        let par = fit_cold(&x, &y, n, p, &model, &ids, &par_opts);
-        assert_eq!(par.deviance.to_bits(), fit.deviance.to_bits());
-        let bits = |v: &[f64]| v.iter().map(|t| t.to_bits()).collect::<Vec<_>>();
-        assert_eq!(bits(&par.tau2), bits(&fit.tau2));
-        assert_eq!(bits(&par.beta), bits(&fit.beta));
-        assert_eq!(par.diagnostics.pinned, fit.diagnostics.pinned);
-    }
 }
 
 /// Bernoulli logit `y ~ x1 + x2 + (1 + x1 + x2 | g)`: 50 clusters of 10 rows,

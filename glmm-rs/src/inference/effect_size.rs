@@ -5,6 +5,7 @@
 //! `compute_variances`).
 
 use std::f64::consts::PI;
+use std::num::NonZeroUsize;
 
 use faer::MatRef;
 
@@ -178,6 +179,7 @@ impl Fit {
             self.objective,
             data,
             spec,
+            None,
         )
     }
 }
@@ -204,7 +206,8 @@ pub(crate) fn survey_icc_refusal(spec: &ModelSpec) -> Option<&'static str> {
 /// The fixed, random and residual variances of a fit made on `data` and
 /// `spec`, that [`Fit::r2`] and [`Fit::icc`] report the ratios of. The other
 /// arguments are the fit's fields of the same names, so a port can pass the
-/// ones it stored.
+/// ones it stored, and `max_cores`, the null refit's
+/// [`FitOptions::max_cores`].
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn variance_parts(
     nobs: usize,
@@ -216,6 +219,7 @@ pub(crate) fn variance_parts(
     objective: Objective,
     data: &Data<'_>,
     spec: &ModelSpec,
+    max_cores: Option<NonZeroUsize>,
 ) -> Result<VarianceParts, FitError> {
     if spec.re.is_none() {
         return Err(FitError::Unsupported(
@@ -264,6 +268,7 @@ pub(crate) fn variance_parts(
     };
     let opts = FitOptions {
         nagq,
+        max_cores,
         se_for: SeFor::Only(vec![]),
         ..FitOptions::default()
     };

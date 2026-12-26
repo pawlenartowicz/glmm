@@ -34,5 +34,5 @@ fam <- if (family_str == "gaussian") {
   get(family_str)()
 }
 
-m <- fastglmm(as.formula(formula_str), data = df, family = fam, nAGQ = nagq)
+m <- fastglmm(as.formula(formula_str), data = df, family = fam, nAGQ = nagq, max_cores = 1)
 cat(sprintf("n=%d deviance=%.6f\n", nrow(df), m$deviance))

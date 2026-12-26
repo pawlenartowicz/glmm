@@ -16,7 +16,11 @@
 # faer config is not used because it drops the BLAS-3 backend). Without it the
 # tarball builds online (cargo fetches), which is all a local check needs.
 #
-# The vendored tree lives only in the produced tarball, never in git.
+# Either way inst/AUTHORS, the copyright record of the crates.io dependencies,
+# is written from the staged lockfile (needs jq).
+#
+# The vendored tree and inst/AUTHORS live only in the produced tarball, never
+# in git.
 # Extendr vendoring against current CRAN policy is
 # verified by running --as-cran on the --vendor artifact.
 set -eu
@@ -62,8 +66,8 @@ rm -rf "$local_dir/glmm/.cargo_vcs_info.json"
 # glmm-bind and glmm-r: unpublished (publish = false), so copy + de-workspace
 # their manifests by hand. Anchored edits: mirrors glmm-bind/Cargo.toml and
 # glmm-r/rust/Cargo.toml, change together. Each dep line has only its path
-# rewritten, so glmm-bind's `features = ["orchestrate"]` rides along (without
-# it the staticlib build fails with `unresolved import glmm::orchestrate`).
+# rewritten, so glmm-bind's `features` list rides along (without `orchestrate`
+# the staticlib build fails with `unresolved import glmm::orchestrate`).
 cp -r "$repo/glmm-bind" "$local_dir/glmm-bind"
 cp -r "$repo/glmm-r/rust" "$local_dir/glmm-r"
 for crate in glmm-bind glmm-r; do
@@ -83,6 +87,23 @@ sed -i 's|glmm-r      = { path = "../../rust" }|glmm-r      = { path = "local/gl
   "$pkg/src/rust/Cargo.toml"
 # Refresh the lockfile for the rewritten manifest.
 (cd "$pkg/src/rust" && cargo update --workspace --quiet)
+
+# One line per crates.io crate of that lockfile. --all-features, because the
+# lockfile also holds the crates only a feature turns on.
+mkdir -p "$pkg/inst"
+cargo metadata --format-version 1 --locked --all-features \
+  --manifest-path "$pkg/src/rust/Cargo.toml" > "$stage/metadata.json"
+jq -r '.packages[] | select(.source != null)
+  | "\(.name) \(.version), licence: \(.license // .license_file // "not stated"), authors: "
+    + (if .authors == [] then "not stated, see \(.repository // "crates.io")"
+       else .authors | join(", ") end)' \
+  "$stage/metadata.json" | LC_ALL=C sort > "$pkg/inst/AUTHORS"
+listed=$(wc -l < "$pkg/inst/AUTHORS")
+locked=$(grep -c '^source = "registry+' "$pkg/src/rust/Cargo.lock")
+if [ "$listed" -ne "$locked" ]; then
+  echo "inst/AUTHORS lists $listed crates, the lockfile holds $locked" >&2
+  exit 1
+fi
 
 if [ "$want_vendor" = 1 ]; then
   (

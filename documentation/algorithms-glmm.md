@@ -855,7 +855,9 @@ gradient and kept for the next fit up to `GRAD_ASM_KEEP_BYTES = 4 MiB`;
 beyond that it is released before the SE step. On AGQ the gradient's row
 index and buffers (`GlmmWorkspace::agq_gd`) are built on the first covered fit
 and kept, its index rebuilt per fit; the SE step's gradient-difference Hessian
-reuses them.
+reuses them. A fit evaluated by
+[blocks of clusters](#blocks-of-clusters-and-max_cores) uses the blocks' own
+index and buffers instead.
 
 **Validation:** `gradient_at_mode_matches_the_re_solve_gradient` and
 `gradient_at_mode_matches_finite_differences_across_theta_regimes` (the
@@ -884,7 +886,7 @@ alloc-tier `gradient_route_repeat_fits_allocate_no_more`), all in
 `gamma_inverse_gradient_route_matches_bobyqa_in_any_units`,
 `fit_glmm_gamma_weight_scale_invariant_routed` and
 `fit_on_hinted_takes_a_gamma_hint_with_its_ln_phi_slot`,
-`fit_glmm_binomial_agq_parallel_inner_knob_is_bit_identical` (cbpp's Bernoulli
+`fit_glmm_binomial_agq_max_cores_is_bit_identical` (cbpp's Bernoulli
 rows, about 56 per herd, on BOBYQA; its aggregated rows on BFGS) and
 `joint_search_reaches_the_optimum_when_working_weights_span_decades`
 (`src/fit/glmm_tests.rs`); `bfgs_start_curvature_seeds_one_coordinate`,
@@ -979,7 +981,8 @@ falls through to the Laplace path unchanged. Within the gate, `q_p == 1`
 (scalar intercept) routes to `agq_deviance`; `q_p` in `2..=3` (vector RE)
 routes to `agq_deviance_vec`, its sibling kernel evaluating the same
 per-cluster integral over a `k^q_p` adaptive-GH product grid instead of the
-scalar node set.
+scalar node set. A fit of more than 256 rows runs these kernels on
+[blocks of clusters](#blocks-of-clusters-and-max_cores).
 
 ```mermaid
 flowchart TD
@@ -1026,9 +1029,10 @@ verbatim. `nAGQ` must be **odd** (the GH table stores orders
 unchanged — the per-row `dev_resid` sums carry `wᵢ` and PIRLS folds the weights
 into each cluster's mode and curvature, so aggregated binomial with AGQ
 (`glmer(cbind(s, m−s) ~ …, nAGQ=k)`) is supported. AGQ runs on the blocked
-layout only — the packed layout pins `nagq = 1` in `from_groupings` before
-`outer_search` is computed, silently Laplace regardless of the caller's
-`nagq`. `q_p ≥ 4` is refused by `check_model_shape` as a temporary
+layout only. Every shape the packed layout serves has more than one grouping
+or `q_p > MAX_PRIMARY_Q`, which `check_model_shape` refuses for `nagq > 1`, so
+no fit reaches the packed layout with AGQ; `from_groupings` still pins its
+`nagq` to 1, as a guard. `q_p ≥ 4` is refused by `check_model_shape` as a temporary
 cost/oracle-coverage boundary, not a code limit on the `k^q_p` product grid
 itself (the grid cost is the user's to pay: `k=25` at `q_p=3` is already
 15,625 nodes per cluster per evaluation).
@@ -2013,26 +2017,28 @@ Hessian vcov), each at relative `1e-3` (`validation/grid/tol.R`; the AGQ
 cells' `se_hessian` at `2e-2`), with lme4's references generated at a tightened
 `tolPwrss = 1e-13`.
 
-## Opt-in parallelism (`parallel` + `parallel_inner`)
+## Blocks of clusters and `max_cores`
 
-**Code:** the rayon arms in `src/glmm/agq.rs` and `src/glmm/agq_fast.rs`
-(`scalar_sums`, `probit_sums`, `vector_sums`; cluster-outer AGQ over
-`ClusterRowIndex`) and `src/glmm/se.rs::joint_hessian_cov` (the FD grid over
-`(i, j)` Hessian cells), both gated on the `parallel` cargo feature **and**
-`FitOptions::parallel_inner` at runtime. Neither exact Hessian rung has rayon
-in it — the assembled pass and the hyper-dual pass are one deterministic call
-each — so the FD grids (the `FD_STEP_BASE` one in `joint_hessian_cov`, the
-packed-row one in `packed_fd_hessian_cov`) run only on what is left: a cell
-both exact rungs declined, and the `force_fd_hessian` A/B switch.
+**Code:** `AgqBlocks` and `AgqCores` in `src/glmm/agq_blocks.rs`, the only place in the crate that calls rayon. `AgqBlocks::prepare` runs in `start::seed_start`; `laplace_deviance`, the gradient search, the gradient-difference Hessian and `laplace_hessian` hand their evaluation to the blocks when the fit has them (`GlmmWorkspace::agq_blocks`).
 
-The two parallel surfaces are exactly the embarrassingly-parallel outer loops —
-per-cluster AGQ integrals and per-cell FD deviance evaluations. The design
-constraint is **bit-identity with serial**: every parallel closure reads only
-shared immutable state and writes exactly one pre-assigned output slot, and the
-combining sums are performed in a fixed order after the parallel section — so
-the result is bitwise equal to the serial run under any thread schedule. This
-is what lets the parallel feature share the serial goldens instead of needing
-its own.
+An AGQ deviance is a sum of independent per-cluster integrals, so an AGQ fit of more than `ONE_BLOCK_ROWS = 256` rows is evaluated block by block. The clusters are walked in id order and a block closes at the first cluster that brings it to `BLOCK_ROWS = 64` rows. An evaluation ends with its last block, so with few large blocks it waits for the slowest core. A cluster is never split. The split depends on the data alone. A fit that comes out as one block has no `AgqBlocks` and runs the kernels on the whole data.
+
+- **Rows.** Rows whose cluster ids already rise are read in place. Otherwise the blocks read one copy of X, y, the weights, the offset and Z sorted by cluster (`SortedRows`), refilled at a fit's start and where the SE pass sets its own design (`AgqBlocks::load`), and the Gamma weights `wᵢ/φ` before every evaluation.
+- **Kernels.** A block runs the same kernels as the whole data, on its own `PirlsScratch`: `agq_deviance` or `agq_deviance_vec` for the value, the mode solve and `agq_gradient::assemble` for the gradient, `derivative::hyper_dual_hessian` for the hyper-dual Hessian. So each block's mode search has its own stopping rule, and an evaluation counts the iterations of its longest block.
+- **Sums.** The deviances, gradients and Hessians of the blocks are added in block order on the calling thread. The result has the same bits on every number of cores and in a build without `parallel`.
+- **After the search.** The modes go back to the workspace after every evaluation. `AgqBlocks::export` writes the predictor, the fitted means, the working weights and the factors back in the caller's row order.
+
+**Cores.** Each thread takes the next free block and has one `Worker`, the buffers no result outlives, reserved for the largest block. In a build with the `parallel` feature on a target other than `wasm32`, `FitOptions::max_cores` sets the threads:
+
+| `max_cores` | `fit`, `fit_with_start` | loop tier (`loop_advanced`) |
+|---|---|---|
+| `None` (default) | the caller's rayon pool | one core |
+| `Some(1)` | one core | one core |
+| `Some(n)` | a pool of `min(n, available cores, blocks)` threads, kept by the workspace | the same |
+
+A fit without blocks asks for no thread, and its own pool is built by the first fit that has blocks. `Diagnostics::cores_used` is the smaller of the threads and the number of blocks. Laplace, LMM, GLM, OLS and survey-weighted fits run on one core.
+
+**Validation:** `src/fit/agq_blocks_tests.rs` (blocks against the whole data, the same bits on 1, 2 and 3 cores, unsorted rows, one block, one huge cluster, a refit, a fit after a failed one), `max_cores_follows_the_table` and `pool_built_once_and_only_when_used` (`src/fit/core_tests.rs`), the alloc-tier `agq_block_evaluations_allocate_nothing` (`src/glmm/tests.rs`) and `tests/global_pool.rs`.
 
 ## Validation
 

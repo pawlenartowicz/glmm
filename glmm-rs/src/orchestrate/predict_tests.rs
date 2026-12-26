@@ -13,6 +13,7 @@ use std::collections::HashMap;
 pub(super) fn stored(r: &FitResult) -> StoredParts {
     StoredParts {
         beta: r.beta.clone(),
+        aliased: r.aliased.clone(),
         vcov: r.vcov.clone(),
         model_vcov: r.model_vcov.clone(),
         varcorr: r.varcorr.clone(),
@@ -238,6 +239,56 @@ fn predict_names_the_rows_a_rank_deficient_fit_cannot_estimate() {
         .map(|n| (n.kind, &n.names[..], &n.rows[..]))
         .collect();
     assert_eq!(notes, [("rows_not_estimable", &[][..], &[0][..])]);
+}
+
+/// The rows `predict` cannot estimate follow from the mask the fit stored, not
+/// from a new check of the training design: with `z = 2x` a row off that line
+/// is NaN, and with a mask that marks no column it is a number. A mask of
+/// another length than the model's is refused.
+#[test]
+fn predict_uses_the_stored_alias_mask() {
+    let x: Vec<f64> = (0..12).map(|i| (1.7 * i as f64).sin()).collect();
+    let y = (0..12).map(|i| x[i] + (2.3 * i as f64).cos()).collect();
+    let z = x.iter().map(|v| 2.0 * v).collect();
+    let numeric = HashMap::from([("y".into(), y), ("x".into(), x), ("z".into(), z)]);
+    let cols = (numeric, HashMap::new());
+    let r = run(
+        "y ~ x + z",
+        cols.clone(),
+        "gaussian",
+        "identity",
+        1,
+        None,
+        None,
+    );
+    let mut parts = stored(&r);
+    assert_eq!(parts.aliased, [false, false, true]);
+    let at = |parts: &StoredParts| {
+        let new = HashMap::from([("x".to_string(), vec![1.0]), ("z".to_string(), vec![5.0])]);
+        predict(
+            "y ~ x + z",
+            cols.0.clone(),
+            cols.1.clone(),
+            Family::Gaussian,
+            None,
+            None,
+            parts,
+            Some((new, HashMap::new(), 1)),
+            Scale::Link,
+            true,
+            true,
+            "allow_new_levels=True",
+            false,
+            0.95,
+            false,
+        )
+    };
+    assert!(at(&parts).unwrap().fit[0].is_nan());
+    parts.aliased = vec![false; 3];
+    assert!(at(&parts).unwrap().fit[0].is_finite());
+    parts.aliased.pop();
+    let e = at(&parts).unwrap_err().to_string();
+    assert!(e.contains("aliased mask has 2 entries"), "{e}");
 }
 
 /// A new table: lowered with the fit's levels and grouping labels, an

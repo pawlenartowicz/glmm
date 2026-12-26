@@ -110,8 +110,8 @@ fn fit_lmm_rank_deficient_drops_the_aliased_column() {
 // ---------------------------------------------------------------------------
 // Ill-conditioned but computable — the designs that must be FITTED, not refused
 //
-// Both designs below clear the alias gate (`detect_aliased`, X'X,
-// `ALIAS_EPS = 1e-14`): nothing in them is redundant in f64, so there is no
+// Both designs below clear the alias gate (`detect_aliased`,
+// `ALIAS_TOL = 1e-7`): nothing in them is redundant in f64, so there is no
 // column whose removal is the right answer. They are merely badly conditioned,
 // which means the fit is computable and unique and the honest expression of the
 // imprecision is a large standard error. The dense-LMM route refuses no
@@ -280,12 +280,12 @@ fn sum_se(f: &Fit, a: usize, b: usize) -> f64 {
 /// `y ~ 1 + t + v + z [+ s] + (1|g)`, J=25 × m=40, every predictor within-cluster
 /// mean-zero:
 ///   * `t` at scale `20·rho` (rho = 1e-5) — a mean-centred LCG pattern
-///   * `v = t·(1 + d·(−1)^i)` (d = 3e-6) — near-collinear with `t`, but four
-///     orders clear of `ALIAS_EPS`, so it is entangled with `t`, not redundant
-///     with it, and no gate drops it
+///   * `v = t·(1 + d·(−1)^i)` (d = 3e-6) — near-collinear with `t`, but 30
+///     times clear of the alias gate's `ALIAS_TOL`, so it is entangled with
+///     `t`, not redundant with it, and no gate drops it
 ///   * `z` at scale 20 — the ramp; sets the max L-diagonal
 ///   * `s = 1 + z` (only when `with_exact_alias`) — EXACTLY dependent on columns
-///     0 and 3, so `detect_aliased` catches it at `ALIAS_EPS` and the alias gate
+///     0 and 3, so `detect_aliased` catches it and the alias gate
 ///     fires before the solver ever runs
 ///
 /// With `with_exact_alias = true` the leading four columns are BIT-IDENTICAL to
@@ -341,7 +341,7 @@ fn build_gap_a_salvage_design(
 /// Three measured margins, all ≥ 100× (the flakiness floor from the sensitivity
 /// analysis: the alias pivot is a cancelled quantity, and this crate already
 /// carries pin failures from that class of FP drift):
-///   * alias gate must NOT trip — `v`'s X'X pivot ratio 8.98e-12 vs 1e-14: 898×
+///   * alias gate must NOT trip — `v`'s X'X pivot ratio 8.98e-12 vs `ALIAS_TOL`² = 1e-14: 898×
 ///   * the design is not even flagged — `v`'s pivot ratio in X'V⁻¹X is 8.76e-12,
 ///     8.76× above `lmm::PIVOT_MIN`
 ///   * the min/max L-diag statistic sits at 2.96e-11 and would throw the fit
@@ -435,7 +435,7 @@ fn lmm_entangled_pair_fits_in_full_with_honest_ses() {
     assert_eq!(
         f.aliased(),
         vec![false; 4],
-        "nothing is redundant at ALIAS_EPS, so no column may be dropped"
+        "nothing is redundant at ALIAS_TOL, so no column may be dropped"
     );
     assert!(
         f.beta.iter().all(|b| b.is_finite()) && f.se.iter().all(|s| s.is_finite()),
@@ -630,7 +630,7 @@ fn lmm_entangled_pair_reml_is_exact_and_invariant() {
 ///
 /// The design above plus `s = 1 + z`, exactly dependent on columns 0 and 3. `s`
 /// is genuinely redundant: there is no separate coefficient for it, so
-/// `detect_aliased` fires at `ALIAS_EPS` before the solver runs, the column is
+/// `detect_aliased` fires before the solver runs, the column is
 /// dropped, and `fit_checked` re-enters on a reduced design whose four columns are
 /// bit-identical to the single-level design. Those four are merely entangled,
 /// and the reduced fit keeps every one of them.

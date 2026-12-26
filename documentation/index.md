@@ -43,6 +43,7 @@ a zero-allocation, warm-startable workspace.
 | Tutorials | [`tutorial-rust.md`](tutorial-rust.md) | Three-layer Rust walkthrough: cold fit → warm fit → advanced loop, plus the formula frontend |
 | Tutorials | [`tutorial-python.md`](tutorial-python.md) | The Python package (`glmm`) walkthrough |
 | Tutorials | [`tutorial-r.md`](tutorial-r.md) | The R package (`fastglmm`) walkthrough |
+| Tutorials | [`many-fits.md`](many-fits.md) | Running many fits at once (a bootstrap, a simulation) from Python and R: threads, `mclapply`, memory and cores |
 | Examples | [`examples-python.md`](examples-python.md) | Worked recipes against real, frozen datasets, output checked against pinned lme4 results |
 | Examples | [`examples-r.md`](examples-r.md) | The same recipes as `examples-python.md`, in R |
 | Migration | [`coming-from-lme4.md`](coming-from-lme4.md) | Call mapping from lme4, what's deliberately missing, and behavioral differences to watch (covers both the R and Python surface) |

@@ -13,6 +13,7 @@
 
 use faer::Mat;
 
+use crate::glmm::agq_blocks::AgqCores;
 use crate::glmm::GlmmWorkspace;
 use crate::lmm::profile::ProfileKernel;
 use crate::lmm::{Criterion, LmmGroupings, LmmWorkspace};
@@ -30,6 +31,7 @@ use super::lmm::LmmResultView;
 use super::ols::OlsWorkspace;
 use super::{classify_design, Fit, FitError, FitOptions, SeFor, Solver};
 use crate::optim::CurvatureHint;
+use std::num::NonZeroUsize;
 
 // ---------------------------------------------------------------------------
 // FitView — the lean, caller-owned result
@@ -178,6 +180,7 @@ impl FitView<'_> {
                     n_grad: fit.diagnostics.n_grad as u32,
                     outer_stop: fit.diagnostics.outer_stop,
                     outer_decrement: fit.diagnostics.outer_decrement,
+                    cores_used: fit.diagnostics.cores_used,
                     stop: fit.diagnostics.stop,
                     ..FitDiagnostics::fixed_only(fit.converged())
                 };
@@ -668,7 +671,7 @@ pub struct FitWorkspace {
     /// The columns the last `fit_on` call's `opts.se_for` selects, refilled in
     /// place (the count is frozen at build): [`satterthwaite`] fills these.
     targets: Vec<u32>,
-    parallel_inner: bool,
+    max_cores: Option<NonZeroUsize>,
     /// `opts.condvar` at build: on a Gaussian crossed design it picked the
     /// kernel (`classify_design`).
     condvar: bool,
@@ -761,6 +764,15 @@ impl FitKind {
             FitKind::Ols { .. } | FitKind::Glm { .. } | FitKind::GlmNb => None,
         }
     }
+
+    /// Set the cores of a GLMM's AGQ evaluations; a no-op on every other kind.
+    fn set_cores(&mut self, cores: AgqCores) {
+        match self {
+            FitKind::Glmm { ws } => ws.cores = cores,
+            FitKind::GlmmNb { ws } => ws.cores = cores,
+            _ => {}
+        }
+    }
 }
 
 impl FitWorkspace {
@@ -820,6 +832,13 @@ impl FitWorkspace {
             FitKind::Glmm { ws } => ws.check_start_separation = true,
             FitKind::GlmmNb { ws } => ws.check_start_separation = true,
             _ => {}
+        }
+    }
+
+    /// Read `max_cores: None` as the caller's rayon pool instead of one core.
+    pub(crate) fn use_caller_pool(&mut self) {
+        if self.max_cores.is_none() && self.nagq > 1 {
+            self.kind.set_cores(AgqCores::caller_pool());
         }
     }
 
@@ -1105,7 +1124,7 @@ pub fn build_workspace(
     let criterion = resolve_criterion(&sized.spec, opts);
     let targets = opts.se_for.columns(p).into_owned();
     let t = targets.len();
-    let kind = match (&sized.spec.family, sized.spec.re.as_ref()) {
+    let mut kind = match (&sized.spec.family, sized.spec.re.as_ref()) {
         (Family::Gaussian, None) => FitKind::Ols {
             ws: OlsWorkspace::new(n_max, p, t),
         },
@@ -1173,6 +1192,9 @@ pub fn build_workspace(
             }
         }
     };
+    if nagq > 1 {
+        kind.set_cores(AgqCores::new(opts.max_cores));
+    }
     // θ width of the kernel this build picked — read off the built groupings, not
     // off the spec, so it is the length the solver will actually hand back. The
     // fixed-only and GLM-NB routes carry no θ and get an empty buffer.
@@ -1195,7 +1217,7 @@ pub fn build_workspace(
         criterion,
         n_targets: t,
         targets,
-        parallel_inner: opts.parallel_inner,
+        max_cores: opts.max_cores,
         condvar: opts.condvar,
         theta_declared_buf: vec![0.0; n_theta],
         scaling: ColumnScaling::with_re_slopes(
@@ -1267,7 +1289,7 @@ pub(super) fn draw_units(
 /// p, the random-effect-only column count `s` the spec's slopes read; on a
 /// mixed workspace `n` must be the build's) or frozen-option (nagq,
 /// the criterion `reml` resolves to, the number of SE columns,
-/// parallel_inner, condvar) mismatch, and on a `data` with ids. The solver is the one
+/// max_cores, condvar) mismatch, and on a `data` with ids. The solver is the one
 /// the stable entry runs; only the workspace lifecycle differs by caller.
 ///
 /// The data, however, is the caller's responsibility — the stable entry
@@ -1362,7 +1384,7 @@ pub fn curvature_hint(ws: &mut FitWorkspace) -> Option<CurvatureHint> {
 /// Gaussian LMM's and no `fit_on` has run on it. A dense one no `fit_on` has
 /// filled gives [`NoDfReason::Failed`], as a fit with no endpoint does.
 ///
-/// [`NoDfReason::Failed`]: crate::inference::contrast::NoDfReason::Failed
+/// [`NoDfReason::Failed`]: crate::inference::NoDfReason::Failed
 pub fn satterthwaite(
     ws: &mut FitWorkspace,
     df_out: &mut [f64],
@@ -1394,8 +1416,8 @@ pub fn satterthwaite(
 /// `fit_on` has run on it. A dense one no `fit_on` has filled gives
 /// [`NoDfReason::Failed`], as a fit with no endpoint does.
 ///
-/// [`NoDfReason::NotGaussianMixed`]: crate::inference::contrast::NoDfReason::NotGaussianMixed
-/// [`NoDfReason::Failed`]: crate::inference::contrast::NoDfReason::Failed
+/// [`NoDfReason::NotGaussianMixed`]: crate::inference::NoDfReason::NotGaussianMixed
+/// [`NoDfReason::Failed`]: crate::inference::NoDfReason::Failed
 pub fn satterthwaite_with_contrasts(
     ws: &mut FitWorkspace,
     df_out: &mut [f64],
@@ -1675,8 +1697,8 @@ pub fn fit_on_hinted<'a>(
         "fit_on: target count is frozen at build"
     );
     assert_eq!(
-        opts.parallel_inner, ws.parallel_inner,
-        "fit_on: parallel_inner is frozen at build"
+        opts.max_cores, ws.max_cores,
+        "fit_on: max_cores is frozen at build"
     );
     assert_eq!(
         opts.condvar, ws.condvar,
@@ -1879,7 +1901,6 @@ pub fn fit_on_hinted<'a>(
                 fit_weights,
                 offset,
                 n,
-                opts,
             )?;
             glmm_ws.grad_hint_in = hint.cloned();
             FitViewKind::Glmm(super::glmm::run_glmm_on(
@@ -1956,3 +1977,7 @@ pub fn fit_on_hinted<'a>(
 #[cfg(test)]
 #[path = "core_tests.rs"]
 pub(super) mod core_tests;
+
+#[cfg(test)]
+#[path = "agq_blocks_tests.rs"]
+mod agq_blocks_tests;

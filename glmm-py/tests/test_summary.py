@@ -15,7 +15,6 @@ def make_fit(**kw):
         "beta": np.array([2.0, -0.5]),
         "se": np.array([1.0, 0.25]),
         "vcov": np.array([[1.0, 0.0], [0.0, 0.0625]]),
-        "tau2": np.array([]),
         "varcorr": [],
         "stddev_se": np.array([]),
         "diagnostics": {

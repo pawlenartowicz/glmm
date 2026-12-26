@@ -31,6 +31,7 @@ use crate::consts::{MAX_EXTRA_GROUPINGS, MAX_PRIMARY_Q};
 use crate::inference::cr2::Cr2Pieces;
 use crate::inference::Objective;
 use std::borrow::Cow;
+use std::num::NonZeroUsize;
 
 use crate::{Data, Design, Family, GroupIds, GroupingRelation, ModelSpec, StartValues, WaldSe};
 
@@ -445,6 +446,12 @@ pub struct Diagnostics {
     /// the quasi-Newton estimate of the decrease left. NaN on every fit that
     /// ran no gradient search.
     pub outer_decrement: f64,
+    /// How many cores the fit used: the smaller of the threads
+    /// [`FitOptions::max_cores`] allowed and the fit's number of cluster
+    /// blocks. 1 on every fit without blocks, on `wasm32` and in a build
+    /// without the `parallel` feature. It depends on the machine; no estimate
+    /// depends on it.
+    pub cores_used: usize,
     /// Why the fit did not converge, recorded at the kernel exit that stopped
     /// it; `None` exactly when `converged`. Read by `orchestrate` for the
     /// ports' failure warning.
@@ -775,7 +782,7 @@ pub enum Note {
     /// finite, the eigendecomposition of that Hessian failed, or the fit has no
     /// finite endpoint at all. A failed pass fails for the whole fit: every `coef_df`
     /// is NaN and the contrasts return
-    /// [`crate::inference::contrast::NoDfReason::Failed`]. Not raised on a fit
+    /// [`crate::inference::NoDfReason::Failed`]. Not raised on a fit
     /// with no fixed-effect coefficients, which has no df to compute.
     SatterthwaiteCurvature {
         /// Directions of the Hessian dropped as flat.
@@ -992,6 +999,7 @@ impl Diagnostics {
             n_grad: 0,
             outer_stop: None,
             outer_decrement: f64::NAN,
+            cores_used: 1,
         }
     }
 }
@@ -1711,43 +1719,33 @@ pub struct FitOptions {
     /// `Fixed` value that is not finite and `> 0` is refused on every family
     /// ([`FitError::OptionValue`]).
     pub dispersion: Dispersion,
-    /// **Experimental.** Opt into the parallel inner-fit kernels (cluster-outer
-    /// AGQ, per-`(i,j)` FD-Hessian grid) — live ONLY when built with the
-    /// `parallel` Cargo feature on a non-`wasm32` target. The exclusion is
-    /// compile-time, not a runtime check: serial and `wasm32` builds run the
-    /// sequential kernels byte-for-byte regardless of this flag, and
-    /// never pull `rayon` in.
-    /// (Cluster-outer AGQ is deliberately NOT offered serially: its per-cluster
-    /// overhead regresses many-tiny-cluster shapes — measured +12–16% on
-    /// observation-level REs — so it exists only as the rayon substrate.)
+    /// How many cores an adaptive-quadrature fit (`nagq > 1`) may use.
+    /// **Experimental**, and live only in a build with the `parallel` Cargo
+    /// feature on a target other than `wasm32`; every other fit, and every
+    /// survey fit, runs on one core. The results are the same at every value.
+    /// [`Fit::r2`] and [`Fit::icc`] do not read it: a null model they refit runs
+    /// as under `None`.
     ///
-    /// Default `false`: parallel results are bit-identical to serial (tested),
-    /// but their performance envelope is not characterized, so a fit uses them
-    /// only on explicit opt-in. Batch callers driving many fits at once (e.g. a
-    /// `loop_advanced` hot loop) should keep this
-    /// `false` even after opting builds into `parallel` — that caller already
-    /// owns the outer parallelism, and stacking a second parallel axis inside
-    /// every fit adds per-split overhead (and, for AGQ, a real per-fit CSR
-    /// preprocessing cost) for no benefit once the outer loop saturates the
-    /// cores.
+    /// | `max_cores` | [`fit`](crate::fit()) and [`fit_with_start`] | loop tier (`loop_advanced`) |
+    /// |---|---|---|
+    /// | `None` (default) | the caller's rayon pool | one core |
+    /// | `Some(1)` | one core | one core |
+    /// | `Some(n)` | a pool of the smaller of `n` and the machine's available cores, at most one thread per block of clusters | the same |
     ///
-    /// Wired to the AGQ cluster-outer restructuring (`agq::agq_deviance`'s
-    /// `cluster_rows` path): `false` runs scalar AGQ's original node-outer loop
-    /// with no per-fit `ClusterRowIndex` build (vector AGQ is cluster-outer on
-    /// every build, and a serial build gives it the index once per fit). Also
-    /// gates the FD-Hessian grids (dense and sparse): `false` keeps the serial
-    /// cell-by-cell loop. See the design doc above
-    /// for the full rationale, including why nesting this under an outer `rayon`
-    /// batch loop is safe (one shared work-stealing pool) in a way naive OS-thread
-    /// or BLAS-thread nesting is not.
-    pub parallel_inner: bool,
+    /// Under `None`, a fit called inside a rayon loop shares that loop's pool,
+    /// so many fits at once do not start more threads than the pool has; a fit
+    /// called outside any pool uses rayon's global one. On the loop tier it is
+    /// fixed when the workspace is built, and the workspace keeps its pool
+    /// from fit to fit. When the threads cannot be started the fit runs on one
+    /// core.
+    pub max_cores: Option<NonZeroUsize>,
     /// Run the Satterthwaite pass on a Gaussian LMM fit ([`Fit::coef_df`],
     /// [`Fit::contrast_t`], [`Fit::contrast_f`]): one finite-difference pass
     /// at θ̂, over the profiled deviance (or over its analytic gradient where
     /// the fit's per-group gradient is armed), after the fit and without a
     /// refit.
     /// Default `true`. `false` skips it: `coef_df` stays NaN and the contrasts
-    /// return [`crate::inference::contrast::NoDfReason::Disabled`]. No other
+    /// return [`crate::inference::NoDfReason::Disabled`]. No other
     /// family reads it, and no other field of the fit depends on it.
     pub satterthwaite: bool,
     /// Form the conditional variances of the random effects ([`Fit::condvar`])
@@ -1926,7 +1924,7 @@ impl Default for FitOptions {
             wald_se: WaldSe::Hessian,
             nagq: 0,
             dispersion: Dispersion::Default,
-            parallel_inner: false,
+            max_cores: None,
             satterthwaite: true,
             condvar: false,
             reml: None,
@@ -2498,33 +2496,26 @@ pub(crate) fn fit_checked(
     // converges). Path-agnostic: preprocesses the fixed design X before the
     // solver dispatch, so it serves OLS/GLM/LMM/GLMM alike. Runs after the
     // input check (full p still valid) and short-circuits into a reduced re-entry.
-    // Tests the UNWEIGHTED X'X at `ALIAS_EPS`, i.e. only genuine redundancy —
+    // Tests the UNWEIGHTED X at `ALIAS_TOL`, i.e. only genuine redundancy —
     // columns indistinguishable in f64, where there is no separate coefficient
     // to estimate. This is the only place a column is ever dropped. A design
     // that is merely ill-conditioned has a unique, computable answer, and the
     // estimator routes fit it in full and record how badly conditioned it was.
-    let aliased = alias_gate(&data.design);
+    let (aliased, null_basis) = common::alias_check(x, n, p);
     let mut fit = fit_past_gate(data, spec, start, opts, &aliased)?;
-    if aliased.iter().any(|&a| a) {
-        fit.null_basis = common::null_basis(x, n, p, &aliased);
-    }
+    fit.null_basis = null_basis;
     Ok(fit)
 }
 
-/// The alias gate's verdict on `design`'s X ([`detect_aliased`]): empty when
-/// there is no column or no row to test.
+/// The alias gate's verdict on `design`'s X ([`detect_aliased`]).
 pub(crate) fn alias_gate(design: &Design<'_>) -> Vec<bool> {
-    let Design { x, n, p, .. } = *design;
-    if n > 0 && p > 0 {
-        detect_aliased(x, n, p)
-    } else {
-        Vec::new()
-    }
+    detect_aliased(design.x, design.n, design.p)
 }
 
 /// [`fit_checked`] on the alias gate's verdict `aliased` ([`alias_gate`]),
 /// without the null basis: for a caller that fits one X many times (the
-/// weight-power probes), so the gate runs once.
+/// weight-power probes) or fits the kept columns of a judged X, so the gate
+/// runs once.
 pub(crate) fn fit_past_gate(
     data: &Data<'_>,
     spec: &ModelSpec,
@@ -2834,6 +2825,8 @@ fn fit_fresh_workspace(
     let mut ws = core::build_workspace(model, ids, data.design.n, data.design.p, opts);
     // The stable door checks a β start for separation; the loop tier trusts the caller's.
     ws.check_start_separation();
+    // `max_cores: None` is the caller's rayon pool here, one core on the loop tier.
+    ws.use_caller_pool();
     let rows = Data {
         design: Design {
             ids: None,

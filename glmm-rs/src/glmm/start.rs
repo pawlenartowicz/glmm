@@ -184,31 +184,23 @@ pub(super) fn seed_start(
     ws.counters.reset();
     ws.pattern.coup_mask = None; // CSR validity is per (fit, pinning mask)
 
-    // Cluster-outer AGQ substrate: built once per fit (cluster_ids is fit-fixed).
-    // Scalar AGQ (`q_p = 1`) reads it ONLY in `parallel` builds, where it is
-    // rayon's work-splitting substrate. Serial builds run scalar AGQ's
-    // node-outer loop: cluster-outer's residual per-cluster overhead (loop
-    // restart + CSR gather) regresses many-tiny-cluster shapes
+    super::agq_blocks::AgqBlocks::prepare(ws, &cluster_ids[..n]);
+    // The row index of an AGQ fit without blocks. Scalar AGQ (`q_p = 1`) gets
+    // none and runs its node-outer loop: cluster-outer's per-cluster overhead
+    // (loop restart + CSR gather) regresses many-tiny-cluster shapes
     // (observation-level REs: +12–16% measured on grouseticks (1|INDEX), 403
-    // clusters × 1 row) while its serial cache win on large clusters is small
-    // (−4% on cbpp), so the non-parallel hot path (batch loops) stays
-    // node-outer. Vector AGQ (`q_p ≥ 2`) is cluster-outer on every build and
-    // builds a transient index per evaluation when none is handed in, so a
-    // serial build gets it here too, built once and kept across fits.
-    let par_index = cfg!(all(feature = "parallel", not(target_arch = "wasm32")))
-        && ws.nagq > 1
-        && ws.parallel_inner;
-    let serial_vec_index = !cfg!(all(feature = "parallel", not(target_arch = "wasm32")))
-        && ws.nagq > 1
+    // clusters × 1 row) while its cache win on large clusters is small
+    // (−4% on cbpp). Vector AGQ (`q_p ≥ 2`) is cluster-outer and needs one,
+    // built once here and kept across fits.
+    let vec_index = ws.nagq > 1
         && ws.groupings.primary_q >= 2
-        && ws.groupings.extra_offsets.is_empty();
-    ws.cluster_rows = if par_index || serial_vec_index {
-        let mut idx = ws.cluster_rows.take().unwrap_or_default();
-        idx.ensure(cluster_ids, ws.groupings.n_primary);
-        Some(idx)
+        && ws.groupings.extra_offsets.is_empty()
+        && ws.agq_blocks.is_none();
+    if vec_index {
+        ws.cluster_rows.ensure(cluster_ids, ws.groupings.n_primary);
     } else {
-        None
-    };
+        ws.cluster_rows = Default::default();
+    }
     StartSeed {
         guard_warm,
         is_gamma,

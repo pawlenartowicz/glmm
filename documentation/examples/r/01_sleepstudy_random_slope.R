@@ -7,7 +7,7 @@
 
 suppressPackageStartupMessages(library(lme4))     # for the sleepstudy data
 suppressPackageStartupMessages(library(fastglmm)) # loaded AFTER lme4 so its
-                   # fixef/VarCorr/isSingular/ranef methods are the ones in
+                   # fixef/VarCorr/ranef methods are the ones in
                    # scope (both packages export the same generics; the
                    # later library() call wins)
 

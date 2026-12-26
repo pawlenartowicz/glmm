@@ -526,6 +526,7 @@ fn fit(
             // `glmm.fit`'s defaults.
             ("wald_se", text_value("hessian")),
             ("satterthwaite", Value::Bool(true)),
+            // On in both port scripts: the conditional `predict` reads it.
             ("condvar", Value::Bool(true)),
             ("nagq", Value::I64(i64::from(m.nagq))),
             ("weights", weights.map_or(Value::Null, Value::Vec)),
@@ -866,6 +867,7 @@ fn post_fit(name: &str, kind: &str, data: &Data, m: &Member, r: &Value) -> Resul
     let mut parts = Record::new();
     for key in [
         "beta",
+        "aliased",
         "vcov",
         "model_vcov",
         "varcorr",

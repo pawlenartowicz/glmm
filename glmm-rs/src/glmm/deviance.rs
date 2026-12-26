@@ -229,9 +229,12 @@ pub(crate) struct EvalScratch<'a> {
     /// `BetaStep::Profile { exact: .. }` only under `BetaMode::ProfileExact` — inert
     /// (unread) under `Fixed`/`ProfilePql`.
     pub(crate) exact_prof: &'a mut super::pirls::ExactProfileBufs,
-    /// Cluster-outer AGQ substrate (`agq::ClusterRowIndex`), forwarded verbatim to
-    /// `agq_deviance`'s early return; `None` on every non-AGQ path (unread).
-    pub(crate) cluster_rows: Option<&'a super::agq::ClusterRowIndex>,
+    /// The row index of an AGQ fit without blocks (`ws.cluster_rows`).
+    pub(crate) cluster_rows: &'a super::agq::ClusterRowIndex,
+    /// The fit's blocks (`ws.agq_blocks`); `None` on a fit without them.
+    pub(crate) agq_blocks: Option<&'a mut super::agq_blocks::AgqBlocks>,
+    /// The cores the blocks run on.
+    pub(crate) cores: &'a super::agq_blocks::AgqCores,
 }
 
 /// Laplace deviance at (θ, β): rebuild M = ZΛ, solve the PIRLS conditional
@@ -380,11 +383,6 @@ pub(crate) fn laplace_deviance(
     if super::agq::agq_eligible(family, nagq, groupings.primary_q)
         && groupings.extra_offsets.is_empty()
     {
-        let kernel = if groupings.primary_q == 1 {
-            super::agq::agq_deviance
-        } else {
-            super::agq::agq_deviance_vec
-        };
         // AGQ cost per evaluation: one q-dimensional product grid per cluster,
         // `nagq^q` nodes each (`agq_deviance_vec`'s `kq`; `nagq` itself in the
         // scalar q == 1 kernel). Recorded here rather than inside the node loop
@@ -392,28 +390,50 @@ pub(crate) fn laplace_deviance(
         counters.record_agq_eval(
             groupings.n_primary as u64 * (nagq as u64).pow(groupings.primary_q as u32),
         );
-        let dev = kernel(
-            family,
-            nb_theta,
-            groupings,
-            params,
-            beta,
-            pirls,
-            z_buf,
-            x,
-            y,
-            pirls_prior_w,
-            weighted,
-            cluster_ids,
-            None,
-            wx,
-            nagq,
-            pirls_tol_override,
-            n,
-            cluster_rows,
-            offset,
-            counters,
-        );
+        let dev = if let Some(blocks) = sc.agq_blocks.as_deref_mut() {
+            let data = FitData {
+                prior_w: pirls_prior_w,
+                ..*data
+            };
+            blocks.value(
+                sc.cores,
+                &data,
+                nb_theta,
+                nagq,
+                params,
+                pirls_tol_override,
+                &mut pirls.u[..groupings.k_total],
+                counters,
+            )
+        } else {
+            let kernel = if groupings.primary_q == 1 {
+                super::agq::agq_deviance
+            } else {
+                super::agq::agq_deviance_vec
+            };
+            kernel(
+                family,
+                nb_theta,
+                groupings,
+                params,
+                beta,
+                pirls,
+                z_buf,
+                x,
+                y,
+                pirls_prior_w,
+                weighted,
+                cluster_ids,
+                None,
+                wx,
+                nagq,
+                pirls_tol_override,
+                n,
+                cluster_rows,
+                offset,
+                counters,
+            )
+        };
         counters.commit_pirls_iters();
         return dev;
     }
@@ -563,7 +583,7 @@ pub(crate) fn laplace_deviance_at(
     // coordinate: assembled 60.971162, stencil from û = 0 60.972707, stencil
     // from `u_seed` −94.968163, which is indefinite and costs the fit its
     // Hessian SE. The cold f0 there is 3427.047583 against the fit's 3427.047586.
-    // The non-packed seeding below is mirrored by `agq_gradient::mode_at`;
+    // The non-packed seeding below is mirrored by `agq_gradient::mode_gradient`;
     // change together.
     let packed_fd = ws.layout == GlmmLayout::Packed && ws.fd.pirls_tol_override.is_some();
     if ws.fd.warm_seed_active && !packed_fd {
@@ -591,6 +611,9 @@ pub(crate) fn laplace_deviance_at(
 /// disjoint borrows `laplace_deviance` needs and calls it. `beta_mode`
 /// selects `laplace_deviance`'s β mode, and with it the buffer roles
 /// ([`EvalScratch`]). Callers own all u/β seeding — this helper seeds nothing.
+/// Its callers are the SE pass and tests, which read the evaluation's state off
+/// `ws.pirls`, so a fit with AGQ blocks copies it back there
+/// (`AgqBlocks::export`).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn laplace_deviance_ws(
     ws: &mut GlmmWorkspace,
@@ -624,6 +647,8 @@ pub(crate) fn laplace_deviance_ws(
         structured,
         pattern,
         cluster_rows,
+        agq_blocks,
+        cores,
         border,
         beta_prof,
         exact_prof,
@@ -657,9 +682,11 @@ pub(crate) fn laplace_deviance_ws(
         beta_rhs,
         beta_prof,
         exact_prof,
-        cluster_rows: cluster_rows.as_ref(),
+        cluster_rows,
+        agq_blocks: agq_blocks.as_deref_mut(),
+        cores,
     };
-    laplace_deviance(
+    let dev = laplace_deviance(
         &data,
         &mut sc,
         nb_theta,
@@ -670,7 +697,11 @@ pub(crate) fn laplace_deviance_ws(
         pirls_tol_override,
         pirls_exhausted,
         counters,
-    )
+    );
+    if let Some(b) = agq_blocks {
+        b.export(pirls);
+    }
+    dev
 }
 
 /// Workspace-bound wrapper for `laplace_deviance`: copies `params` into the
@@ -691,6 +722,7 @@ pub(crate) fn glmm_laplace_deviance(
 ) -> f64 {
     ws.params[..params.len()].copy_from_slice(params);
     fill_z_f64(&ws.groupings, x, x.subcols(0, 0), &mut ws.z_buf, n);
+    ws.load_agq_blocks(x, y, n);
     let mut counters = crate::counters::EvalCounters::new();
     laplace_deviance_at(ws, x, y, cluster_ids, extra_ids, n, &mut counters)
 }

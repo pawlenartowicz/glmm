@@ -2,6 +2,8 @@
 //! ports. Each refusal names the argument as the calling port spells it and
 //! ends in the value given.
 
+use std::num::NonZeroUsize;
+
 use glmm::limits::MAX_NAGQ;
 use glmm::orchestrate::{FitResult, MAX_AGQ_Q, MAX_NSIM};
 use glmm::{Dispersion, FitOptions, StartValues, WaldSe, WeightPower};
@@ -43,7 +45,7 @@ pub(crate) struct FitArgs {
 /// The kernel options of `fit` and `compare`, read in this order: `wald_se`,
 /// `nagq`, `dispersion` with `init_theta` and `warm_start`
 /// ([`dispersion_and_start`]), `satterthwaite`, `condvar`, `reml`,
-/// `weight_power` and `se_type`. An option the call does not take keeps
+/// `weight_power`, `se_type` and `max_cores`. An option the call does not take keeps
 /// [`FitOptions`]' default. `formulas` are the call's formulas.
 pub(crate) fn fit_options(
     inp: &mut Inputs,
@@ -78,6 +80,7 @@ pub(crate) fn fit_options(
     }
     options.weight_power = inp.opt_weight_power("weight_power")?;
     options.se_type = inp.opt_se_type("se_type")?;
+    options.max_cores = NonZeroUsize::new(max_cores(inp)?);
     Ok(FitArgs {
         family,
         link,
@@ -176,6 +179,31 @@ fn nagq(inp: &mut Inputs) -> Result<u8, BindError> {
                 shown(inp.port(), &v)
             ))
         })
+}
+
+/// `max_cores` as the number of cores it allows on this machine, at least 1:
+/// every core this process may use when absent or -1, else a whole number of
+/// at least 1, cut to those. Always 1 on `wasm32`. The kernel is always given
+/// this number: its `None` would run the fit in rayon's global pool.
+pub(crate) fn max_cores(inp: &mut Inputs) -> Result<usize, BindError> {
+    let v = inp.value("max_cores");
+    let available = if cfg!(target_arch = "wasm32") {
+        1
+    } else {
+        std::thread::available_parallelism().map_or(1, NonZeroUsize::get)
+    };
+    if v.is_null() {
+        return Ok(available);
+    }
+    match coerce::to_f64(&v) {
+        Ok(-1.0) => Ok(available),
+        // The cast saturates.
+        Ok(n) if n >= 1.0 && n.fract() == 0.0 => Ok(available.min(n as usize)),
+        _ => Err(refuse(format!(
+            "max_cores must be -1 (every available core) or a whole number of at least 1, got {}",
+            shown(inp.port(), &v)
+        ))),
+    }
 }
 
 /// A required bool, `shown_as` the argument as the message names it.

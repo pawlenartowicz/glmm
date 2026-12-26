@@ -131,8 +131,8 @@ pub(super) fn degenerate_glmm_fit(
 }
 
 /// θ-invariant build half: allocates the workspace for this (spec, n) shape
-/// and runs [`build_on_workspace`]: the θ-independent options, the RE design
-/// and the crossed-Schur symbolic factor,
+/// and runs [`build_on_workspace`]: the weights and offset, the RE design and
+/// the crossed-Schur symbolic factor,
 /// none of which depend on `nb_theta`. On the degenerate n≤p/p=0
 /// short-circuit returns `Err` carrying the same NaN `Fit` the public path
 /// returns. Split from [`fit_glmm_prebuilt`] so a caller with its own
@@ -158,7 +158,7 @@ fn build_glmm(
     // resolves it.
     let nagq = opts.nagq.max(1);
     let ws = GlmmWorkspace::for_cluster_spec_ext(p, sized, n, &slope_cols, &extra_slope_cols, nagq);
-    build_on_workspace(ws, n, p, cluster_ids, extra_ids, weights, offset, opts)
+    build_on_workspace(ws, n, p, cluster_ids, extra_ids, weights, offset)
 }
 
 #[cfg(test)]
@@ -244,19 +244,18 @@ fn build_on_workspace(
     extra_ids: &[Vec<u32>],
     weights: Option<&[f64]>,
     offset: Option<&[f64]>,
-    opts: &FitOptions,
 ) -> Result<GlmmWorkspace, Box<Fit>> {
     // Degenerate guard (mirrors the kernel's n≤p short-circuit contract).
     if n <= p || p == 0 {
         return Err(Box::new(degenerate_glmm_fit(n, p, &ws.groupings, ws.nagq)));
     }
 
-    prep_glmm_design(&mut ws, cluster_ids, extra_ids, weights, offset, n, opts)
+    prep_glmm_design(&mut ws, cluster_ids, extra_ids, weights, offset, n)
         .expect("the test design's pattern factorizes");
     Ok(ws)
 }
 
-/// The per-call, design-dependent workspace prep: the call-varying options, the
+/// The per-call, design-dependent workspace prep: the weights and offset, the
 /// packed `M` columns and the two crossed-Schur symbolic factors. Shared by
 /// [`build_on_workspace`] (a fresh workspace per call, test-only), the unified
 /// core's `FitKind::Glmm` arm and [`run_glmm_nb_on`] (both reuse one workspace
@@ -273,9 +272,7 @@ pub(super) fn prep_glmm_design(
     weights: Option<&[f64]>,
     offset: Option<&[f64]>,
     n: usize,
-    opts: &FitOptions,
 ) -> Result<(), FitError> {
-    ws.parallel_inner = opts.parallel_inner;
     if let Some(w) = weights {
         ws.prior_w[..n].copy_from_slice(&w[..n]);
         ws.weighted = true;
@@ -358,11 +355,10 @@ pub(crate) fn fit_glmm_packed(
         &mut units, None, true, x, x_mat, y, weights, offset, n, p, &map,
     );
     let fit_weights = units.weights(weights);
-    let mut ws =
-        match build_on_workspace(ws, n, p, cluster_ids, extra_ids, fit_weights, offset, opts) {
-            Ok(ws) => ws,
-            Err(degenerate) => return *degenerate,
-        };
+    let mut ws = match build_on_workspace(ws, n, p, cluster_ids, extra_ids, fit_weights, offset) {
+        Ok(ws) => ws,
+        Err(degenerate) => return *degenerate,
+    };
     // NB seeds its `ln θ_NB` coordinate from the no-RE GLM-NB's own θ̂, exactly
     // as [`run_glmm_nb_on`] does, so the two routes start the same search.
     let nb_theta = match model.family {
@@ -526,6 +522,11 @@ impl GlmmResultView<'_> {
             se_unavailable: self.fit.se_unavailable,
             precision_limited: self.fit.precision_limited,
             separated: self.fit.separated,
+            // A separated fit ran no search; the blocks are an earlier fit's.
+            cores_used: match &self.ws.agq_blocks {
+                Some(b) if !self.fit.separated => b.threads(),
+                _ => 1,
+            },
             // `glmm_view_to_fit` notes these three on the same conditions.
             theta_at_limit: self.has_endpoint()
                 && super::common::theta_at_limit(self.theta(), self.ws.search_units),
@@ -1701,7 +1702,7 @@ pub(super) fn run_glmm_nb_on<'a>(
     units: &'a Units,
 ) -> Result<GlmmResultView<'a>, FitError> {
     // Exposure weights, which the NB units leave as given.
-    prep_glmm_design(ws, cluster_ids, extra_ids, weights, offset, n, opts)?;
+    prep_glmm_design(ws, cluster_ids, extra_ids, weights, offset, n)?;
     // The method-of-moments seed (`nb_theta_moment_seed`) charges the random-effect
     // variance to the dispersion: on a GLMM it lands one to two orders of magnitude
     // below θ̂, and on random-slope shapes PIRLS never converges at those dispersions,

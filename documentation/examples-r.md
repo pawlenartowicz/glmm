@@ -22,14 +22,8 @@ does it.
 **Loading both packages.** `fixef`, `VarCorr`, and `ranef` are nlme's
 generics; `fastglmm` and `lme4` both add methods to them rather than
 declaring their own, so either load order dispatches to the right method on
-either package's fit. `isSingular` is lme4's own generic, and `fastglmm`
-handles both load orders for it too (a method registered directly on
-lme4's generic, plus a default method that forwards to lme4's generic for
-a `merMod` object). Loading both packages does print a masking message for
-`isSingular` — naming whichever package was attached first as the one now
-masked — but dispatch still reaches the right method either way; `fixef`,
-`ranef`, and `VarCorr` are the ones that print no such message, because
-they are the same generic (identical objects) in both packages.
+either package's fit. `isSingular` is lme4's own generic, and `fastglmm` adds a
+method to it when lme4 is loaded; without lme4, read `fit$singular`.
 Load `lme4` first here regardless, for its bundled datasets:
 
 ```r

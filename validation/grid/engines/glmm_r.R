@@ -125,6 +125,7 @@ do_fit <- function(data, formula, family, wald_se, nagq, reml, satterthwaite = T
   # the arm exists so one would not silently drop the other's column.
   # `reml` is FALSE on a cell tagged `ml` and NULL (the default) otherwise.
   # `satterthwaite` is FALSE only for the timed samples (see the caller).
+  # max_cores = 1, as the Rust engine: times do not depend on the core count.
   # weight_power = 1: the weighted cells check the weights as given.
   # `survey` names the survey-weight columns of a ports-only survey cell.
   # anova_test = "Wald" by default: the grid reads no likelihood-ratio table.
@@ -140,20 +141,24 @@ do_fit <- function(data, formula, family, wald_se, nagq, reml, satterthwaite = T
       fastglmm(formula, data, family, weights = validation_wts, weight_power = 1,
                offset = validation_off, wald.se = wald_se, nAGQ = nagq, REML = reml,
                satterthwaite = satterthwaite, anova_test = anova_test, condvar = FALSE,
+               max_cores = 1,
                survey_weights = survey)
     else if (has_w)
       fastglmm(formula, data, family, weights = validation_wts, weight_power = 1,
                wald.se = wald_se, nAGQ = nagq, REML = reml,
                satterthwaite = satterthwaite, anova_test = anova_test, condvar = FALSE,
+               max_cores = 1,
                survey_weights = survey)
     else if (has_o)
       fastglmm(formula, data, family, offset = validation_off,
                wald.se = wald_se, nAGQ = nagq, REML = reml,
                satterthwaite = satterthwaite, anova_test = anova_test, condvar = FALSE,
+               max_cores = 1,
                survey_weights = survey)
     else
       fastglmm(formula, data, family, wald.se = wald_se, nAGQ = nagq, REML = reml,
                satterthwaite = satterthwaite, anova_test = anova_test, condvar = FALSE,
+               max_cores = 1,
                survey_weights = survey)
   )
 }

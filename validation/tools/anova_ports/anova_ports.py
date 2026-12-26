@@ -246,6 +246,7 @@ def fit(data, m, weights, anova_test="auto"):
         nagq=m["nagq"],
         reml=m["reml"],
         anova_test=anova_test,
+        condvar=True,
     )
 
 

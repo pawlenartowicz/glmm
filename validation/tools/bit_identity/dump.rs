@@ -148,9 +148,9 @@ fn survey_record(spec: &Value, config: &str) -> String {
         .collect();
     lo.survey = Some(levels);
     // A survey fit takes no weight power, so the options stay at their defaults
-    // apart from the row's quadrature order and the inner parallelism.
+    // apart from the row's quadrature order and the cores.
     let mut fit_opts = FitOptions::default();
-    fit_opts.parallel_inner = config == "parallel";
+    fit_opts.max_cores = max_cores(config);
     if let Some(k) = spec["nagq"].as_u64() {
         fit_opts.nagq = k as u8;
     }
@@ -198,10 +198,7 @@ fn rung_record(spec: &Value, config: &str, rung: u64, nagq: Option<u8>) -> Strin
     let mut fit_opts = FitOptions::default();
     // The weighted rungs check the weights as given.
     fit_opts.weight_power = Some(WeightPower::Fixed(1.0));
-    // A no-op on a serial build (`FitOptions::parallel_inner` is only live
-    // under the `parallel` Cargo feature; see its doc), so this line is safe
-    // to run unconditionally in both configs.
-    fit_opts.parallel_inner = config == "parallel";
+    fit_opts.max_cores = max_cores(config);
     // The dump applies the manifest's per-rung AGQ order unconditionally, so a
     // move in `src/glmm/agq.rs` shows up in it.
     if let Some(k) = nagq {
@@ -253,6 +250,11 @@ fn rung_record(spec: &Value, config: &str, rung: u64, nagq: Option<u8>) -> Strin
         se_hessian_json = serde_json::to_string(&se_hessian_json).unwrap(),
         se_rx_json = serde_json::to_string(&se_rx_json).unwrap(),
     )
+}
+
+/// One core, or four in the `parallel` config.
+fn max_cores(config: &str) -> Option<std::num::NonZeroUsize> {
+    std::num::NonZeroUsize::new(if config == "parallel" { 4 } else { 1 })
 }
 
 /// Every grouping's covariance block, `q × q` row-major, in declaration order.

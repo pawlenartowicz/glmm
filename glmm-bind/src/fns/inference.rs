@@ -1,3 +1,5 @@
+use std::num::NonZeroUsize;
+
 use glmm::formula::anova::{TermTest, TermTestError};
 use glmm::formula::{Adjust, PairwiseInterval, RatioKind};
 use glmm::inference::DenDf;
@@ -434,6 +436,7 @@ pub(crate) fn effect_sizes(inp: &mut Inputs) -> Result<Value, BindError> {
     let converged = inp.bool("converged")?;
     let nodes = inp.u8("objective_nodes")?;
     let null_refit = inp.bool("null_refit")?;
+    let max_cores = NonZeroUsize::new(options::max_cores(inp)?);
     let objective = orchestrate::objective_from_parts(&objective, nodes)?;
     let family = d.family()?;
     let sizes = orchestrate::effect_sizes(
@@ -449,6 +452,7 @@ pub(crate) fn effect_sizes(inp: &mut Inputs) -> Result<Value, BindError> {
         objective,
         d.survey.is_some(),
         null_refit,
+        max_cores,
     )?;
     let value = |v: Result<f64, &str>| v.map_or(Value::Null, Value::F64);
     let refusal = |e: Option<&str>| e.map_or(Value::Null, text);

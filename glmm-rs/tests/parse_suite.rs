@@ -802,25 +802,25 @@ fn marks_emoji_and_cjk_names_parse_wherever_a_bare_name_does() {
 
 // ── A dangling `+` and the `^` operator ─────────────────────────────────────
 
-/// `pos` is the character index of the `+` in the formula string, not its
-/// byte offset (`ł` is two bytes).
-fn syntax_error(pos: usize, msg: &str) -> Result<ParsedFormula, ParseError> {
+fn syntax_error(msg: &str) -> Result<ParsedFormula, ParseError> {
     Err(ParseError::Syntax {
-        pos,
         msg: msg.to_string(),
     })
 }
 
+/// The message gives the character index of the `+` in the formula string, not
+/// its byte offset (`ł` is two bytes).
 #[test]
 fn a_formula_ending_in_plus_is_a_syntax_error() {
-    let msg = "the formula ends with '+': a term is missing after it";
     for (f, pos) in [
         ("y ~ x + ", 6),
         ("y ~ x + (1 | g) + ", 16),
         ("y ~ x + offset(z) +", 18),
         ("y ~ ł + ", 6),
     ] {
-        assert_eq!(parse(f), syntax_error(pos, msg), "{f}");
+        let msg =
+            format!("the formula ends with '+' at position {pos}: a term is missing after it");
+        assert_eq!(parse(f), syntax_error(&msg), "{f}");
     }
     // R accepts a leading and a doubled `+`.
     assert_eq!(parse("y ~ + x").unwrap(), parse("y ~ x").unwrap());
@@ -969,7 +969,7 @@ fn an_unbalanced_or_empty_group_is_a_syntax_error() {
         ("y ~ x)", "unbalanced parentheses in term 'x)'"),
         ("y ~ log(x", "unbalanced parentheses in term 'log(x'"),
     ] {
-        assert_eq!(parse(f), syntax_error(0, msg), "{f}");
+        assert_eq!(parse(f), syntax_error(msg), "{f}");
     }
 }
 
@@ -985,7 +985,7 @@ fn a_group_refuses_what_the_fixed_part_refuses() {
         "y ~ a*(b - 1 + c)",
         "y ~ (1 + a)*b",
     ] {
-        assert_eq!(parse(f), syntax_error(0, msg), "{f}");
+        assert_eq!(parse(f), syntax_error(msg), "{f}");
     }
     for (f, needle) in [
         (
@@ -1022,7 +1022,7 @@ fn a_random_effect_term_after_a_name_is_a_syntax_error() {
         ("y ~ zerocor(1 + x | g)", "zerocor(1+x|g)"),
         ("y ~ x + x😀(1 | g)", "x😀(1|g)"),
     ] {
-        assert_eq!(parse(f), syntax_error(0, &msg(term)), "{f}");
+        assert_eq!(parse(f), syntax_error(&msg(term)), "{f}");
     }
     for f in [
         "y ~ x + zerocorr(1 + x | g)",
@@ -1068,7 +1068,7 @@ fn a_parenthesised_product_has_the_plain_products_term_cap() {
         let msg = format!("'{piece}' expands to more than 10000 terms");
         assert_eq!(
             parse(&format!("y ~ {piece}")),
-            syntax_error(0, &msg),
+            syntax_error(&msg),
             "{piece}"
         );
     }
@@ -1271,7 +1271,6 @@ fn interaction_random_slope_is_refused() {
         assert_eq!(
             parse(f),
             Err(ParseError::Syntax {
-                pos: 0,
                 msg: format!(
                     "'{token}': a random slope on an interaction is not supported; compute it \
                      as a column and use that column as the slope"

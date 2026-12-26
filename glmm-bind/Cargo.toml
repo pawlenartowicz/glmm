@@ -1,6 +1,6 @@
 [package]
 name = "glmm-bind"
-version = "0.10.0"
+version = "0.11.0"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
@@ -8,9 +8,13 @@ publish = false
 description = "Language-neutral half of the glmm ports: one call() entry point, argument checks, result records and error codes, used by the Python and R wrappers."
 
 [dependencies]
-glmm = { path = "../glmm-rs", features = ["orchestrate"] }
+glmm = { path = "../glmm-rs", features = ["orchestrate", "parallel"] }
 # erfc of the summary's Wald z p-values; adds no package (the engine uses it).
 libm = "0.2.16"
+
+[dev-dependencies]
+# Only to see in `tests/no_global_pool.rs` whether its global pool was built.
+rayon = "1"
 
 [lints]
 workspace = true

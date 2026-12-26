@@ -190,7 +190,7 @@ fn zero_statistic_gives_p_one() {
 
 #[test]
 fn negative_raw_value_is_floored_with_a_note_beyond_round_off() {
-    assert_eq!(NEGATIVE_LR_ROUNDOFF, 8e-5);
+    assert_eq!(NEGATIVE_LR_ROUNDOFF, 2e-4);
     let ll0 = -250.0;
 
     // Within round-off: 0, no note.

@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 
-use crate::fit::{detect_aliased, null_basis, CondvarCross};
+use crate::fit::{null_basis, CondvarCross};
 use crate::formula::{design_columns, lower_new, parse, Lowered};
 use crate::predict::predict_parts;
 use crate::{
@@ -149,12 +149,19 @@ pub fn predict(
     };
     let cross = parts.condvar_cross.as_ref().map(CondvarCross::from);
     let mut fp = parts.fit_parts(lowered.model.family, cross.as_ref());
+    if parts.aliased.len() != lowered.p {
+        return Err(format!(
+            "the stored aliased mask has {} entries, and the model has {} coefficients",
+            parts.aliased.len(),
+            lowered.p
+        )
+        .into());
+    }
     // The fit's null space, from the training design it was fitted on, which
-    // the port does not store.
-    let aliased = detect_aliased(&lowered.x, lowered.n, lowered.p);
-    if aliased.iter().any(|&a| a) {
+    // the port does not store, and the columns the fit dropped.
+    if parts.aliased.contains(&true) {
         fp.null_basis =
-            std::borrow::Cow::Owned(null_basis(&lowered.x, lowered.n, lowered.p, &aliased));
+            std::borrow::Cow::Owned(null_basis(&lowered.x, lowered.n, lowered.p, &parts.aliased));
     }
     let pred = (|| -> Result<Prediction, PortError> {
         let fitted = |design: &crate::Design<'_>| {

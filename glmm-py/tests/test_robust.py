@@ -177,8 +177,8 @@ def test_robust_comparisons_and_predictions_warn():
     formula = "y ~ x1 + f + (1 | g)"
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
-        m = glmm.fit(data, formula, weights=w, weight_power=1, se_type="robust")
-        model = glmm.fit(data, formula, weights=w, weight_power=1)
+        m = glmm.fit(data, formula, weights=w, weight_power=1, se_type="robust", condvar=True)
+        model = glmm.fit(data, formula, weights=w, weight_power=1, condvar=True)
     with pytest.warns(
         glmm.RobustSeUnidentifiedWarning, match=r"^f0 - f1, f1 - f2: One group alone"
     ):

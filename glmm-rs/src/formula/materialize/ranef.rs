@@ -6,6 +6,7 @@ use crate::formula::error::Error;
 /// interpreted. Rows are levels, columns are terms; padded nested slots are
 /// dropped, so `levels.len()` is the row count and `values.len() = levels.len()
 /// · terms.len()`.
+#[non_exhaustive]
 pub struct RanefBlock {
     /// Grouping factor name — [`ReGroupInfo::name`].
     pub group: String,

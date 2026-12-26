@@ -71,6 +71,8 @@ fn main() {
     let table = build_table(&header, &rows, &factors);
     let lo = lower(formula, &table, family).unwrap_or_else(|e| panic!("lower: {e}"));
     let mut fit_opts = FitOptions::default();
+    // One core, so times and memory do not depend on the machine's core count.
+    fit_opts.max_cores = std::num::NonZeroUsize::new(1);
     fit_opts.nagq = nagq;
 
     let fit = glmm::fit(&lo.data(), lo.spec(), &fit_opts).unwrap();
