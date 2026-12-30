@@ -69,7 +69,7 @@ fn codes(rows: &[Vec<String>], col: usize) -> Vec<u32> {
     let labels: Vec<String> = rows.iter().map(|r| r[col].clone()).collect();
     match Column::factor_from_labels(&labels) {
         Column::Factor { codes, .. } => codes,
-        Column::Numeric(_) => unreachable!("factor_from_labels returns a Factor"),
+        _ => unreachable!("factor_from_labels returns a Factor"),
     }
 }
 
@@ -194,14 +194,14 @@ fn sleepstudy_random_slope_matches_hand_built_spec() {
     let data = rows(include_str!(
         "../../validation/data/empirical/sleepstudy.csv"
     ));
-    let table = Table {
-        columns: vec![
+    let table = Table::new(
+        vec![
             ("Reaction".into(), numeric(&data, 0)),
             ("Days".into(), numeric(&data, 1)),
             ("Subject".into(), factor(&data, 2)),
         ],
-        n: data.len(),
-    };
+        data.len(),
+    );
     let y = nums(&data, 0);
     let days = nums(&data, 1);
     let x = design(data.len(), &[days]);
@@ -238,8 +238,8 @@ fn random_slope_on_a_transform_matches_precomputed_column() {
         .map(|r| r[1].parse::<f64>().unwrap() + 1.0)
         .collect();
     let n = reaction.len();
-    let by_hand = Table {
-        columns: vec![
+    let by_hand = Table::new(
+        vec![
             ("Reaction".into(), Column::Numeric(reaction.clone())),
             (
                 "ld".into(),
@@ -248,15 +248,15 @@ fn random_slope_on_a_transform_matches_precomputed_column() {
             ("Subject".into(), factor(&data, 2)),
         ],
         n,
-    };
-    let via = Table {
-        columns: vec![
+    );
+    let via = Table::new(
+        vec![
             ("Reaction".into(), Column::Numeric(reaction)),
             ("Days1".into(), Column::Numeric(days)),
             ("Subject".into(), factor(&data, 2)),
         ],
         n,
-    };
+    );
     let lo_hand = lower(
         "Reaction ~ ld + (1 + ld | Subject)",
         &by_hand,
@@ -283,14 +283,14 @@ fn penicillin_crossed_matches_hand_built_spec() {
     let data = rows(include_str!(
         "../../validation/data/empirical/Penicillin.csv"
     ));
-    let table = Table {
-        columns: vec![
+    let table = Table::new(
+        vec![
             ("diameter".into(), numeric(&data, 0)),
             ("plate".into(), factor(&data, 1)),
             ("sample".into(), factor(&data, 2)),
         ],
-        n: data.len(),
-    };
+        data.len(),
+    );
     let y = nums(&data, 0);
     let x = design(data.len(), &[]);
     let model = ModelSpec::mixed(Family::Gaussian, intercept_re(vec![Grouping::crossed()]));
@@ -315,14 +315,14 @@ fn penicillin_crossed_matches_hand_built_spec() {
 #[test]
 fn pastes_nested_matches_hand_built_spec() {
     let data = rows(include_str!("../../validation/data/empirical/Pastes.csv"));
-    let table = Table {
-        columns: vec![
+    let table = Table::new(
+        vec![
             ("strength".into(), numeric(&data, 0)),
             ("batch".into(), factor(&data, 1)),
             ("cask".into(), factor(&data, 2)),
         ],
-        n: data.len(),
-    };
+        data.len(),
+    );
     let y = nums(&data, 0);
     let x = design(data.len(), &[]);
     // `(1|batch/cask)`'s inner grouping is the batch×cask composite, which the
@@ -362,22 +362,22 @@ fn pastes_nested_matches_hand_built_spec() {
 #[test]
 fn flat_nested_spelling_keeps_plain_labels() {
     let data = rows(include_str!("../../validation/data/empirical/Pastes.csv"));
-    let flat = Table {
-        columns: vec![
+    let flat = Table::new(
+        vec![
             ("strength".into(), numeric(&data, 0)),
             ("batch".into(), factor(&data, 1)),
             ("sample".into(), factor(&data, 3)),
         ],
-        n: data.len(),
-    };
-    let explicit = Table {
-        columns: vec![
+        data.len(),
+    );
+    let explicit = Table::new(
+        vec![
             ("strength".into(), numeric(&data, 0)),
             ("batch".into(), factor(&data, 1)),
             ("cask".into(), factor(&data, 2)),
         ],
-        n: data.len(),
-    };
+        data.len(),
+    );
     let opts = FitOptions::default();
     let m_flat = glmm::formula::fit(
         "strength ~ 1 + (1 | batch) + (1 | sample)",
@@ -487,8 +487,8 @@ fn nested_table(children: usize, grandchildren: usize, rows: usize) -> Table {
     }
     let n = y.len();
     let [a, b, c, ab, abc] = cols;
-    Table {
-        columns: vec![
+    Table::new(
+        vec![
             ("y".into(), Column::Numeric(y)),
             ("x".into(), Column::Numeric(x)),
             ("a".into(), Column::factor_from_labels(&a)),
@@ -498,7 +498,7 @@ fn nested_table(children: usize, grandchildren: usize, rows: usize) -> Table {
             ("abc".into(), Column::factor_from_labels(&abc)),
         ],
         n,
-    }
+    )
 }
 
 /// Fit `formula` and `flat` on `table` with conditional variances on, and
@@ -645,8 +645,8 @@ fn cbind_response_equals_proportion_plus_weights() {
     let fail: Vec<f64> = inc.iter().zip(&size).map(|(i, s)| s - i).collect();
     let prop: Vec<f64> = inc.iter().zip(&size).map(|(i, s)| i / s).collect();
     let n = inc.len();
-    let table = Table {
-        columns: vec![
+    let table = Table::new(
+        vec![
             ("inc".into(), Column::Numeric(inc)),
             ("fail".into(), Column::Numeric(fail)),
             ("prop".into(), Column::Numeric(prop)),
@@ -654,7 +654,7 @@ fn cbind_response_equals_proportion_plus_weights() {
             ("herd".into(), factor(&data, 0)),
         ],
         n,
-    };
+    );
     let fam = Family::Binomial {
         link: glmm::BinomialLink::Logit,
     };
@@ -675,15 +675,15 @@ fn cbpp() -> Table {
     let data = rows(include_str!("../../validation/data/empirical/cbpp.csv"));
     let inc = nums(&data, 1);
     let fail: Vec<f64> = inc.iter().zip(nums(&data, 2)).map(|(i, s)| s - i).collect();
-    Table {
-        columns: vec![
+    Table::new(
+        vec![
             ("incidence".into(), Column::Numeric(inc)),
             ("failures".into(), Column::Numeric(fail)),
             ("period".into(), factor(&data, 3)),
             ("herd".into(), factor(&data, 0)),
         ],
-        n: data.len(),
-    }
+        data.len(),
+    )
 }
 
 fn logit() -> Family {
@@ -757,8 +757,8 @@ fn constant_binomial_response_is_separated_not_converged() {
     let n = 40;
     let g: Vec<String> = (0..n).map(|i| format!("g{}", i % 8)).collect();
     for value in [0.0, 1.0] {
-        let table = Table {
-            columns: vec![
+        let table = Table::new(
+            vec![
                 ("y".into(), Column::Numeric(vec![value; n])),
                 (
                     "x".into(),
@@ -767,7 +767,7 @@ fn constant_binomial_response_is_separated_not_converged() {
                 ("g".into(), Column::factor_from_labels(&g)),
             ],
             n,
-        };
+        );
         for formula in ["y ~ x + (1 | g)", "y ~ x"] {
             let model =
                 glmm::formula::fit(formula, &table, logit(), &FitOptions::default()).unwrap();
@@ -836,13 +836,15 @@ fn integer_grouping_column_lowers_like_its_factor() {
     let data = rows(include_str!(
         "../../validation/data/empirical/sleepstudy.csv"
     ));
-    let sleep = |subject: Column| Table {
-        columns: vec![
-            ("Reaction".into(), numeric(&data, 0)),
-            ("Days".into(), numeric(&data, 1)),
-            ("Subject".into(), subject),
-        ],
-        n: data.len(),
+    let sleep = |subject: Column| {
+        Table::new(
+            vec![
+                ("Reaction".into(), numeric(&data, 0)),
+                ("Days".into(), numeric(&data, 1)),
+                ("Subject".into(), subject),
+            ],
+            data.len(),
+        )
     };
     assert_same_lowering(
         "Reaction ~ Days + (1 + Days | Subject)",
@@ -856,14 +858,16 @@ fn integer_grouping_column_lowers_like_its_factor() {
     let herd = nums(&data, 0);
     let inc = nums(&data, 1);
     let fail: Vec<f64> = inc.iter().zip(nums(&data, 2)).map(|(i, s)| s - i).collect();
-    let cbpp = |herd: Column| Table {
-        columns: vec![
-            ("inc".into(), Column::Numeric(inc.clone())),
-            ("fail".into(), Column::Numeric(fail.clone())),
-            ("period".into(), factor(&data, 3)),
-            ("herd".into(), herd),
-        ],
-        n: data.len(),
+    let cbpp = |herd: Column| {
+        Table::new(
+            vec![
+                ("inc".into(), Column::Numeric(inc.clone())),
+                ("fail".into(), Column::Numeric(fail.clone())),
+                ("period".into(), factor(&data, 3)),
+                ("herd".into(), herd),
+            ],
+            data.len(),
+        )
     };
     let numeric_order = Column::Factor {
         levels: (1..=15).map(|k: u32| k.to_string()).collect(),
@@ -888,13 +892,15 @@ fn non_ascii_column_names_lower_like_ascii_ones() {
     let data = rows(include_str!(
         "../../validation/data/empirical/sleepstudy.csv"
     ));
-    let sleep = |[y, x, g]: [&str; 3]| Table {
-        columns: vec![
-            (y.into(), numeric(&data, 0)),
-            (x.into(), numeric(&data, 1)),
-            (g.into(), factor(&data, 2)),
-        ],
-        n: data.len(),
+    let sleep = |[y, x, g]: [&str; 3]| {
+        Table::new(
+            vec![
+                (y.into(), numeric(&data, 0)),
+                (x.into(), numeric(&data, 1)),
+                (g.into(), factor(&data, 2)),
+            ],
+            data.len(),
+        )
     };
     let ascii = lower(
         "Reaction ~ sqrt(Days) + (1 + sqrt(Days) | Subject)",
@@ -920,13 +926,13 @@ fn non_ascii_column_names_lower_like_ascii_ones() {
 /// refused rather than cut into one level per distinct value.
 #[test]
 fn fractional_grouping_column_is_refused() {
-    let table = Table {
-        columns: vec![
+    let table = Table::new(
+        vec![
             ("y".into(), Column::Numeric(vec![1.0, 2.0, 3.0, 4.0])),
             ("g".into(), Column::Numeric(vec![1.0, 1.5, 2.0, 2.0])),
         ],
-        n: 4,
-    };
+        4,
+    );
     match lower("y ~ (1|g)", &table, Family::Gaussian) {
         Err(glmm::formula::Error::WrongColumnKind { name, .. }) => assert_eq!(name, "g"),
         Err(e) => panic!("wrong error: {e}"),
@@ -940,15 +946,15 @@ fn grouseticks_poisson_matches_hand_built_spec() {
         "../../validation/data/empirical/grouseticks.csv"
     ));
     // cols: INDEX,TICKS,BROOD,HEIGHT,YEAR,LOCATION,cHEIGHT
-    let table = Table {
-        columns: vec![
+    let table = Table::new(
+        vec![
             ("TICKS".into(), numeric(&data, 1)),
             ("YEAR".into(), factor(&data, 4)),
             ("cHEIGHT".into(), numeric(&data, 6)),
             ("INDEX".into(), factor(&data, 0)),
         ],
-        n: data.len(),
-    };
+        data.len(),
+    );
     let y = nums(&data, 1);
     // YEAR is a 3-level factor → 2 dummies, then the numeric cHEIGHT, in the
     // order the formula names the terms.
@@ -995,8 +1001,8 @@ fn grouseticks_poisson_matches_hand_built_spec() {
 /// structurally singular — intercept + 3 dummies for a 3-level factor).
 #[test]
 fn promoted_factor_re_slope_keeps_treatment_dummies() {
-    let table = Table {
-        columns: vec![
+    let table = Table::new(
+        vec![
             (
                 "y".into(),
                 Column::Numeric(vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0]),
@@ -1010,8 +1016,8 @@ fn promoted_factor_re_slope_keeps_treatment_dummies() {
                 Column::factor_from_labels(&["g1", "g1", "g1", "g2", "g2", "g2"].map(String::from)),
             ),
         ],
-        n: 6,
-    };
+        6,
+    );
 
     let promoted = lower("y ~ 0 + f + (f|g)", &table, Family::Gaussian).unwrap();
     assert_eq!(promoted.col_names, vec!["fa", "fb", "fc"]);
@@ -1057,13 +1063,13 @@ fn a_non_finite_response_or_predictor_is_reported_at_its_row() {
             ("z".to_string(), vec![1.0, 1e200, 1.0, 1.0]),
         ];
         columns.iter_mut().find(|(n, _)| n == col).unwrap().1[1] = bad;
-        let table = Table {
-            columns: columns
+        let table = Table::new(
+            columns
                 .into_iter()
                 .map(|(n, v)| (n, Column::Numeric(v)))
                 .collect(),
-            n: 4,
-        };
+            4,
+        );
         let err = match lower(formula, &table, Family::Gaussian) {
             Ok(_) => panic!("expected {bad} in {col} to be rejected for {formula}"),
             Err(e) => e,
@@ -1082,16 +1088,16 @@ fn a_non_finite_response_or_predictor_is_reported_at_its_row() {
 
 #[test]
 fn transform_of_a_factor_column_is_rejected_as_not_numeric() {
-    let table = Table {
-        columns: vec![
+    let table = Table::new(
+        vec![
             ("y".into(), Column::Numeric(vec![1.0, 2.0, 3.0, 4.0])),
             (
                 "f".into(),
                 Column::factor_from_labels(&["a", "b", "a", "b"].map(String::from)),
             ),
         ],
-        n: 4,
-    };
+        4,
+    );
     let err = match lower("y ~ log(f)", &table, Family::Gaussian) {
         Ok(_) => panic!("expected log(f) on a factor column to be rejected"),
         Err(e) => e,
@@ -1106,8 +1112,8 @@ fn intercept_written_first_becomes_primary_over_slope() {
     // before its intercept stage. Lowering keeps the written order, so the
     // slope block sits on the EXTRA grouping here; the fit then moves the slope
     // grouping first (the grouping order step of `spec_sized_from_ids`).
-    let table = Table {
-        columns: vec![
+    let table = Table::new(
+        vec![
             ("y".into(), Column::Numeric(vec![1.0, 2.0, 3.0, 4.0])),
             ("x".into(), Column::Numeric(vec![0.5, 1.5, 2.5, 3.5])),
             (
@@ -1119,8 +1125,8 @@ fn intercept_written_first_becomes_primary_over_slope() {
                 Column::factor_from_labels(&["h1", "h2", "h1", "h2"].map(String::from)),
             ),
         ],
-        n: 4,
-    };
+        4,
+    );
     let lo = glmm::formula::lower("y ~ x + (1|g) + (1+x|h)", &table, Family::Gaussian).unwrap();
     assert_eq!(lo.re_groups[0].name, "g");
     assert_eq!(lo.re_groups[0].terms, vec!["(Intercept)".to_string()]);
@@ -1150,8 +1156,8 @@ fn interaction_grouping_produces_dense_composite_ids() {
     // This id-layout shape's fitted-model oracle lives externally: validation
     // rung 13 (cake, `validation/manifest.json`) exercises the `(1|recipe:replicate)`
     // grouping through a real fit.
-    let table = Table {
-        columns: vec![
+    let table = Table::new(
+        vec![
             (
                 "y".into(),
                 Column::Numeric(vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0]),
@@ -1165,8 +1171,8 @@ fn interaction_grouping_produces_dense_composite_ids() {
                 Column::factor_from_labels(&["1", "2", "1", "2", "1", "2"].map(String::from)),
             ),
         ],
-        n: 6,
-    };
+        6,
+    );
     let lo = glmm::formula::lower("y ~ (1|recipe:replicate)", &table, Family::Gaussian).unwrap();
     assert_eq!(lo.re_groups.len(), 1);
     assert_eq!(lo.re_groups[0].name, "recipe:replicate");
@@ -1203,8 +1209,8 @@ fn slope_table(rows_per_id: &[usize]) -> Table {
         .flat_map(|&k| (0..k).map(|t| t as f64))
         .collect();
     let n = id.len();
-    Table {
-        columns: vec![
+    Table::new(
+        vec![
             (
                 "y".into(),
                 Column::Numeric((0..n).map(|i| ((i * 7) % 5) as f64).collect()),
@@ -1213,7 +1219,7 @@ fn slope_table(rows_per_id: &[usize]) -> Table {
             ("id".into(), coded(&id)),
         ],
         n,
-    }
+    )
 }
 
 /// The lowering's `FewRowsForRandomEffects` notes, as
@@ -1263,8 +1269,8 @@ fn a_gaussian_model_is_noted_up_to_as_many_rows_as_random_effects() {
 fn an_observation_level_intercept_on_a_glmm_is_not_noted() {
     // One level per row: as many random effects as rows, which glmer allows.
     let n = 40;
-    let table = Table {
-        columns: vec![
+    let table = Table::new(
+        vec![
             (
                 "y".into(),
                 Column::Numeric((0..n).map(|i| (i % 4) as f64).collect()),
@@ -1276,7 +1282,7 @@ fn an_observation_level_intercept_on_a_glmm_is_not_noted() {
             ("obs".into(), coded(&(0..n).collect::<Vec<_>>())),
         ],
         n,
-    };
+    );
     let poisson = Family::Poisson {
         link: glmm::PoissonLink::Log,
     };
@@ -1287,8 +1293,8 @@ fn an_observation_level_intercept_on_a_glmm_is_not_noted() {
 fn crossed_terms_are_checked_one_at_a_time() {
     // 15 rows; 9 levels of s and 8 of i, 17 together. lme4 fits this model.
     let n = 15;
-    let table = Table {
-        columns: vec![
+    let table = Table::new(
+        vec![
             (
                 "y".into(),
                 Column::Numeric((0..n).map(|i| ((i * 3) % 7) as f64).collect()),
@@ -1303,7 +1309,7 @@ fn crossed_terms_are_checked_one_at_a_time() {
             ),
         ],
         n,
-    };
+    );
     assert!(few_rows_notes("y ~ 1 + (1 | s) + (1 | i)", &table, Family::Gaussian).is_empty());
 }
 
@@ -1312,8 +1318,8 @@ fn a_dropped_single_level_grouping_is_not_checked() {
     // `(1 + f | one)` has 1 level times 5 terms, as many as the rows, but the
     // term is dropped for its single level, so only that note is raised.
     let n = 5;
-    let table = Table {
-        columns: vec![
+    let table = Table::new(
+        vec![
             (
                 "y".into(),
                 Column::Numeric((0..n).map(|i| i as f64).collect()),
@@ -1322,7 +1328,7 @@ fn a_dropped_single_level_grouping_is_not_checked() {
             ("one".into(), coded(&[0; 5])),
         ],
         n,
-    };
+    );
     let lo = lower("y ~ f + (1 + f | one)", &table, Family::Gaussian).unwrap();
     assert!(
         matches!(
@@ -1344,8 +1350,8 @@ fn a_dropped_single_level_grouping_is_not_checked() {
 fn formula_door_shares_the_identification_check() {
     let n = 96;
     let g: Vec<usize> = (0..n).map(|i| i / 8).collect();
-    let table = Table {
-        columns: vec![
+    let table = Table::new(
+        vec![
             (
                 "y".into(),
                 Column::Numeric(
@@ -1370,7 +1376,7 @@ fn formula_door_shares_the_identification_check() {
             ),
         ],
         n,
-    };
+    );
     let notes = |formula: &str| {
         let model =
             glmm::formula::fit(formula, &table, Family::Gaussian, &FitOptions::default()).unwrap();
@@ -1424,14 +1430,14 @@ fn re_groups_align_with_varcorr_blocks() {
     let data = rows(include_str!(
         "../../validation/data/empirical/Penicillin.csv"
     ));
-    let table = Table {
-        columns: vec![
+    let table = Table::new(
+        vec![
             ("diameter".into(), numeric(&data, 0)),
             ("plate".into(), factor(&data, 1)),
             ("sample".into(), factor(&data, 2)),
         ],
-        n: data.len(),
-    };
+        data.len(),
+    );
     let lo = lower(
         "diameter ~ (1|plate) + (1|sample)",
         &table,
@@ -1476,8 +1482,8 @@ fn re_groups_align_with_varcorr_blocks() {
 fn declared_factor_level_order_picks_the_reference_level() {
     let labels = ["low", "high", "med", "low", "high", "med"].map(String::from);
     let y = Column::Numeric(vec![1.0, 3.0, 2.0, 1.1, 3.1, 2.1]);
-    let declared = Table {
-        columns: vec![
+    let declared = Table::new(
+        vec![
             (
                 "y".into(),
                 Column::Numeric(vec![1.0, 3.0, 2.0, 1.1, 3.1, 2.1]),
@@ -1490,8 +1496,8 @@ fn declared_factor_level_order_picks_the_reference_level() {
                 },
             ),
         ],
-        n: 6,
-    };
+        6,
+    );
     let lo = lower("y ~ f", &declared, Family::Gaussian).unwrap();
     // Base is "low" (level 0), so the emitted dummies are the OTHER two, in the
     // caller's order — not lexicographic ("high" would sort first).
@@ -1499,13 +1505,13 @@ fn declared_factor_level_order_picks_the_reference_level() {
 
     // The same labels with no declared order sort lexicographically, base
     // "high" — the default ordering, not an imposition.
-    let sorted = Table {
-        columns: vec![
+    let sorted = Table::new(
+        vec![
             ("y".into(), y),
             ("f".into(), Column::factor_from_labels(&labels)),
         ],
-        n: 6,
-    };
+        6,
+    );
     let lo2 = lower("y ~ f", &sorted, Family::Gaussian).unwrap();
     assert_eq!(lo2.col_names, vec!["(Intercept)", "flow", "fmed"]);
 
@@ -1533,8 +1539,8 @@ fn rank_deficient_interaction_drops_the_column_r_drops() {
     let y: Vec<f64> = (0..n)
         .map(|i| 1.0 + 0.8 * xz[i] + 0.3 * (g[i] - 4.5) + (i as f64 * 1.3).sin())
         .collect();
-    let table = Table {
-        columns: vec![
+    let table = Table::new(
+        vec![
             ("y".into(), Column::Numeric(y)),
             ("x".into(), Column::Numeric(x)),
             ("z".into(), Column::Numeric(z)),
@@ -1542,7 +1548,7 @@ fn rank_deficient_interaction_drops_the_column_r_drops() {
             ("g".into(), Column::Numeric(g)),
         ],
         n,
-    };
+    );
     let lo = lower("y ~ x:z + xz + (1|g)", &table, Family::Gaussian).unwrap();
     assert_eq!(lo.col_names, vec!["(Intercept)", "xz", "x:z"]);
     let fit = glmm::fit(&lo.data(), lo.spec(), &FitOptions::default()).unwrap();
@@ -1565,14 +1571,14 @@ fn offset_term_equals_offset_argument() {
     let ticks: Vec<f64> = data.iter().map(|r| r[1].parse().unwrap()).collect();
     let height: Vec<f64> = data.iter().map(|r| r[3].parse().unwrap()).collect();
     let n = ticks.len();
-    let table = Table {
-        columns: vec![
+    let table = Table::new(
+        vec![
             ("TICKS".into(), Column::Numeric(ticks)),
             ("HEIGHT".into(), Column::Numeric(height.clone())),
             ("BROOD".into(), factor(&data, 2)),
         ],
         n,
-    };
+    );
     let fam = Family::Poisson {
         link: glmm::PoissonLink::Log,
     };
@@ -1655,15 +1661,15 @@ mod reml_rule {
             "../../validation/data/empirical/sleepstudy.csv"
         ));
         let n = data.len();
-        Table {
-            columns: vec![
+        Table::new(
+            vec![
                 ("Reaction".into(), numeric(&data, 0)),
                 ("Days".into(), numeric(&data, 1)),
                 ("Subject".into(), factor(&data, 2)),
                 ("one".into(), one_level(n)),
             ],
             n,
-        }
+        )
     }
 
     /// cbpp in its aggregated form (`healthy = size − incidence`), plus `one`.
@@ -1676,8 +1682,8 @@ mod reml_rule {
             .zip(&incidence)
             .map(|(s, i)| s - i)
             .collect();
-        Table {
-            columns: vec![
+        Table::new(
+            vec![
                 ("incidence".into(), Column::Numeric(incidence)),
                 ("healthy".into(), Column::Numeric(healthy)),
                 ("period".into(), factor(&data, 3)),
@@ -1685,7 +1691,7 @@ mod reml_rule {
                 ("one".into(), one_level(n)),
             ],
             n,
-        }
+        )
     }
 
     /// `run_fit` on `table`'s columns with Hessian SEs, Laplace and the
@@ -1700,6 +1706,7 @@ mod reml_rule {
                 Column::Factor { levels, codes } => {
                     factors.insert(name.clone(), (levels.clone(), codes.clone()));
                 }
+                _ => unreachable!(),
             }
         }
         run_fit(
@@ -2066,6 +2073,7 @@ mod weight_power_readers {
                 &parts(r),
                 3,
                 7,
+                None,
             )
             .unwrap()
         };
@@ -2073,13 +2081,13 @@ mod weight_power_readers {
         assert_eq!(ours, draws(half.clone(), &claimed));
 
         // The Rust door on a `Fit` made with the power, on the caller's `w`.
-        let table = Table {
-            columns: numeric
+        let table = Table::new(
+            numeric
                 .iter()
                 .map(|(k, v)| (k.clone(), Column::Numeric(v.clone())))
                 .collect(),
-            n: w.len(),
-        };
+            w.len(),
+        );
         let lo = lower("Reaction ~ Days", &table, Family::Gaussian).unwrap();
         let mut opts = FitOptions::default();
         opts.weight_power = HALF;
@@ -2139,10 +2147,7 @@ mod robust_fits {
         if header.iter().any(|h| h == "g") {
             columns.push(("g".to_string(), factor(&d, col("g"))));
         }
-        let table = Table {
-            columns,
-            n: d.len(),
-        };
+        let table = Table::new(columns, d.len());
         let mut lo = lower(formula, &table, Family::Gaussian).unwrap();
         lo.weights = Some(nums(&d, col("w")));
         lo
@@ -2395,8 +2400,8 @@ mod robust_fits {
         );
         let d = rows(&std::fs::read_to_string(&path).unwrap());
         let x1 = nums(&d, 1);
-        let table = Table {
-            columns: vec![
+        let table = Table::new(
+            vec![
                 ("g".to_string(), factor(&d, 0)),
                 ("x1".to_string(), Column::Numeric(x1.clone())),
                 (
@@ -2406,8 +2411,8 @@ mod robust_fits {
                 ("x2".to_string(), numeric(&d, 2)),
                 ("y".to_string(), numeric(&d, 6)),
             ],
-            n: d.len(),
-        };
+            d.len(),
+        );
         let fit_of = |formula: &str| {
             let mut lo = lower(formula, &table, Family::Gaussian).unwrap();
             lo.weights = Some(nums(&d, 4));
@@ -2503,15 +2508,15 @@ mod robust_fits {
         );
         let d = rows(&std::fs::read_to_string(&path).unwrap());
         let first: Vec<f64> = d.iter().map(|r| f64::from(r[0] == "1")).collect();
-        let table = Table {
-            columns: vec![
+        let table = Table::new(
+            vec![
                 ("g".to_string(), factor(&d, 0)),
                 ("x1".to_string(), numeric(&d, 1)),
                 ("one".to_string(), Column::Numeric(first)),
                 ("y".to_string(), numeric(&d, 6)),
             ],
-            n: d.len(),
-        };
+            d.len(),
+        );
         let formula = "y ~ 1 + x1 + one + (1 | g)";
         let mut lo = lower(formula, &table, Family::Gaussian).unwrap();
         lo.weights = Some(nums(&d, 4));
@@ -2646,12 +2651,14 @@ mod robust_fits {
 /// a factor, which would otherwise be refused as a factor with one level.
 #[test]
 fn zero_row_table_is_refused() {
-    let empty = || Table {
-        columns: ["y", "x", "g"]
-            .into_iter()
-            .map(|c| (c.into(), Column::Numeric(vec![])))
-            .collect(),
-        n: 0,
+    let empty = || {
+        Table::new(
+            ["y", "x", "g"]
+                .into_iter()
+                .map(|c| (c.into(), Column::Numeric(vec![])))
+                .collect(),
+            0,
+        )
     };
     let numeric = empty();
     let mut with_factor = empty();
@@ -2684,10 +2691,7 @@ fn zero_row_table_is_refused() {
 #[test]
 fn duplicate_column_names_and_factor_levels_are_refused() {
     let fit_err = |columns: Vec<(&str, Column)>| {
-        let table = Table {
-            columns: columns.into_iter().map(|(n, c)| (n.into(), c)).collect(),
-            n: 4,
-        };
+        let table = Table::new(columns.into_iter().map(|(n, c)| (n.into(), c)).collect(), 4);
         glmm::formula::fit("y ~ x", &table, Family::Gaussian, &FitOptions::default())
             .err()
             .expect("must be refused")
@@ -2730,15 +2734,15 @@ fn fit_lowered_refuses_a_formula_its_lowering_does_not_match() {
         .map(|i| 1.0 + 0.5 * i as f64 + ((i * 3) % 4) as f64)
         .collect();
     let g: Vec<String> = (0..n).map(|i| format!("g{}", i % 3)).collect();
-    let table = Table {
-        columns: vec![
+    let table = Table::new(
+        vec![
             ("y".into(), Column::Numeric(y)),
             ("x".into(), Column::Numeric(x)),
             ("z".into(), Column::Numeric(z)),
             ("g".into(), Column::factor_from_labels(&g)),
         ],
         n,
-    };
+    );
     let opts = FitOptions::default();
     let refused = |formula: &str, lowered_from: &str| {
         let lo = lower(lowered_from, &table, Family::Gaussian).unwrap();

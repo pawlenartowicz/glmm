@@ -174,45 +174,45 @@ fn generator_follows_the_design() {
 
 /// Dataset 0 of six cells, one per response level, both random parts: the
 /// rows, `Σgroup` over rows, and the sums of `y_full`, `y_0`, `y_00`, `y_b0`
-/// and `y_0f`. Measured on 2026-10-13 with `commonstats` 0.2.2 and
-/// `rand_philox` 0.2.1. A release of either that moves them is re-pinned here
+/// and `y_0f`. Measured on 2026-12-27 with `commonstats` 0.5.0 and
+/// `rand_philox` 0.3.2. A release of either that moves them is re-pinned here
 /// with a provenance line naming both versions, never absorbed by a band.
 const PINS: [(&str, usize, f64, [f64; 5]); 6] = [
-    ("k10_m3_bern54_rdi", 18, 7.0, [10.0, 10.0, 10.0, 10.0, 13.0]),
+    ("k10_m3_bern54_rdi", 13, 7.0, [5.0, 7.0, 10.0, 9.0, 3.0]),
     (
         "k20_m9_bern22_rdis",
-        91,
-        41.0,
-        [16.0, 20.0, 30.0, 17.0, 18.0],
+        96,
+        21.0,
+        [20.0, 26.0, 16.0, 21.0, 25.0],
     ),
     (
         "k30_m17_bern10_rdi",
-        273,
-        105.0,
-        [27.0, 22.0, 28.0, 19.0, 19.0],
+        282,
+        129.0,
+        [42.0, 36.0, 29.0, 25.0, 18.0],
     ),
     (
         "k50_m3_pois165_rdis",
-        97,
-        26.0,
-        [158.0, 130.0, 154.0, 126.0, 131.0],
+        98,
+        33.0,
+        [198.0, 159.0, 204.0, 122.0, 102.0],
     ),
     (
         "k100_m9_pois034_rdi",
-        561,
-        230.0,
-        [198.0, 192.0, 188.0, 129.0, 138.0],
+        455,
+        165.0,
+        [180.0, 168.0, 163.0, 112.0, 108.0],
     ),
     (
         "k10_m17_gauss_rdis",
-        83,
-        50.0,
+        95,
+        11.0,
         [
-            53.749969221468334,
-            52.78317497440115,
-            36.72645877318504,
-            4.812470037947638,
-            16.575905255127687,
+            45.966026704656606,
+            51.22132519710678,
+            63.65304758085864,
+            11.849960876270929,
+            14.106292397037295,
         ],
     ),
 ];
@@ -303,10 +303,10 @@ fn dcr_designs_read_and_first_datasets_are_pinned() {
         }
     }
     const PINS: [(&str, f64); 4] = [
-        ("WLS/n20/wide/honest", -2.300111961096846),
-        ("A/10x10/d1/junk/junk", 121.64578025833667),
-        ("E/10x10/d1/missing_slope/honest", -20.17858471757822),
-        ("S/50x10/d1/slope0.25/honest", 14.240091206780047),
+        ("WLS/n20/wide/honest", 3.121923875885426),
+        ("A/10x10/d1/junk/junk", -16.371531340941356),
+        ("E/10x10/d1/missing_slope/honest", 49.494597466071454),
+        ("S/50x10/d1/slope0.25/honest", -15.431740742514224),
     ];
     let got: Vec<f64> = PINS
         .iter()

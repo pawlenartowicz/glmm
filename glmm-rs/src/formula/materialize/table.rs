@@ -7,6 +7,7 @@ use crate::FitError;
 
 /// A single data column. A `Factor` carries its level order from the caller —
 /// see [`Column::factor_from_labels`] for the no-declared-order default.
+#[non_exhaustive]
 pub enum Column {
     /// A numeric column, used verbatim.
     Numeric(Vec<f64>),
@@ -51,11 +52,20 @@ impl Column {
 /// [`lower`](super::lower) refuses a table whose column names repeat, whose columns are not
 /// all `n` long, or whose factor has a code past its levels or a level label
 /// given more than once.
+#[non_exhaustive]
 pub struct Table {
     /// Name → column, each of length `n`, in column order; each name once.
     pub columns: Vec<(String, Column)>,
     /// Row count.
     pub n: usize,
+}
+
+impl Table {
+    /// A table of `n` rows. Checks nothing: [`lower`](super::lower) refuses a
+    /// bad table and names the reason.
+    pub fn new(columns: Vec<(String, Column)>, n: usize) -> Table {
+        Table { columns, n }
+    }
 }
 
 impl Table {

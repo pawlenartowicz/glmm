@@ -235,8 +235,8 @@ four oracles (lme4, glmmTMB, MixedModels.jl, GLMMadaptive).
   counts.
 - **`simulate()` draws on the fit's own rows, with new random effects** in
   every draw, as lme4's default `use.u = FALSE` does. There is no `newdata`,
-  `use.u = TRUE`, `re.form` or `newparams`. A seed gives the same draws on
-  every platform and in both ports; it is not R's random number stream, so
+  `use.u = TRUE`, `re.form` or `newparams`. A seed gives the same draws in
+  both ports; between platforms they can differ in the last digits. It is not R's random number stream, so
   the draws differ from lme4's.
 
 ## Three models, side by side

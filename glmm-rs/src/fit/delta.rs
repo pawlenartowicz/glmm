@@ -162,6 +162,9 @@ pub(crate) fn fit_delta(
     if let Some(note) = implausibility_note(delta, w, at_bound) {
         notes.push(note);
     }
+    // The probe at the bracket's end ran after the fit: stopped there, it would
+    // drop `Note::WeightPowerAtBound`.
+    super::check_stop(&opts.stop)?;
     Ok(fit)
 }
 

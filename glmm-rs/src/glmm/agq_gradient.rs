@@ -95,13 +95,11 @@ fn row_terms(f: RowFamily, y: f64, w: f64, eta: f64) -> (f64, f64, f64, f64) {
     match f {
         RowFamily::Logit => {
             // ℓ = w·[yη − ln(1 + e^η)]
-            let mu = 1.0 / (1.0 + (-eta).exp());
-            let l1pe = if eta > 0.0 {
-                eta + (-eta).exp().ln_1p()
-            } else {
-                eta.exp().ln_1p()
-            };
-            let v = mu * (1.0 - mu);
+            let (mu, nu) = crate::glm::sigmoid_pair(eta);
+            // `exp` of `−|η|` as in `sigmoid_pair`, so that the compiler makes
+            // it one call.
+            let l1pe = eta.max(0.0) + (-eta.abs()).exp().ln_1p();
+            let v = mu * nu;
             (
                 w * (y * eta - l1pe),
                 w * (y - mu),
@@ -368,6 +366,7 @@ pub(crate) fn mode_gradient(
         offset,
         agq_blocks,
         cores,
+        stop,
         ..
     } = ws;
     let data = FitData {
@@ -384,6 +383,7 @@ pub(crate) fn mode_gradient(
         offset: offset.as_deref(),
         n,
         p,
+        stop,
     };
     if let Some(b) = agq_blocks {
         return b.mode_gradient(cores, &data, nb_theta, nagq, params, tol, &pirls.u, grad);

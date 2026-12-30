@@ -2078,6 +2078,7 @@ fn a_delta_fit_refuses_lrt_tables_and_profile_intervals() {
             estimated,
             0.95,
             None,
+            None,
         )
         .unwrap_err();
         assert!(

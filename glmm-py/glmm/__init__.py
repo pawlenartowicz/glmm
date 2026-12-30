@@ -1505,8 +1505,8 @@ class Fit:
         proportion of the row's trials.
 
         seed: a whole number from 0 to 2**64 - 1; the same seed gives the same
-            draws on every platform. None (the default) takes one from Python's
-            `random` module.
+            draws; between platforms they can differ in the last digits. None
+            (the default) takes one from Python's `random` module.
 
         The name is provisional until 1.0.0."""
         if seed is None:

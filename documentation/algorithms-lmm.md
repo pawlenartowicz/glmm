@@ -1269,9 +1269,9 @@ maximum sits at index 0 is an exact zero of the null, and any other draw is
 positive; `rlrt_null` keeps the positive draws sorted (`draws_pos`) and the
 draw count `nsim`; the other `nsim − draws_pos.len()` are the null's mass at
 zero. `D > 0` always holds: each `χ_s`
-is a squared normal, and `commonstats`' `Normal` takes the normal quantile at
-`(w + 0.5)/2³²` for a 32-bit word `w`, which is never exactly 1/2, so
-`|z| ≥ 2.9e-10` and `χ_s > 0`; and a design has `k ≥ 1`. A draw whose
+is a squared normal, and `commonstats`' `Normal` draws by a ziggurat that
+scales a uniform which is never 0 (an odd multiple of 2⁻⁵³), so
+`|z| ≥ 2.4e-17` and `χ_s > 0`; and a design has `k ≥ 1`. A draw whose
 maximum is at the last grid point is an edge hit, where the supremum may lie
 beyond the grid.
 
@@ -1295,8 +1295,8 @@ own stream, `CommonStatsRng::new_tagged(seed, b, STREAM_TAG_RLRT)` from
 `commonstats` (the tag is `0x524C_5254_4E55_4C4C`, ASCII `RLRTNULL`):
 
 1. one standard normal per `μ_s`, in the descending-`μ` order of
-   `RlrtDesign::mu`, each squared to `χ_s` (`commonstats`' `Normal` takes the
-   normal quantile of one 32-bit word `w`, at `(w + 0.5)/2³²`);
+   `RlrtDesign::mu`, each squared to `χ_s` (`commonstats`' `Normal`, a
+   ziggurat on 64-bit words, which takes a variable number of words);
 2. then, when `tail_df > 0`, one `χ²` on `tail_df` degrees of freedom
    (`ChiSquared`, a Gamma draw by Marsaglia and Tsang's method, which takes a
    variable number of words); when `tail_df = 0` the tail is `0.0` and no
@@ -1359,16 +1359,16 @@ so `p = 1` and `n − p = 29`.
   function of the one-way ANOVA `F` on 5 and 24 degrees of freedom, so the
   exact p-value is the `F` test's, 4.398e-3 at the observed `F = 4.598`, and
   the null's mass at zero is `P(F ≤ 1) = 0.561`; `exact_rlrt` at
-  `seed = 20261015` and `nsim = 10⁵` gives 4.470e-3.
+  `seed = 20261015` and `nsim = 10⁵` gives 4.460e-3.
 - One draw. At `seed = 20261031`, draw `b = 0` reads five normals
-  `1.0859566885495353, 1.3947187453664207, 1.022981022282418,
-  0.44803347687547923, 2.171780465147319`, so `χ_s` = their squares
-  (1.17930…, 1.94524…, 1.04649…, 0.200734…, 4.71663…), then the tail
-  `χ²₂₄ = 23.256923763947288`. On the grid, `f` peaks at index 110,
-  `λ = exp(−10 + 109·18/198) = 0.913101`, where `T_0 = 0.932251448882816`.
+  `0.9929491675859278, 1.3147609830078701, -0.6710731880781842,
+  -1.0072785399858686, -0.0904466118714364`, so `χ_s` = their squares
+  (0.985948…, 1.72860…, 0.450339…, 1.01461…, 0.00818059…), then the tail
+  `χ²₂₄ = 11.667237313978676`. On the grid, `f` peaks at index 107,
+  `λ = exp(−10 + 106·18/198) = 0.695144`, where `T_0 = 0.685697587475951`.
   On this balanced design the continuous supremum has a closed form,
-  `29·ln((24 + 5F)/29) − 5·ln F = 0.933052` at
-  `F = (Σ χ_s/5)/(χ_tail/24) = 1.875756`, so the grid maximum sits `8.0e-4`
+  `29·ln((24 + 5F)/29) − 5·ln F = 0.686243` at
+  `F = (Σ χ_s/5)/(χ_tail/24) = 1.722845`, so the grid maximum sits `5.5e-4`
   below it, the price of taking the supremum on the grid.
 
 The draw values depend on `commonstats`' streams; `determinism`

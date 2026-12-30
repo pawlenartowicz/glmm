@@ -38,8 +38,8 @@ fn term_tables_and_vector_agq_fits_start_no_threads() {
         g.push(format!("g{}", i % 8));
         h.push(format!("h{}", (i / 3) % 5));
     }
-    let table = Table {
-        columns: vec![
+    let table = Table::new(
+        vec![
             ("y".into(), Column::Numeric(y)),
             ("yb".into(), Column::Numeric(yb)),
             ("x".into(), Column::Numeric(x)),
@@ -47,7 +47,7 @@ fn term_tables_and_vector_agq_fits_start_no_threads() {
             ("h".into(), Column::factor_from_labels(&h)),
         ],
         n,
-    };
+    );
     let family = Family::Poisson {
         link: PoissonLink::Log,
     };
@@ -67,8 +67,8 @@ fn term_tables_and_vector_agq_fits_start_no_threads() {
     let binomial = Family::Binomial {
         link: BinomialLink::Logit,
     };
-    let big = Table {
-        columns: ["yb", "x", "g"]
+    let big = Table::new(
+        ["yb", "x", "g"]
             .iter()
             .map(|name| {
                 let (_, col) = table.columns.iter().find(|(c, _)| c == name).unwrap();
@@ -82,8 +82,8 @@ fn term_tables_and_vector_agq_fits_start_no_threads() {
                 (name.to_string(), col)
             })
             .collect(),
-        n: 10 * n,
-    };
+        10 * n,
+    );
     for (table, max_cores) in [(&table, None), (&big, std::num::NonZeroUsize::new(1))] {
         for wald_se in [WaldSe::Rx, WaldSe::Hessian] {
             let mut opts = FitOptions::default();

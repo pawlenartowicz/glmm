@@ -4,6 +4,10 @@ name: CI
 # standalone publishable crate needs: an MSRV floor check, a wasm compile (the
 # crate ships a cfg(wasm32) faer split), and a publish dry-run so `main` is always
 # in a releasable state. Also builds and checks the fastglmm R package.
+#
+# Every action is pinned to a commit, its tag in the comment.
+# dtolnay/rust-toolchain's must be one from its `master` branch, because commits
+# outside `master` are garbage-collected; the version is in `toolchain:`.
 on:
   push:
     branches: [main, dev]
@@ -12,9 +16,15 @@ on:
   # Let release.yml reuse these exact gates before publishing (single source of truth).
   workflow_call:
 
-# Newer pushes supersede in-flight runs on the same ref.
+permissions:
+  contents: read
+
+# Newer pushes supersede in-flight runs of the same workflow on the same ref. In
+# a called run `github.workflow` is the caller's name, so a workflow that calls
+# this one must not use the same expression for its own group: the called run
+# would cancel its caller.
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 env:
@@ -31,17 +41,24 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@1.100.0
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: the eight versions agree
+        run: .github/check-versions.sh
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
+          toolchain: "1.100.0"
           components: rustfmt, clippy
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       - name: fmt
         run: cargo fmt --all -- --check
       - name: clippy
         # The crate's workspace lints set clippy::all = deny, so a plain clippy
         # run is the correctness gate — no extra `-- -D warnings` needed.
         run: cargo clippy --all-targets
+      - name: clippy (loop_advanced)
+        # The unstable hot-path surface is compiled only under its feature, so
+        # dead code in it is invisible to the run above.
+        run: cargo clippy --locked -p glmm --all-targets --features loop_advanced -- -D warnings
       - name: glmm-bind (test and clippy)
         # Not a default member: built with the engine's `formula` on, it would
         # leak that feature into the no-default-features legs.
@@ -65,6 +82,17 @@ jobs:
             exit 1
           fi
           echo "Kernel is regex-free with default features off."
+      - name: Install cargo-deny
+        # The same version as in dependencies.yml -- change together.
+        run: |
+          f=cargo-deny-0.22.3-x86_64-unknown-linux-musl
+          curl -sSfLO "https://github.com/EmbarkStudios/cargo-deny/releases/download/0.22.3/$f.tar.gz"
+          echo "f035cdae94653ba549241b4ef9e442b35649e9f7f5c1ee462381571763a9ff8c  $f.tar.gz" | sha256sum -c
+          tar -xzf "$f.tar.gz" -C ~/.cargo/bin --strip-components=1 "$f/cargo-deny"
+      - name: cargo-deny (duplicate versions, licences, sources; both lockfiles)
+        run: |
+          cargo deny --locked check bans licenses sources
+          cargo deny --locked --manifest-path glmm-r/src/rust/Cargo.toml check bans licenses sources
 
   # ── the full #[test] suite across all six feature configs, in parallel ────
   test:
@@ -108,9 +136,11 @@ jobs:
           - { name: counters, flags: "--features counters" }
           - { name: orchestrate, flags: "--features orchestrate" }
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@1.100.0
-      - uses: Swatinem/rust-cache@v2
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: "1.100.0"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       - name: test (${{ matrix.name }})
         # --no-fail-fast: every target reports, so an integration test is not
         # hidden behind a failing lib target.
@@ -123,15 +153,38 @@ jobs:
           grep -m1 'model name' /proc/cpuinfo
           cargo test --test grid_reference -- --nocapture
 
+  # ── alloc: the bounded-allocation tests, #[ignore]d in every other run ────
+  alloc:
+    name: alloc
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: "1.100.0"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - name: bounded-allocation tests
+        # One thread everywhere: dhat counts every allocation of the process.
+        # The name filter leaves out the ignored tests that are not about allocation.
+        shell: bash
+        env:
+          RAYON_NUM_THREADS: 1
+        run: |
+          cargo test --locked -p glmm --lib --features "alloc-tests loop_advanced" alloc -- --ignored --test-threads=1 | tee alloc.log
+          grep -qE '^test result: ok\. [1-9][0-9]* passed' alloc.log || { echo "::error::no allocation test ran"; exit 1; }
+
   # ── MSRV floor: the bobyqa dep pins rust-version = 1.85 ───────────────────
   msrv:
     name: msrv (1.85)
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@1.85
-      - uses: Swatinem/rust-cache@v2
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: "1.85"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       - run: cargo check --all-targets
 
   # ── wasm: keep the cfg(wasm32) faer config honest ─────────────────────────
@@ -140,11 +193,12 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@1.100.0
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
+          toolchain: "1.100.0"
           targets: wasm32-unknown-unknown
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       - run: cargo check --target wasm32-unknown-unknown
       - name: check (parallel feature, must be inert on wasm)
         # rayon is target-dep-excluded on wasm32, so the feature must compile to
@@ -174,14 +228,15 @@ jobs:
           - { name: plain, rustflags: "" }
           - { name: simd128, rustflags: "-C target-feature=+simd128" }
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@1.100.0
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
+          toolchain: "1.100.0"
           targets: wasm32-wasip1
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           key: ${{ matrix.name }}
-      - uses: bytecodealliance/actions/wasmtime/setup@v1
+      - uses: bytecodealliance/actions/wasmtime/setup@9152e710e9f7182e4c29ad218e4f335a7b203613 # v1
         with:
           # Pinned like ruff below, so a new release cannot break CI mid-release.
           version: "45.0.0"
@@ -198,9 +253,11 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@1.100.0
-      - uses: Swatinem/rust-cache@v2
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: "1.100.0"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       - run: cargo publish -p glmm --dry-run
 
   # ── r: build the fastglmm source tarball and run R CMD check on it ────────
@@ -218,7 +275,7 @@ jobs:
       # "fail on any skipped test" step below is what notices.
       NOT_CRAN: "true"
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: guard — no external statistics engine in the R package
         # CI checks this package against saved numbers, never against a live
         # lme4/glmmTMB/GLMMadaptive fit, and none of the three is installed on
@@ -240,14 +297,16 @@ jobs:
             exit 1
           fi
           echo "No external statistics engine is called by glmm-r/tests/ or loaded by glmm-r/R/."
-      - uses: dtolnay/rust-toolchain@1.100.0
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: "1.100.0"
       # The real compile happens later, inside the unpacked tarball under
       # $RUNNER_TEMP — a path that does not exist yet and has no stable
       # lockfile to key on. Default settings still warm ~/.cargo's registry
       # and git caches, which that later compile does share.
-      - uses: Swatinem/rust-cache@v2
-      - uses: r-lib/actions/setup-r@v2
-      - uses: r-lib/actions/setup-r-dependencies@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - uses: r-lib/actions/setup-r@1e03434f9fdf4224c0fdecbfa86c12cc9505979a # v2
+      - uses: r-lib/actions/setup-r-dependencies@1e03434f9fdf4224c0fdecbfa86c12cc9505979a # v2
         with:
           working-directory: glmm-r
       - name: Build source tarball (self-contained, un-vendored)
@@ -314,14 +373,16 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@1.100.0
-      - uses: Swatinem/rust-cache@v2
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: "1.100.0"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: "3.12"
       - name: Build wheel (abi3, Linux x86_64)
-        uses: PyO3/maturin-action@v1
+        uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1
         with:
           working-directory: glmm-py
           command: build
@@ -382,14 +443,16 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@1.100.0
-      - uses: Swatinem/rust-cache@v2
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: "1.100.0"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: "3.12"
       - name: Build the wheel (the same build the python job makes)
-        uses: PyO3/maturin-action@v1
+        uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1
         with:
           working-directory: glmm-py
           command: build
@@ -400,7 +463,7 @@ jobs:
         run: |
           python -m venv glmm-py/venv
           glmm-py/venv/bin/pip install --find-links glmm-py/dist glmm
-      - uses: r-lib/actions/setup-r@v2
+      - uses: r-lib/actions/setup-r@1e03434f9fdf4224c0fdecbfa86c12cc9505979a # v2
         with:
           # Posit's public package manager serves Linux binaries, so jsonlite
           # installs in seconds instead of compiling.

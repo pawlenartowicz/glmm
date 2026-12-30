@@ -140,6 +140,7 @@ pub(super) fn post_pin(
             pirls_exhausted,
             counters,
             post_pin,
+            stop,
             ..
         } = ws;
         // Shadow the destructured `offset` field with the `Option<&[f64]>` view
@@ -162,6 +163,7 @@ pub(super) fn post_pin(
             offset,
             n,
             p: *p,
+            stop,
         };
         let mut sc = EvalScratch {
             wx,
@@ -509,6 +511,7 @@ pub(super) fn post_pin(
                     upper,
                     structural,
                     search_div,
+                    stop,
                 );
                 for (t, &sj) in params[..n_theta].iter_mut().zip(&*theta_scale) {
                     *t *= sj;

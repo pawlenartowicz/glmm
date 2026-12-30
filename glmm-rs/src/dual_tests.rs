@@ -1,27 +1,20 @@
-use super::{digamma, trigamma, Dual, HyperDual};
+use super::{trigamma, Dual, HyperDual};
 use crate::fit::common_tests::{assert_exact, assert_exact_on_scale, assert_no_se};
 use crate::scalar::Scalar;
 
-/// Closed forms, not a reimplementation: ψ(1) = −γ, ψ(½) = −γ − 2ln2,
-/// ψ(2) = 1 − γ (A&S 6.3.2–6.3.4); ψ′(1) = π²/6, ψ′(½) = π²/2,
+fn sigmoid<T: Scalar>(x: T) -> T {
+    x.sigmoid_pair().0
+}
+fn one_minus_sigmoid<T: Scalar>(x: T) -> T {
+    x.sigmoid_pair().1
+}
+
+/// Closed forms, not a reimplementation: ψ′(1) = π²/6, ψ′(½) = π²/2,
 /// ψ′(2) = π²/6 − 1 (A&S 6.4.3–6.4.5). Every point here goes through the
-/// recurrence to `x ≥ 14`; the `x = 30` point of
-/// `digamma_is_the_derivative_of_ln_gamma` reaches the series directly.
+/// recurrence to `x ≥ 14`.
 #[test]
-fn digamma_trigamma_match_closed_forms() {
-    const EULER: f64 = 0.577_215_664_901_532_9;
+fn trigamma_matches_closed_forms() {
     let pi2_6 = std::f64::consts::PI * std::f64::consts::PI / 6.0;
-    for (x, want) in [
-        (1.0, -EULER),
-        (0.5, -EULER - 2.0 * std::f64::consts::LN_2),
-        (2.0, 1.0 - EULER),
-        (10.0, 2.251_752_589_066_721),
-    ] {
-        assert!(
-            (digamma(x) - want).abs() <= 1e-14 * want.abs().max(1.0),
-            "psi({x})"
-        );
-    }
     for (x, want) in [
         (1.0, pi2_6),
         (0.5, 3.0 * pi2_6),
@@ -32,22 +25,6 @@ fn digamma_trigamma_match_closed_forms() {
             (trigamma(x) - want).abs() <= 1e-13 * want.abs().max(1.0),
             "psi'({x})"
         );
-    }
-}
-
-/// ψ = (lnΓ)′: `digamma` against a central difference of the crate's
-/// `ln_gamma`, which shares no code with it, at an FD derivative's class band.
-/// `h = 1e-6·max(x, 1)` puts the FD floor near 1e-10. A shifted argument
-/// (ψ(x + 1) for ψ(x)) misses by 1/x, at least 0.03 here; the series' own
-/// terms are pinned by `digamma_trigamma_match_closed_forms`. `x = 30` skips
-/// the recurrence.
-#[test]
-fn digamma_is_the_derivative_of_ln_gamma() {
-    let ln_gamma = crate::simd_transcendental::ln_gamma;
-    for &x in &[0.25_f64, 0.3, 1.0, 3.0, 12.0, 30.0] {
-        let h = 1e-6 * x.max(1.0);
-        let fd = (ln_gamma(x + h) - ln_gamma(x - h)) / (2.0 * h);
-        assert_no_se(&[digamma(x)], &[fd], &format!("ψ({x})"));
     }
 }
 
@@ -98,8 +75,10 @@ fn dual_chain_rules_match_central_fd_of_the_f64_twin() {
         assert_no_se(&[Scalar::exp(a).d[0]], &[want], "exp");
         let want = fd(|t| Scalar::exp_m1(t), x);
         assert_no_se(&[Scalar::exp_m1(a).d[0]], &[want], "exp_m1");
-        let want = fd(|t| Scalar::sigmoid(t), x);
-        assert_no_se(&[Scalar::sigmoid(a).d[0]], &[want], "sigmoid");
+        let want = fd(|t| sigmoid(t), x);
+        assert_no_se(&[sigmoid(a).d[0]], &[want], "sigmoid");
+        let want = fd(|t| one_minus_sigmoid(t), x);
+        assert_no_se(&[one_minus_sigmoid(a).d[0]], &[want], "1 - sigmoid");
         let want = fd(|t| Scalar::log1pexp(t), x);
         assert_no_se(&[Scalar::log1pexp(a).d[0]], &[want], "log1pexp");
         let want = fd(|t| Scalar::probit_cdf(t), x);
@@ -107,7 +86,7 @@ fn dual_chain_rules_match_central_fd_of_the_f64_twin() {
         // Value part is the f64 binding, exactly — assert with `==`.
         assert_eq!(Scalar::exp(a).v, Scalar::exp(x));
         assert_eq!(Scalar::exp_m1(a).v, Scalar::exp_m1(x));
-        assert_eq!(Scalar::sigmoid(a).v, Scalar::sigmoid(x));
+        assert_eq!(sigmoid(a).v, sigmoid(x));
         assert_eq!(Scalar::log1pexp(a).v, Scalar::log1pexp(x));
         assert_eq!(Scalar::probit_cdf(a).v, Scalar::probit_cdf(x));
     }
@@ -229,39 +208,37 @@ fn hyperdual_second_derivatives_match_fd_of_the_dual_first() {
         (f(x + h) - f(x - h)) / (2.0 * h)
     }
     macro_rules! check {
-        ($m:ident, $x:expr) => {{
+        ($m:path, $x:expr) => {{
             let x: f64 = $x;
             let a = HyperDual::<1, 1> {
                 v: x,
                 d: [1.0],
                 h: [0.0],
             };
-            let want = fd1(|t| Scalar::$m(Dual::<1> { v: t, d: [1.0] }).d[0], x);
+            let want = fd1(|t| $m(Dual::<1> { v: t, d: [1.0] }).d[0], x);
             assert_no_se(
-                &[Scalar::$m(a).h[0]],
+                &[$m(a).h[0]],
                 &[want],
                 &format!(concat!(stringify!($m), " at {}"), x),
             );
-            assert_eq!(Scalar::$m(a).v, Scalar::$m(x));
-            assert_eq!(
-                Scalar::$m(a).d[0],
-                Scalar::$m(Dual::<1> { v: x, d: [1.0] }).d[0]
-            );
+            assert_eq!($m(a).v, $m(x));
+            assert_eq!($m(a).d[0], $m(Dual::<1> { v: x, d: [1.0] }).d[0]);
         }};
     }
     for &x in &[-3.5_f64, -0.7, 0.4, 1.0, 4.0] {
-        check!(exp, x);
-        check!(exp_m1, x);
+        check!(Scalar::exp, x);
+        check!(Scalar::exp_m1, x);
         check!(sigmoid, x);
-        check!(log1pexp, x);
-        check!(probit_cdf, x);
+        check!(one_minus_sigmoid, x);
+        check!(Scalar::log1pexp, x);
+        check!(Scalar::probit_cdf, x);
     }
     for &x in &[0.25_f64, 1.0, 3.0, 12.0] {
-        check!(ln, x);
-        check!(sqrt, x);
+        check!(Scalar::ln, x);
+        check!(Scalar::sqrt, x);
     }
     for &x in &[-0.7_f64, 0.4, 1.0, 4.0] {
-        check!(ln_1p, x);
+        check!(Scalar::ln_1p, x);
     }
 }
 

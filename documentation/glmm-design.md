@@ -179,11 +179,11 @@ task writes one pre-assigned slot; reductions run in fixed order). The kernel
 compiles unmodified to `wasm32` (CI-gated), and the Python and R packages are
 thin wrappers over the same compiled code.
 
-**Why it matters.** Same inputs, same bits — on any platform, any
-thread count, any wrapper. That is what makes results reproducible across a
-simulation grid, lets the parallel feature share the serial test goldens, and
-puts the engine in browsers and embedded runtimes that R and Julia cannot
-reach.
+**Why it matters.** Same inputs, same bits — at any thread count, through
+any wrapper. Between platforms results can differ in the last digits. That is
+what makes results reproducible across a simulation grid and lets the parallel
+feature share the serial test goldens. Compiling to `wasm32` puts the engine in
+browsers and embedded runtimes that R and Julia cannot reach.
 
 ## What keeps the speed honest
 

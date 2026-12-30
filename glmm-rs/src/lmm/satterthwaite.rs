@@ -73,6 +73,7 @@ use super::{
     forward_solve, precompute_balanced_collapse, precompute_group_regressions, LmmGroupings,
     LmmKernel, LmmWorkspace,
 };
+use crate::fit::{stopped, StopFlag};
 use crate::inference::evd::psd_pseudo_inverse;
 use crate::standardize::{ColumnScaling, Units};
 
@@ -353,6 +354,7 @@ pub(crate) fn pass(
         kernel,
         recovery,
         theta,
+        stop,
         ..
     } = ws;
     assemble(&collect(
@@ -364,6 +366,7 @@ pub(crate) fn pass(
         nu,
         ETA,
         true,
+        stop,
     ))
 }
 
@@ -393,6 +396,7 @@ pub(crate) fn pass_targets(
         recovery,
         theta,
         pass_scratch,
+        stop,
         ..
     } = ws;
     let s = pass_scratch
@@ -412,6 +416,7 @@ pub(crate) fn pass_targets(
         nu,
         ETA,
         true,
+        stop,
         &mut s.col,
         &mut s.stencil,
     );
@@ -574,6 +579,7 @@ pub(crate) fn pass_at(
         nu,
         ETA,
         true,
+        &None,
     ))
 }
 
@@ -596,6 +602,7 @@ pub(crate) fn pass_value_at(
         nu,
         ETA,
         false,
+        &None,
     ))
 }
 
@@ -652,6 +659,7 @@ fn collect(
     nu: f64,
     eta: f64,
     exact: bool,
+    stop: &StopFlag,
 ) -> Collected {
     let (p, n_theta) = (beta_tilde.len(), theta.len());
     let mut col = Collected::with_capacity(p, n_theta);
@@ -664,6 +672,7 @@ fn collect(
         nu,
         eta,
         exact,
+        stop,
         &mut col,
         &mut StencilScratch::new(p, n_theta),
     );
@@ -682,6 +691,7 @@ fn collect_into(
     nu: f64,
     eta: f64,
     exact: bool,
+    stop: &StopFlag,
     col: &mut Collected,
     s: &mut StencilScratch,
 ) {
@@ -690,7 +700,7 @@ fn collect_into(
         return;
     }
     shift_response_into(kernel, beta_tilde, &mut s.saved, &mut s.gram_row);
-    stencil(kernel, theta, units, map, nu, eta, col, s);
+    stencil(kernel, theta, units, map, nu, eta, stop, col, s);
     restore_response(kernel, &s.saved);
 }
 
@@ -780,7 +790,8 @@ fn exact_into(
 }
 
 /// The value route's evaluations, on whatever response the kernel holds, at
-/// the step factor `eta`.
+/// the step factor `eta`. A set `stop` leaves the remaining deviances NaN, for
+/// [`assemble_into`] to fail on.
 #[allow(clippy::too_many_arguments)] // as `collect_into`
 fn stencil(
     kernel: &mut LmmKernel,
@@ -789,6 +800,7 @@ fn stencil(
     map: &ColumnScaling,
     nu: f64,
     eta: f64,
+    stop: &StopFlag,
     col: &mut Collected,
     s: &mut StencilScratch,
 ) {
@@ -817,8 +829,16 @@ fn stencil(
         let mut f = [0.0; 2];
         for (side, step) in [hk, -hk].into_iter().enumerate() {
             s.point[k] = theta[k] + step;
-            f[side] = kernel.deviance(&s.point);
+            let go = !stopped(stop);
+            f[side] = if go {
+                kernel.deviance(&s.point)
+            } else {
+                f64::NAN
+            };
             s.point[k] = theta[k];
+            if !go {
+                continue;
+            }
             c_at_into(kernel, &s.m, &mut s.w, &mut col.c_axis[a][side], k2);
         }
         col.f_axis.push(f);
@@ -831,7 +851,11 @@ fn stencil(
             for (side, sign) in [1.0, -1.0].into_iter().enumerate() {
                 s.point[ki] = theta[ki] + sign * col.h[i];
                 s.point[kj] = theta[kj] + sign * col.h[j];
-                f[side] = kernel.deviance(&s.point);
+                f[side] = if stopped(stop) {
+                    f64::NAN
+                } else {
+                    kernel.deviance(&s.point)
+                };
                 s.point[ki] = theta[ki];
                 s.point[kj] = theta[kj];
             }

@@ -960,7 +960,7 @@ predict.fastglmm <- function(object, newdata, re.form = NULL, type = c("link", "
 #' covariance, then the family's draw around the conditional mean with the
 #' fitted dispersion; a binomial draw is a proportion of the row's trials.
 #' The draws come from the crate's own generator, so a seed gives the same
-#' draws on every platform.
+#' draws; between platforms they can differ in the last digits.
 #'
 #' @param object a [fastglmm] fit.
 #' @param nsim the number of draws, a whole number from 1 to 1000000.

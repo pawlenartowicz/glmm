@@ -9,57 +9,22 @@ use commonstats::dist::{
 use commonstats::rng::{CommonStatsRng, STREAM_TAG_SIMULATE};
 use faer::MatRef;
 
-use crate::family::{clamp_eta, link_inv, mean_out_of_range, PROB_EPS};
+use crate::family::{link_inv, mean_out_of_range};
 use crate::fit::{validate_design, vech_at};
 use crate::ids::dense_ids;
 use crate::lmm::re_map::{semidef_lower_chol, PivotFloor};
 use crate::lmm::slope_value;
 use crate::predict::{predict_parts, reported_columns, FitParts, PredictOptions};
-use crate::{
-    BinomialLink, Design, ErrorMessage, Family, Fit, FitError, GammaLink, InverseGaussianLink,
-    ModelSpec,
-};
+use crate::{Design, ErrorMessage, Family, Fit, FitError, ModelSpec};
 
 /// Draws of the response of a fitted model on a design, lme4's
-/// `μ = g⁻¹(η)` of a draw: [`link_inv`], with `libm`'s `exp`, `expm1` and
-/// `erfc` in place of `f64::exp`, which follows the platform's libm. So a
-/// draw has the same last bit on every target. Mirrors `link_inv`, the clamp
-/// included — change together — except that an η with no mean in the
+/// `μ = g⁻¹(η)` of a draw: [`link_inv`], except that an η with no mean in the
 /// family's range ([`mean_out_of_range`]) is NaN.
 fn draw_mean(family: Family, eta: f64) -> f64 {
     if mean_out_of_range(family, eta) {
-        return f64::NAN;
-    }
-    let eta = clamp_eta(family, eta);
-    match family {
-        Family::Binomial {
-            link: BinomialLink::Logit,
-        } => {
-            if eta >= 0.0 {
-                1.0 / (1.0 + libm::exp(-eta))
-            } else {
-                let z = libm::exp(eta);
-                z / (1.0 + z)
-            }
-        }
-        Family::Binomial {
-            link: BinomialLink::Probit,
-        } => (0.5 * libm::erfc(-eta * std::f64::consts::FRAC_1_SQRT_2))
-            .clamp(PROB_EPS, 1.0 - PROB_EPS),
-        Family::Binomial {
-            link: BinomialLink::Cloglog,
-        } => (-libm::expm1(-libm::exp(eta))).clamp(PROB_EPS, 1.0 - PROB_EPS),
-        Family::Poisson { .. }
-        | Family::Gamma {
-            link: GammaLink::Log,
-            ..
-        }
-        | Family::NegativeBinomial { .. }
-        | Family::InverseGaussian {
-            link: InverseGaussianLink::Log,
-        } => libm::exp(eta),
-        // Identity, 1/η and 1/√η: IEEE operations, the same everywhere.
-        _ => link_inv(family, eta),
+        f64::NAN
+    } else {
+        link_inv(family, eta)
     }
 }
 
@@ -72,7 +37,8 @@ fn draw_mean(family: Family, eta: f64) -> f64 {
 /// A draw is a pure function of `(seed, draw)` and the design: draw `d` reads
 /// only its own Philox stream, `commonstats`'
 /// `CommonStatsRng::new_tagged(seed, d, STREAM_TAG_SIMULATE)`, so the same
-/// pair gives the same response on every target and thread count. The stream
+/// pair gives the same response at every thread count; between platforms a
+/// draw can differ in the last digits. The stream
 /// is read in a fixed order: per grouping in declaration order, per distinct
 /// id of the design, in ascending id order, `q` standard normals `z` and the
 /// effects `b = Lz`, `L` the lower Cholesky factor of the grouping's
@@ -336,7 +302,7 @@ impl<'a> Simulator<'a> {
         let phi = self.dispersion;
         let wv = w.unwrap_or(1.0);
         let drawn = match self.family {
-            // `Normal::new(μ, sd).sample` computes `μ + sd·Φ⁻¹(u)`, bit for bit.
+            // `Normal::new(μ, sd).sample`, without a new `Normal` per row.
             Family::Gaussian => Ok(mu + (phi / wv).sqrt() * normal.sample(rng)),
             Family::Binomial { .. } => match w {
                 None => Bernoulli::new(mu).map(|d| d.sample(rng) as f64),

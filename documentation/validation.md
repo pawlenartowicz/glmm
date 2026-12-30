@@ -161,8 +161,8 @@ effects, so that each null hypothesis is true on one of them: no `time:group`
 effect; no `group` or `time:group` effect; a three-level subject factor `f3` with no
 effect (a two-df null); on the `(1 | id)` cells, no random-slope variance; and, on a
 response drawn without random effects, no random-intercept variance. The generator
-is deterministic and platform independent: a cell and a dataset index give the same
-data on every machine.
+is deterministic: a cell and a dataset index give the same data, up to the last
+digits between platforms.
 
 Measured per cell, at α = 0.01, 0.05 and 0.10 and at the levels 0.90, 0.95 and 0.99:
 the Wald z rows and the Type II and Type III Wald χ² rows, the likelihood-ratio

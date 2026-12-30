@@ -2128,7 +2128,7 @@ fn survey_contrast_t_is_z() {
     assert_eq!(t.df, f64::INFINITY);
     assert!(t.notes.is_empty(), "{:?}", t.notes);
     let z = fit.beta()[1] / fit.se()[1];
-    let p = libm::erfc(z.abs() * std::f64::consts::FRAC_1_SQRT_2);
+    let p = commonstats::special::erfc(z.abs() * std::f64::consts::FRAC_1_SQRT_2);
     assert_exact(&[t.t, t.p_value], &[z, p], 1.0, "z, p");
 }
 

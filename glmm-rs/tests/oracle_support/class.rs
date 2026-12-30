@@ -1,8 +1,10 @@
 // The class bands and their helpers for the integration tests. Each constant
 // and helper mirrors its namesake in `src/fit/common_tests.rs`, which an
 // integration test cannot reach (`pub(crate)`, `cfg(test)`), and its entry in
-// `validation/grid/tol.R`; change together. Std only, so a test crate that
-// builds without the golden reader of `mod.rs` includes this file by `#[path]`.
+// `validation/grid/tol.R`; change together
+// (`every_copy_of_the_class_bands_equals_tol_r` in `tests/grid_reference.rs`
+// checks the values). Std only, so a test crate that builds without the golden
+// reader of `mod.rs` includes this file by `#[path]`.
 
 /// Same math through different code: two routes, wiring, a port, a closed
 /// form. Mirrors `EXACT_REL`; `tol.R` `port_rel`.

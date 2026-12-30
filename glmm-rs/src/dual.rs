@@ -9,33 +9,6 @@
 //! round-off. So control flow that branches on the value takes the same path
 //! at every scalar type unless a round-off difference crosses a branch edge.
 
-/// `ψ(x) = dlnΓ/dx` for `x > 0`.
-///
-/// Abramowitz & Stegun 6.3.5 (recurrence `ψ(x) = ψ(x+1) − 1/x`) applied until
-/// `x ≥ 14`, then 6.3.18's asymptotic series
-/// `ψ(x) ≈ ln x − 1/(2x) − 1/(12x²) + 1/(120x⁴) − 1/(252x⁶) + 1/(240x⁸) − 1/(132x¹⁰)`.
-/// At `x ≥ 14` the first dropped term is ≈4e-16 absolute — inside the
-/// closed-form test's 1e-14 band with ~25× margin. (At the often-quoted
-/// `x ≥ 6` threshold it is ~1e-11 and the test fails.) That accuracy is what
-/// the Gamma-GLMM derivative needs.
-///
-/// `family::ln_minus_digamma` keeps its own copy of this series on purpose
-/// (switch point 20, not 14): it needs `ln x − ψ(x)` in the form free of
-/// cancellation.
-pub(crate) fn digamma(mut x: f64) -> f64 {
-    let mut acc = 0.0;
-    while x < 14.0 {
-        acc -= 1.0 / x;
-        x += 1.0;
-    }
-    let r = 1.0 / x;
-    let r2 = r * r;
-    acc + x.ln()
-        - 0.5 * r
-        - r2 * (1.0 / 12.0
-            - r2 * (1.0 / 120.0 - r2 * (1.0 / 252.0 - r2 * (1.0 / 240.0 - r2 / 132.0))))
-}
-
 /// `ψ′(x)`, the trigamma function, for `x > 0`.
 ///
 /// Abramowitz & Stegun 6.4.6 (recurrence `ψ′(x) = ψ′(x+1) + 1/x²`) to `x ≥ 14`,
@@ -254,13 +227,13 @@ impl<const N: usize> crate::scalar::Scalar for Dual<N> {
     #[inline]
     fn log1pexp(self) -> Self {
         let value = crate::simd_transcendental::scalar_log1pexp(self.v);
-        let s = crate::glm::sigmoid_stable(self.v);
-        chain1(self, value, s)
+        let (p, _) = crate::glm::sigmoid_pair(self.v);
+        chain1(self, value, p)
     }
     #[inline]
-    fn sigmoid(self) -> Self {
-        let s = crate::glm::sigmoid_stable(self.v);
-        chain1(self, s, s * (1.0 - s))
+    fn sigmoid_pair(self) -> (Self, Self) {
+        let (p, q) = crate::glm::sigmoid_pair(self.v);
+        (chain1(self, p, p * q), chain1(self, q, -(p * q)))
     }
     #[inline]
     fn probit_cdf(self) -> Self {
@@ -599,13 +572,15 @@ impl<const N: usize, const H: usize> crate::scalar::Scalar for HyperDual<N, H> {
     #[inline]
     fn log1pexp(self) -> Self {
         let value = crate::simd_transcendental::scalar_log1pexp(self.v);
-        let s = crate::glm::sigmoid_stable(self.v);
-        chain2(self, value, s, s * (1.0 - s))
+        let (p, q) = crate::glm::sigmoid_pair(self.v);
+        chain2(self, value, p, p * q)
     }
     #[inline]
-    fn sigmoid(self) -> Self {
-        let s = crate::glm::sigmoid_stable(self.v);
-        chain2(self, s, s * (1.0 - s), s * (1.0 - s) * (1.0 - 2.0 * s))
+    fn sigmoid_pair(self) -> (Self, Self) {
+        let (p, q) = crate::glm::sigmoid_pair(self.v);
+        let d1 = p * q;
+        let d2 = d1 * (1.0 - 2.0 * p);
+        (chain2(self, p, d1, d2), chain2(self, q, -d1, -d2))
     }
     #[inline]
     fn probit_cdf(self) -> Self {

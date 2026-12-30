@@ -21,6 +21,8 @@ use crate::{
 // The class bands. A test picks its band by the kind of comparison, never by a
 // measured gap. A measurement only checks that a test fits its class with 2x
 // margin on every CI target (x86_64, plain wasm32, wasm32 with simd128).
+// `every_copy_of_the_class_bands_equals_tol_r` in `tests/grid_reference.rs`
+// fails when a value here differs from its entry in `validation/grid/tol.R`.
 
 /// Same math through different code, wiring, port or platform: any real gap is
 /// a bug. 1e-10 is about 140x the worst round-off measured (7.2e-13,

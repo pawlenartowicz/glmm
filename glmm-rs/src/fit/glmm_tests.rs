@@ -4550,8 +4550,8 @@ fn fit_glmm_nb_nested_unbalanced_matches_glmmtmb() {
 /// are bounded by 1 and can sit near 0.
 ///
 /// The pinned values are frozen on the anchor with glmm 0.10.0; the binomial
-/// ones are re-pinned since, AGQ evaluated by blocks of clusters of at least 64
-/// rows (deviances equal to 1e-12).
+/// ones are re-pinned since, on 2026-12-27 with glmm 0.11.0, the logit weight
+/// p(1 − p) taken without the subtraction (deviances equal to 1e-12).
 ///
 /// `corr_lower` is the strict lower triangle in row order — (1,0) for q=2;
 /// (1,0), (2,0), (2,1) for q=3. The diagonal is 1 by construction and the
@@ -4648,13 +4648,13 @@ fn fit_glmm_binomial_slope1_vector_agq_is_pinned() {
         7,
         1,
         family,
-        &[0.4289758499741937, 0.43458275721637596],
+        &[0.4289758507186895, 0.43458275871636287],
         // SE from the exact hyper-dual joint (θ, β) Hessian, glmm's own value,
         // not a reference; regenerate by running this test and reading the
         // reported value.
-        &[0.15626728627755598, 0.13104930899070624],
-        &[0.8758208944875272, 0.37264074924280466],
-        &[0.5283111246228512],
+        &[0.15626728635662504, 0.13104930909718743],
+        &[0.875820894673951, 0.37264074924412605],
+        &[0.5283111325631665],
     );
     check_vector_agq_pin(
         "sim_binomial_slope1",
@@ -4662,10 +4662,10 @@ fn fit_glmm_binomial_slope1_vector_agq_is_pinned() {
         11,
         1,
         family,
-        &[0.4289791633356917, 0.43458831143910537],
-        &[0.15627016560449164, 0.13105177191329423],
-        &[0.8758458500861483, 0.3726608704513928],
-        &[0.528342513872732],
+        &[0.4289791391351541, 0.4345882964518587],
+        &[0.15627016310072114, 0.13105177007432753],
+        &[0.8758458355142358, 0.3726608678066878],
+        &[0.5283424295420778],
     );
 }
 
@@ -4724,17 +4724,21 @@ fn fit_glmm_binomial_slope2_vector_agq_is_pinned() {
         7,
         2,
         family,
-        &[0.3730525724377697, 0.5380988670105371, -0.36548508309401],
         &[
-            0.13111390037306733,
-            0.10465299852341214,
-            0.10556892334931053,
+            0.37305257213095466,
+            0.5380988676687131,
+            -0.36548508462119284,
         ],
-        &[1.0640274384380715, 0.6217303686598417, 0.6420947602844403],
         &[
-            0.21906831674378827,
-            0.13220444677372775,
-            -0.030984347549644808,
+            0.13111390050698346,
+            0.10465299858265473,
+            0.10556892344820876,
+        ],
+        &[1.0640274399147513, 0.621730369042499, 0.6420947611383986],
+        &[
+            0.21906831863703424,
+            0.13220444644541662,
+            -0.030984355432637417,
         ],
     );
     check_vector_agq_pin(
@@ -4743,14 +4747,18 @@ fn fit_glmm_binomial_slope2_vector_agq_is_pinned() {
         11,
         2,
         family,
-        &[0.3730621194731971, 0.5381095060658951, -0.3654898978886814],
-        &[0.1311209365676834, 0.10465667712042237, 0.10557247779221123],
-        &[1.0640980668558304, 0.6217685055753136, 0.6421369666066382],
         &[
-            0.21910529460931735,
-            0.13222186727882443,
-            -0.031019107718308934,
+            0.37306211922809207,
+            0.5381095062858534,
+            -0.36548989713097174,
         ],
+        &[
+            0.13112093661845942,
+            0.10465667712078744,
+            0.10557247780660103,
+        ],
+        &[1.0640980674879563, 0.6217685055550061, 0.6421369670676369],
+        &[0.21910529735536105, 0.1322218658770091, -0.0310191057848309],
     );
 }
 
@@ -5085,11 +5093,12 @@ fn fit_glmm_signed_box_escapes_the_singular_circle() {
         "the signed box must beat the boxed search's face, got {} vs {TRAPPED_DEVIANCE}",
         f.deviance
     );
-    // Frozen on the anchor with glmm 0.10.0, clusters in lexicographic label
-    // order as above.
+    // Clusters in lexicographic label order as above. Re-pinned on the anchor
+    // on 2026-12-27 with glmm 0.11.0, the logit weight p(1 − p) taken without
+    // the subtraction (deviance equal to 1e-12).
     assert_pin(
         &f.stddev_corr(0).0,
-        &[0.892262793297571, 0.10372065810571679, 0.23755941142487214],
+        &[0.8922628021325967, 0.10372072517477321, 0.2375594725634985],
         None,
         "trap draw stddev",
     );

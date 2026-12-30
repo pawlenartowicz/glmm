@@ -1,8 +1,10 @@
 # The class bands. A test picks its band by the kind of comparison, never by a
 # measured gap. Values mirror `glmm-rs/src/fit/common_tests.rs`,
 # `glmm-rs/tests/oracle_support/class.rs`, `glmm-py/tests/bands.py` and
-# `validation/grid/tol.R`; change together. Each constant's reason is in
-# `common_tests.rs`.
+# `validation/grid/tol.R`; change together (the test
+# `every_copy_of_the_class_bands_equals_tol_r` in
+# `glmm-rs/tests/grid_reference.rs` checks the values). Each constant's reason
+# is in `common_tests.rs`.
 
 # The same math through different code, a port or a closed form, relative. `tol.R` `port_rel`.
 EXACT_REL <- 1e-10

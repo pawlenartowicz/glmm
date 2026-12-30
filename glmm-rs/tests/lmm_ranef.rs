@@ -300,15 +300,15 @@ fn run(formula: &str, table: &Table) -> (Model, Vec<RanefBlock>) {
 fn balanced_collapse_ranef_matches_brute_force() {
     let (x1, x2, y, lab) = sim(48, 42, &["c1", "c2", "c3", "c4", "c5", "c6"]);
     let ids: Vec<usize> = (0..48).map(|i| i % 6).collect();
-    let table = Table {
-        columns: vec![
+    let table = Table::new(
+        vec![
             ("y".into(), numeric(y.clone())),
             ("x1".into(), numeric(x1)),
             ("x2".into(), numeric(x2)),
             ("g".into(), Column::factor_from_labels(&lab)),
         ],
-        n: 48,
-    };
+        48,
+    );
     let (model, _) = run("y ~ x1 + x2 + (1 | g)", &table);
     let (fit, lo) = (model.fit(), model.lowered());
     let groups = vec![(ids, vec![])];
@@ -325,15 +325,15 @@ fn general_dense_slope_ranef_matches_brute_force() {
     // 47 rows over 6 groups: sizes 8,8,8,8,8,7 — not balanced.
     let (x1, x2, y, lab) = sim(47, 7, &["c1", "c2", "c3", "c4", "c5", "c6"]);
     let ids: Vec<usize> = (0..47).map(|i| i % 6).collect();
-    let table = Table {
-        columns: vec![
+    let table = Table::new(
+        vec![
             ("y".into(), numeric(y.clone())),
             ("x1".into(), numeric(x1)),
             ("x2".into(), numeric(x2)),
             ("g".into(), Column::factor_from_labels(&lab)),
         ],
-        n: 47,
-    };
+        47,
+    );
     let (model, _) = run("y ~ x1 + x2 + (1 + x1 | g)", &table);
     let (fit, lo) = (model.fit(), model.lowered());
     // x1 is design column 1 (intercept, x1, x2).
@@ -360,15 +360,15 @@ fn crossed_extra_ranef_matches_brute_force() {
         ga.push(format!("a{a}"));
         gb.push(format!("b{b}"));
     }
-    let table = Table {
-        columns: vec![
+    let table = Table::new(
+        vec![
             ("y".into(), numeric(y.clone())),
             ("x1".into(), numeric(x1)),
             ("ga".into(), Column::factor_from_labels(&ga)),
             ("gb".into(), Column::factor_from_labels(&gb)),
         ],
         n,
-    };
+    );
     let (model, _) = run("y ~ x1 + (1 | ga) + (1 | gb)", &table);
     let (fit, lo) = (model.fit(), model.lowered());
     let groups = vec![
@@ -398,15 +398,15 @@ fn sparse_route_ranef_matches_brute_force() {
         ga.push(format!("a{a}"));
         gb.push(format!("b{b}"));
     }
-    let table = Table {
-        columns: vec![
+    let table = Table::new(
+        vec![
             ("y".into(), numeric(y.clone())),
             ("x1".into(), numeric(x1)),
             ("ga".into(), Column::factor_from_labels(&ga)),
             ("gb".into(), Column::factor_from_labels(&gb)),
         ],
         n,
-    };
+    );
     let (model, _) = run("y ~ x1 + (1 + x1 | ga) + (1 + x1 | gb)", &table);
     let (fit, lo) = (model.fit(), model.lowered());
     let groups = vec![
@@ -427,15 +427,15 @@ fn fitted_adds_the_offset_back() {
     let (x1, x2, y, lab) = sim(48, 5, &["c1", "c2", "c3", "c4"]);
     let off: Vec<f64> = (0..48).map(|i| 0.1 * (i as f64)).collect();
     let y_off: Vec<f64> = y.iter().zip(&off).map(|(a, b)| a + b).collect();
-    let table = Table {
-        columns: vec![
+    let table = Table::new(
+        vec![
             ("y".into(), numeric(y_off)),
             ("x1".into(), numeric(x1)),
             ("x2".into(), numeric(x2)),
             ("g".into(), Column::factor_from_labels(&lab)),
         ],
-        n: 48,
-    };
+        48,
+    );
     let lo = {
         let mut lo = lower("y ~ x1 + x2 + (1 | g)", &table, Family::Gaussian).unwrap();
         lo.offset = Some(off.clone());
@@ -457,15 +457,15 @@ fn fitted_adds_the_offset_back() {
 fn plain_grouping_labels_follow_declared_order() {
     let (x1, x2, y, _) = sim(48, 3, &["z", "a", "m"]);
     let lab: Vec<&str> = (0..48).map(|i| ["z", "a", "m"][i % 3]).collect();
-    let table = Table {
-        columns: vec![
+    let table = Table::new(
+        vec![
             ("y".into(), numeric(y)),
             ("x1".into(), numeric(x1)),
             ("x2".into(), numeric(x2)),
             ("g".into(), factor(&["z", "a", "m"], &lab)),
         ],
-        n: 48,
-    };
+        48,
+    );
     let (_, blocks) = run("y ~ x1 + x2 + (1 | g)", &table);
     assert_eq!(blocks.len(), 1);
     assert_eq!(blocks[0].group, "g");
@@ -479,15 +479,15 @@ fn plain_grouping_labels_follow_declared_order() {
 #[test]
 fn slope_block_is_levels_by_terms() {
     let (x1, x2, y, lab) = sim(60, 8, &["c1", "c2", "c3", "c4", "c5"]);
-    let table = Table {
-        columns: vec![
+    let table = Table::new(
+        vec![
             ("y".into(), numeric(y)),
             ("x1".into(), numeric(x1)),
             ("x2".into(), numeric(x2)),
             ("g".into(), Column::factor_from_labels(&lab)),
         ],
-        n: 60,
-    };
+        60,
+    );
     let (_, blocks) = run("y ~ x1 + x2 + (1 + x1 | g)", &table);
     assert_eq!(blocks[0].terms, strs(&["(Intercept)", "x1"]));
     assert_eq!(blocks[0].levels.len(), 5);
@@ -508,15 +508,15 @@ fn crossed_interaction_labels_are_joined_pairs() {
         ga.push(format!("a{}", i % 2));
         gb.push(format!("b{}", i % 3));
     }
-    let table = Table {
-        columns: vec![
+    let table = Table::new(
+        vec![
             ("y".into(), numeric(y)),
             ("x1".into(), numeric(x1)),
             ("ga".into(), Column::factor_from_labels(&ga)),
             ("gb".into(), Column::factor_from_labels(&gb)),
         ],
         n,
-    };
+    );
     let (_, blocks) = run("y ~ x1 + (1 | ga:gb)", &table);
     assert_eq!(blocks[0].group, "ga:gb");
     assert_eq!(
@@ -553,15 +553,15 @@ fn nested_padding_is_dropped_at_the_hand_computed_slots() {
         ga.push(pa.to_string());
         gb.push(ch.to_string());
     }
-    let table = Table {
-        columns: vec![
+    let table = Table::new(
+        vec![
             ("y".into(), numeric(y)),
             ("x1".into(), numeric(x1)),
             ("ga".into(), Column::factor_from_labels(&ga)),
             ("gb".into(), Column::factor_from_labels(&gb)),
         ],
         n,
-    };
+    );
     let (model, blocks) = run("y ~ x1 + (1 | ga/gb)", &table);
     let fit = model.fit();
     // The kernel's own block is the full 3×3 rectangle...
@@ -608,15 +608,15 @@ fn flat_nesting_reports_one_slot_per_child() {
         ga.push(pa.to_string());
         gb.push(ch.to_string());
     }
-    let table = Table {
-        columns: vec![
+    let table = Table::new(
+        vec![
             ("y".into(), numeric(y)),
             ("x1".into(), numeric(x1)),
             ("ga".into(), Column::factor_from_labels(&ga)),
             ("gb".into(), Column::factor_from_labels(&gb)),
         ],
         n,
-    };
+    );
     let (model, blocks) = run("y ~ x1 + (1 | ga) + (1 | gb)", &table);
     let fit = model.fit();
     // Parents A/B/C hold 1/2/3 children, inside the padding bound
@@ -637,15 +637,15 @@ fn flat_nesting_reports_one_slot_per_child() {
 fn unused_grouping_levels_are_dropped() {
     let lab: Vec<&str> = (0..48).map(|i| ["g1", "g3"][i % 2]).collect();
     let (x1, x2, y, _) = sim(48, 13, &["g1", "g3"]);
-    let table = Table {
-        columns: vec![
+    let table = Table::new(
+        vec![
             ("y".into(), numeric(y)),
             ("x1".into(), numeric(x1)),
             ("x2".into(), numeric(x2)),
             ("g".into(), factor(&["g1", "g2", "g3", "g4"], &lab)),
         ],
-        n: 48,
-    };
+        48,
+    );
     let lo = lower("y ~ x1 + x2 + (1 | g)", &table, Family::Gaussian).unwrap();
     assert!(lo.notes.is_empty(), "{:?}", lo.notes);
     let fit = glmm::fit(&lo.data(), lo.spec(), &FitOptions::default()).unwrap();
@@ -662,16 +662,16 @@ fn unused_parent_level_is_dropped_under_nesting() {
     let parent: Vec<&str> = (0..48).map(|i| ["a1", "a3"][i % 2]).collect();
     let child: Vec<&str> = (0..48).map(|i| ["b1", "b2", "b3"][(i / 2) % 3]).collect();
     let (x1, x2, y, _) = sim(48, 19, &["a1", "a3"]);
-    let table = Table {
-        columns: vec![
+    let table = Table::new(
+        vec![
             ("y".into(), numeric(y)),
             ("x1".into(), numeric(x1)),
             ("x2".into(), numeric(x2)),
             ("a".into(), factor(&["a1", "a2", "a3"], &parent)),
             ("b".into(), factor(&["b1", "b2", "b3"], &child)),
         ],
-        n: 48,
-    };
+        48,
+    );
     let lo = lower("y ~ x1 + x2 + (1 | a/b)", &table, Family::Gaussian).unwrap();
     let fit = glmm::fit(&lo.data(), lo.spec(), &FitOptions::default()).unwrap();
     let blocks = label_ranef(&fit, &lo.re_groups).unwrap();
@@ -684,14 +684,14 @@ fn unused_parent_level_is_dropped_under_nesting() {
 #[test]
 fn no_random_effects_labels_to_nothing() {
     let (x1, x2, y, _) = sim(30, 4, &["a"]);
-    let table = Table {
-        columns: vec![
+    let table = Table::new(
+        vec![
             ("y".into(), numeric(y)),
             ("x1".into(), numeric(x1)),
             ("x2".into(), numeric(x2)),
         ],
-        n: 30,
-    };
+        30,
+    );
     let lo = lower("y ~ x1 + x2", &table, Family::Gaussian).unwrap();
     let fit = glmm::fit(&lo.data(), lo.spec(), &FitOptions::default()).unwrap();
     assert_eq!(fit.n_groupings(), 0);
@@ -706,15 +706,15 @@ fn no_random_effects_labels_to_nothing() {
 #[test]
 fn label_ranef_refuses_a_mismatched_lowering() {
     let (x1, x2, y, lab) = sim(48, 23, &["c1", "c2", "c3"]);
-    let table = Table {
-        columns: vec![
+    let table = Table::new(
+        vec![
             ("y".into(), numeric(y)),
             ("x1".into(), numeric(x1)),
             ("x2".into(), numeric(x2)),
             ("g".into(), Column::factor_from_labels(&lab)),
         ],
-        n: 48,
-    };
+        48,
+    );
     let lo = lower("y ~ x1 + x2 + (1 | g)", &table, Family::Gaussian).unwrap();
     let fit = glmm::fit(&lo.data(), lo.spec(), &FitOptions::default()).unwrap();
     assert!(

@@ -4,9 +4,17 @@
 //! codes live in `glmm-bind`. An error from `glmm-bind` is raised with the
 //! attribute `code`: `invalid_argument`, `fit_error` or `compare_error` on a
 //! `ValueError`, `internal` on a `RuntimeError`.
+//!
+//! The function runs on its own thread while the calling one checks for
+//! signals, so Ctrl+C stops a running fit: the exception of the signal's
+//! handler (`KeyboardInterrupt` by default) comes out of `call`.
+
+#[cfg(not(target_arch = "wasm32"))]
+use std::panic::resume_unwind;
+use std::panic::{catch_unwind, AssertUnwindSafe};
 
 use glmm_bind::fields::{COLUMN_MAPS, PY_BYTES, PY_INT64_ARG, PY_NESTED_BYTES};
-use glmm_bind::{BindError, Port, Record, Value};
+use glmm_bind::{panic_error, BindError, Port, Record, Value};
 
 use pyo3::exceptions::{PyRuntimeError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
@@ -260,13 +268,65 @@ fn call<'py>(
     name: &str,
     inputs: &Bound<'py, PyDict>,
 ) -> PyResult<Bound<'py, PyAny>> {
+    catch_unwind(AssertUnwindSafe(|| convert_and_run(py, name, inputs)))
+        .unwrap_or_else(|payload| Err(bind_error(py, panic_error(name, payload))))
+}
+
+fn convert_and_run<'py>(
+    py: Python<'py>,
+    name: &str,
+    inputs: &Bound<'py, PyDict>,
+) -> PyResult<Bound<'py, PyAny>> {
     let Value::Record(rec) = to_value(inputs.as_any(), "")? else {
         unreachable!("a dict converts to a record")
     };
-    let out = py
-        .detach(|| glmm_bind::call(Port::Python, name, rec))
-        .map_err(|e| bind_error(py, e))?;
+    let out = run(py, name, rec)?.map_err(|e| bind_error(py, e))?;
     to_py(py, out, bytes_fields(name), name == "simulate")
+}
+
+/// How long the calling thread waits between two checks for a signal.
+#[cfg(not(target_arch = "wasm32"))]
+const POLL: std::time::Duration = std::time::Duration::from_millis(50);
+
+/// The engine call, on its own thread while this one checks for signals. A
+/// handler that raises stops the engine, and its exception is the `Err`.
+#[cfg(not(target_arch = "wasm32"))]
+fn run(py: Python<'_>, name: &str, rec: Record) -> PyResult<Result<Value, BindError>> {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::mpsc::{channel, RecvTimeoutError};
+    use std::sync::Arc;
+
+    let stop = Arc::new(AtomicBool::new(false));
+    let mut interrupt = None;
+    let slot = &mut interrupt;
+    let out = py.detach(|| {
+        std::thread::scope(|s| {
+            let (tx, rx) = channel::<()>();
+            let flag = Arc::clone(&stop);
+            let engine = s.spawn(move || {
+                // Dropped when the call ends, also by a panic, which wakes `rx`.
+                let _done = tx;
+                glmm_bind::call_stoppable(Port::Python, name, rec, Some(flag))
+            });
+            while let Err(RecvTimeoutError::Timeout) = rx.recv_timeout(POLL) {
+                if slot.is_none() {
+                    if let Err(e) = Python::attach(|py| py.check_signals()) {
+                        *slot = Some(e);
+                        stop.store(true, Ordering::Relaxed);
+                    }
+                }
+            }
+            engine.join().unwrap_or_else(|p| resume_unwind(p))
+        })
+    });
+    interrupt.map_or(Ok(out), Err)
+}
+
+/// The engine call. These builds cannot start a thread, so nothing checks for
+/// a signal.
+#[cfg(target_arch = "wasm32")]
+fn run(py: Python<'_>, name: &str, rec: Record) -> PyResult<Result<Value, BindError>> {
+    Ok(py.detach(|| glmm_bind::call(Port::Python, name, rec)))
 }
 
 #[pymodule]

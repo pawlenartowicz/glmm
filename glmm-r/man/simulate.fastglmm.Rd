@@ -26,5 +26,5 @@ A data frame of \code{nobs(object)} rows and columns \code{sim_1}, ...,
 covariance, then the family's draw around the conditional mean with the
 fitted dispersion; a binomial draw is a proportion of the row's trials.
 The draws come from the crate's own generator, so a seed gives the same
-draws on every platform.
+draws; between platforms they can differ in the last digits.
 }

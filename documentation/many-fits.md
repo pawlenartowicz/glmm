@@ -4,7 +4,7 @@ A bootstrap or a simulation fits one model to many data sets. glmm has no functi
 
 ## Python: threads
 
-A fit releases Python's global lock (the GIL) while it runs, so fits in several threads run at the same time. Threads share memory, so `d` is not copied to the workers.
+A fit releases Python's global lock (the GIL) while it runs, so fits in several threads run at the same time. Threads share memory, so `d` is not copied to the workers. Ctrl+C reaches only the main thread of Python: a fit in a worker thread runs to its end.
 
 ```python
 from concurrent.futures import ThreadPoolExecutor

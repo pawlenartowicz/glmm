@@ -32,6 +32,8 @@ use crate::inference::cr2::Cr2Pieces;
 use crate::inference::Objective;
 use std::borrow::Cow;
 use std::num::NonZeroUsize;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 
 use crate::{Data, Design, Family, GroupIds, GroupingRelation, ModelSpec, StartValues, WaldSe};
 
@@ -1070,7 +1072,7 @@ impl Fit {
     /// NaN at its full length (`fitted` length `n`), `ranef_levels` filled,
     /// `pinned` all false, `converged` false. `groupings` is `None` on a
     /// fixed-only fit, which leaves every per-grouping field empty.
-    fn empty(n: usize, p: usize, groupings: Option<&crate::lmm::LmmGroupings>) -> Fit {
+    pub(crate) fn empty(n: usize, p: usize, groupings: Option<&crate::lmm::LmmGroupings>) -> Fit {
         let varcorr = groupings.map_or_else(Vec::new, common::nan_varcorr);
         let theta = groupings.map_or_else(Vec::new, common::nan_theta);
         let mut diagnostics = Diagnostics::from_flags(false, false, p);
@@ -1739,6 +1741,13 @@ pub struct FitOptions {
     /// from fit to fit. When the threads cannot be started the fit runs on one
     /// core.
     pub max_cores: Option<NonZeroUsize>,
+    /// A flag that stops the fit: set it to `true` from another thread and the
+    /// fit returns [`FitError::Cancelled`] after the step it is in. On a mixed
+    /// non-Gaussian model that can take about ten evaluations; a fit without
+    /// random effects finishes its solve first. The fit only reads the flag and
+    /// never clears it. A fit that is not stopped gives the same results as
+    /// under `None`, the default.
+    pub stop: Option<Arc<AtomicBool>>,
     /// Run the Satterthwaite pass on a Gaussian LMM fit ([`Fit::coef_df`],
     /// [`Fit::contrast_t`], [`Fit::contrast_f`]): one finite-difference pass
     /// at θ̂, over the profiled deviance (or over its analytic gradient where
@@ -1864,6 +1873,7 @@ pub enum SeType {
 /// ([`FitOptions::se_for`]). A coefficient without one has a NaN `se` slot and
 /// a NaN row and column in `vcov`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum SeFor {
     /// Every coefficient.
     #[default]
@@ -1925,6 +1935,7 @@ impl Default for FitOptions {
             nagq: 0,
             dispersion: Dispersion::Default,
             max_cores: None,
+            stop: None,
             satterthwaite: true,
             condvar: false,
             reml: None,
@@ -2138,7 +2149,8 @@ impl std::fmt::Display for ErrorMessage {
 
 /// A caller input the fit refuses, returned by [`fit`] and [`fit_with_start`]
 /// before any fitting (and a fit at a fitted weight power that fails, see
-/// [`FitError::Weights`]). Each variant carries an [`ErrorMessage`] naming the
+/// [`FitError::Weights`], or a fit the caller stopped, see
+/// [`FitError::Cancelled`]). Each variant carries an [`ErrorMessage`] naming the
 /// field, and the row or the row and column where the check failed (rows
 /// 0-based, [`FitError::row`]); its [`Display`](std::fmt::Display) is that
 /// message alone.
@@ -2200,6 +2212,8 @@ pub enum FitError {
     /// 64 variance components (random-effect columns over all groupings), or
     /// a random-effect pattern too large for the sparse factorization.
     Envelope(ErrorMessage),
+    /// The fit was stopped through [`FitOptions::stop`]; it has no result.
+    Cancelled(ErrorMessage),
 }
 
 impl FitError {
@@ -2213,7 +2227,8 @@ impl FitError {
         | FitError::Start(m)
         | FitError::OptionValue(m)
         | FitError::Unsupported(m)
-        | FitError::Envelope(m)) = self;
+        | FitError::Envelope(m)
+        | FitError::Cancelled(m)) = self;
         m
     }
 
@@ -2231,6 +2246,26 @@ impl std::fmt::Display for FitError {
 }
 
 impl std::error::Error for FitError {}
+
+/// [`FitOptions::stop`], as the kernels hold it.
+pub(crate) type StopFlag = Option<Arc<AtomicBool>>;
+
+/// Whether the caller asked the fit to stop. Relaxed: the flag carries no data.
+#[inline]
+pub(crate) fn stopped(stop: &StopFlag) -> bool {
+    stop.as_ref().is_some_and(|s| s.load(Ordering::Relaxed))
+}
+
+/// The message of a stopped fit.
+pub(crate) const STOPPED: &str = "the fit was stopped";
+
+/// [`FitError::Cancelled`] once the caller asked the fit to stop.
+pub(crate) fn check_stop(stop: &StopFlag) -> Result<(), FitError> {
+    if stopped(stop) {
+        return Err(FitError::Cancelled(STOPPED.into()));
+    }
+    Ok(())
+}
 
 /// Fit `spec` to `data` — the default real-data entry, with a cold start.
 /// Random-effect level ids are supplied per row through [`Data::ids`]
@@ -2291,6 +2326,7 @@ impl std::error::Error for FitError {}
 pub fn fit(data: &Data<'_>, spec: &ModelSpec, opts: &FitOptions) -> Result<Fit, FitError> {
     if data.design.survey.is_some() {
         let mut fit = crate::survey::fit(data, spec, opts)?;
+        check_stop(&opts.stop)?;
         push_data_notes(&mut fit, data, spec);
         #[cfg(debug_assertions)]
         check_shape(&fit);
@@ -2523,6 +2559,8 @@ pub(crate) fn fit_past_gate(
     opts: &FitOptions,
     aliased: &[bool],
 ) -> Result<Fit, FitError> {
+    // Also what ends the rest of a weight-power search.
+    check_stop(&opts.stop)?;
     if aliased.iter().any(|&a| a) {
         return fit_rank_deficient(data, spec, start, opts, aliased);
     }
@@ -2551,6 +2589,7 @@ pub(crate) fn fit_past_gate(
     core::attach_satterthwaite(&mut ws, &mut fit, opts);
     // After the pass, which writes the model df into `coef_df`.
     robust::apply(&mut fit, &opts.se_for.columns(p), opts.se_type, spec);
+    check_stop(&opts.stop)?;
     Ok(fit)
 }
 

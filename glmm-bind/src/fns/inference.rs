@@ -453,6 +453,7 @@ pub(crate) fn effect_sizes(inp: &mut Inputs) -> Result<Value, BindError> {
         d.survey.is_some(),
         null_refit,
         max_cores,
+        inp.stop(),
     )?;
     let value = |v: Result<f64, &str>| v.map_or(Value::Null, Value::F64);
     let refusal = |e: Option<&str>| e.map_or(Value::Null, text);
@@ -494,6 +495,7 @@ pub(crate) fn profile_intervals(inp: &mut Inputs) -> Result<Value, BindError> {
         weight_power_estimated,
         level,
         parm,
+        inp.stop(),
     )?;
     let refit = if reml {
         "; the REML fit was refitted by ML."

@@ -74,8 +74,8 @@ pub trait Scalar:
     fn ln_1p(self) -> Self;
     /// `log(1 + exp(x))`, overflow-safe on both tails.
     fn log1pexp(self) -> Self;
-    /// Logistic `1/(1+exp(−x))`, overflow-safe on both tails.
-    fn sigmoid(self) -> Self;
+    /// Logistic `p = 1/(1+exp(−x))` and `1 − p`, each accurate on both tails.
+    fn sigmoid_pair(self) -> (Self, Self);
     /// Standard normal CDF `Φ(x)` — the probit inverse link.
     fn probit_cdf(self) -> Self;
 
@@ -156,12 +156,17 @@ pub(crate) fn generic_family_pass<T: Scalar>(
         let mut lp = T::ZERO;
         for i in 0..n {
             let e = eta[i];
-            let p = e.sigmoid();
+            let (p, q) = e.sigmoid_pair();
             prob[i] = p;
-            w[i] = (p * (T::ONE - p)).max_f64(clamp);
+            w[i] = (p * q).max_f64(clamp);
             lp += e.log1pexp();
             if !z.is_empty() {
-                z[i] = e + (T::from_f64(y[i]) - p) / w[i];
+                // (1 − p)/(p(1 − p)) as 1/p, as in the SIMD route.
+                z[i] = e + if y[i] == 1.0 && p.value() > 0.5 {
+                    T::ONE / p
+                } else {
+                    (T::from_f64(y[i]) - p) / w[i]
+                };
             }
         }
         return (logit_fused_deviance(lp, yeta, eta, y), false);
@@ -268,8 +273,8 @@ impl Scalar for f64 {
         crate::simd_transcendental::scalar_log1pexp(self)
     }
     #[inline(always)]
-    fn sigmoid(self) -> f64 {
-        crate::glm::sigmoid_stable(self)
+    fn sigmoid_pair(self) -> (f64, f64) {
+        crate::glm::sigmoid_pair(self)
     }
     #[inline(always)]
     fn probit_cdf(self) -> f64 {

@@ -1234,6 +1234,7 @@ pub(crate) fn joint_hessian_columns(
         pattern,
         wx,
         offset: offset_field,
+        stop,
         ..
     } = ws;
     let offset = offset_field.as_deref();
@@ -1264,6 +1265,7 @@ pub(crate) fn joint_hessian_columns(
                     n_theta,
                     p,
                     tol,
+                    stop,
                     grad,
                     hess,
                 )
@@ -1289,6 +1291,7 @@ pub(crate) fn joint_hessian_columns(
                     p,
                     n,
                     tol,
+                    stop,
                     grad,
                     hess,
                 )
@@ -1542,6 +1545,7 @@ fn run_assembled_hessian<T: Seed>(
     p: usize,
     n: usize,
     tol: f64,
+    stop: &crate::fit::StopFlag,
     grad: &mut [f64],
     hess: &mut Mat<f64>,
 ) -> DerivStatus {
@@ -1561,6 +1565,9 @@ fn run_assembled_hessian<T: Seed>(
     // move — so the last chunk's value is the function's answer.
     let mut last_value = f64::NAN;
     for chunk in 0..n_chunks {
+        if crate::fit::stopped(stop) {
+            return DerivStatus::NotConverged;
+        }
         let base = chunk * lanes;
         let width = lanes.min(m - base);
         #[allow(clippy::needless_range_loop)]
@@ -1824,6 +1831,7 @@ fn run_assembled_hessian_blocked<T: Seed>(
     n_theta: usize,
     p: usize,
     tol: f64,
+    stop: &crate::fit::StopFlag,
     grad: &mut [f64],
     hess: &mut Mat<f64>,
 ) -> DerivStatus {
@@ -1853,6 +1861,7 @@ fn run_assembled_hessian_blocked<T: Seed>(
         n_theta,
         p,
         tol,
+        stop,
         grad,
         hess,
     );
@@ -1884,6 +1893,7 @@ fn blocked_chunks<T: Seed>(
     n_theta: usize,
     p: usize,
     tol: f64,
+    stop: &crate::fit::StopFlag,
     grad: &mut [f64],
     hess: &mut Mat<f64>,
 ) -> DerivStatus {
@@ -1907,6 +1917,9 @@ fn blocked_chunks<T: Seed>(
 
     let mut last_value = f64::NAN;
     for chunk in 0..n_chunks {
+        if crate::fit::stopped(stop) {
+            return DerivStatus::NotConverged;
+        }
         let base = chunk * lanes;
         let width = lanes.min(m - base);
         #[allow(clippy::needless_range_loop)]
@@ -3389,6 +3402,9 @@ fn packed_hessian_chunks<T: Seed>(
     let lanes = T::LANES;
     let n_chunks = m.div_ceil(lanes.max(1));
     for chunk in 0..n_chunks {
+        if crate::fit::stopped(&ws.stop) {
+            return DerivStatus::NotConverged;
+        }
         let base = chunk * lanes;
         let cw = lanes.min(m - base);
         #[allow(clippy::needless_range_loop)]

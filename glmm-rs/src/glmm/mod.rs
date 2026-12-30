@@ -768,6 +768,7 @@ struct SearchCtx<'a> {
     cluster_ids: &'a [u32],
     /// θ entries a grouping's terms hold at zero.
     structural: &'a [usize],
+    stop: &'a crate::fit::StopFlag,
     family: crate::Family,
     nagq: u8,
     nb_theta: f64,
@@ -1039,6 +1040,7 @@ pub fn fit_glmm(
         grad_scratch,
         gradient_search_fallback,
         agq_gd,
+        stop,
         ..
     } = ws;
     // Joint vector's trailing `ln θ_NB` / `ln φ` index.
@@ -1070,6 +1072,7 @@ pub fn fit_glmm(
         offset,
         n,
         p: *pf,
+        stop,
     };
     let mut sc = EvalScratch {
         wx,
@@ -1128,6 +1131,7 @@ pub fn fit_glmm(
         x,
         cluster_ids,
         structural: &structural,
+        stop,
         family,
         nagq,
         nb_theta,
@@ -1314,7 +1318,8 @@ pub fn fit_glmm(
     // PIRLS returns `(NaN, …)` and the deviance is non-finite, and BOBYQA can still
     // report `Converged` off an all-infeasible simplex (PRIMA maps `+inf` to the
     // FUNCMAX ceiling). Do NOT remove it.
-    let ok = ok && final_deviance.is_finite();
+    // A stopped fit skips the standard errors; `fit` turns the flag into the error.
+    let ok = ok && final_deviance.is_finite() && !crate::fit::stopped(&ws.stop);
     // Gamma: a φ̂ on either edge of the `ln φ` box is not a maximum-likelihood
     // estimate inside the box: the likelihood keeps rising toward that edge, as
     // on data the mean model reproduces exactly, or its maximum lies past it.

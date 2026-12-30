@@ -12,7 +12,8 @@ An error from the native code has the condition class
 \code{"fastglmm_error_<code>"}, \code{code} one of \code{invalid_argument} (a bad
 argument), \code{fit_error} (the data cannot be fitted), \code{compare_error} (two
 fits cannot be compared) and \code{internal} (a bug in fastglmm), so
-\code{tryCatch()} can select it without matching message text.
+\code{tryCatch()} can select it without matching message text. Ctrl+C (or
+Escape in RStudio) stops a running fit; \code{tryCatch(interrupt = )} takes it.
 }
 \seealso{
 Useful links:

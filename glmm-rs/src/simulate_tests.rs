@@ -6,7 +6,7 @@ use crate::fit::common_tests::assert_exact;
 use crate::formula::Column;
 use crate::predict::predict_tests::{binomial, doubled_days_fits, lowered_fit, BERN, SLEEP};
 use crate::test_support::csv_table;
-use crate::{FitError, PoissonLink};
+use crate::{FitError, GammaLink, InverseGaussianLink, PoissonLink};
 
 const CBPP: &str = include_str!("../../validation/data/empirical/cbpp.csv");
 

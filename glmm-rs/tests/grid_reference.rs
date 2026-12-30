@@ -28,6 +28,10 @@
 //!     anchor the kept run is a pin of the iterative fits, held at EXACT: re-record
 //!     the run with a provenance line, or find what changed. Never settled by
 //!     widening the band here.
+//!
+//! A second test, `every_copy_of_the_class_bands_equals_tol_r`, fits nothing: it
+//! holds the tolerance constants copied into the Rust, Python and R tests and the
+//! documentation examples to `validation/grid/tol.R`.
 
 #[allow(dead_code)]
 #[path = "../../validation/grid/engines/common.rs"]
@@ -35,6 +39,7 @@ mod grid_common;
 
 use grid_common::fit_cell;
 use serde_json::Value;
+use std::collections::HashMap;
 
 #[allow(dead_code)]
 #[path = "oracle_support/class.rs"]
@@ -398,5 +403,85 @@ fn beta_in_se(
             fails,
             worst,
         );
+    }
+}
+
+/// `NAME = value`, `NAME <- value` and `const NAME: f64 = value;` lines of
+/// `text`. A value is a product of numbers and names already read
+/// (`2 * TOL$dev_eps`); a line with any other value is skipped.
+fn constants(text: &str) -> HashMap<String, f64> {
+    let mut out = HashMap::new();
+    for line in text.lines() {
+        let line = line.split(['#', ';']).next().unwrap().trim();
+        let Some((name, value)) = line.split_once(" <- ").or_else(|| line.split_once(" = ")) else {
+            continue;
+        };
+        let name = name
+            .trim()
+            .trim_end_matches(": f64")
+            .rsplit(' ')
+            .next()
+            .unwrap();
+        let product = value
+            .trim_end_matches(',')
+            .split(" * ")
+            .try_fold(1.0, |acc, t| {
+                let t = t.trim().trim_start_matches("TOL$");
+                t.parse()
+                    .ok()
+                    .or_else(|| out.get(t).copied())
+                    .map(|v: f64| acc * v)
+            });
+        if let Some(v) = product {
+            out.entry(name.to_string()).or_insert(v);
+        }
+    }
+    out
+}
+
+/// The entries of `tol.R` that a copy's constant mirrors.
+fn mirrored(name: &str) -> &'static [&'static str] {
+    match name.trim_start_matches("TOL_") {
+        "EXACT_REL" => &["port_rel"],
+        "SE_FRAC" => &["beta_se"],
+        "SE_FRAC_OWN" => &["beta_se_own"],
+        "NO_SE_REL" => &["stddev_rel", "se_rel", "se_hessian_rel", "coef_df_rel"],
+        "SE_REL" => &["se_rel"],
+        "SE_HESSIAN_REL" => &["se_hessian_rel"],
+        "STDDEV_REL" => &["stddev_rel"],
+        "DEV_ABS" => &["dev_eps"],
+        "DEV_BIG" => &["dev_big"],
+        "LR_ABS" => &["lrt_abs"],
+        "MC_SE_K" => &["MC_SE_K"],
+        _ => &[],
+    }
+}
+
+#[test]
+fn every_copy_of_the_class_bands_equals_tol_r() {
+    let read = |path: &str| {
+        let path = format!("{}/../{path}", env!("CARGO_MANIFEST_DIR"));
+        constants(&std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {path}: {e}")))
+    };
+    let tol = read("validation/grid/tol.R");
+    // The number of constants each copy defines: a renamed or dropped one
+    // changes the count instead of passing unread.
+    for (path, count) in [
+        ("glmm-rs/src/fit/common_tests.rs", 7),
+        ("glmm-rs/tests/oracle_support/class.rs", 7),
+        ("glmm-py/tests/bands.py", 4),
+        ("glmm-r/tests/testthat/helper-bands.R", 6),
+        ("documentation/examples/python/_oracle.py", 6),
+        ("documentation/examples/r/_oracle.R", 6),
+    ] {
+        let mut compared = 0;
+        for (name, value) in read(path) {
+            let entries = mirrored(&name);
+            compared += usize::from(!entries.is_empty());
+            for entry in entries {
+                assert_eq!(value, tol[*entry], "{path}: {name} against tol.R's {entry}");
+            }
+        }
+        assert_eq!(compared, count, "{path}: constants compared");
     }
 }

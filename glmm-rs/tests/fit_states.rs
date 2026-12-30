@@ -211,8 +211,8 @@ fn table(row: &Row) -> Table {
     let labels =
         |f: &dyn Fn(usize) -> String| -> Vec<String> { keep.iter().map(|&i| f(i)).collect() };
     let x: Vec<f64> = keep.iter().map(|&i| (1.7 * i as f64 + 0.3).sin()).collect();
-    Table {
-        columns: vec![
+    Table::new(
+        vec![
             (
                 "y".into(),
                 Column::Numeric(keep.iter().map(|&i| y[i]).collect()),
@@ -239,8 +239,8 @@ fn table(row: &Row) -> Table {
             ),
             ("x".into(), Column::Numeric(x)),
         ],
-        n: keep.len(),
-    }
+        keep.len(),
+    )
 }
 
 /// The fit options: `condvar` on, so the conditional standard errors
@@ -784,14 +784,14 @@ fn every_pub_fn_on_fit_is_called_or_skipped() {
 
 #[test]
 fn a_fit_refused_before_fitting_is_an_err() {
-    let empty = Table {
-        columns: vec![
+    let empty = Table::new(
+        vec![
             ("y".into(), Column::Numeric(vec![])),
             ("x".into(), Column::Numeric(vec![])),
             ("g".into(), Column::factor_from_labels(&[])),
         ],
-        n: 0,
-    };
+        0,
+    );
     let empty_fit = formula::fit("y ~ x + (1 | g)", &empty, Family::Gaussian, &options());
     assert!(
         matches!(empty_fit, Err(Error::Fit(FitError::Shape(_)))),
@@ -833,6 +833,7 @@ fn satterthwaite_record_on_every_gaussian_fit() {
                 Column::Factor { levels, codes } => {
                     factors.insert(name, (levels, codes));
                 }
+                _ => unreachable!(),
             }
         }
         let fitted = run_fit(
@@ -1015,8 +1016,8 @@ fn robust_df_is_positive_or_nan() {
     let y: Vec<f64> = (0..n)
         .map(|i| a[i] + (5.3 * i as f64 + 0.9).sin())
         .collect();
-    let near = Table {
-        columns: vec![
+    let near = Table::new(
+        vec![
             ("y".into(), Column::Numeric(y)),
             ("a".into(), Column::Numeric(a)),
             (
@@ -1034,7 +1035,7 @@ fn robust_df_is_positive_or_nan() {
             ),
         ],
         n,
-    };
+    );
     for f in ["y ~ a + xi + xi2", "y ~ a + xi + xi2 + (1 | g)"] {
         check(
             f.to_string(),

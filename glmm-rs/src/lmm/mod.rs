@@ -1351,6 +1351,8 @@ pub struct LmmWorkspace {
     /// retry round allocates nothing.
     pub(crate) theta_prev: Vec<f64>,
     pub(crate) theta_warm: Vec<f64>,
+    /// [`crate::FitOptions::stop`] of the fit in progress.
+    pub(crate) stop: crate::fit::StopFlag,
 }
 
 impl LmmWorkspace {
@@ -1439,6 +1441,7 @@ impl LmmWorkspace {
             w_sqrt: Vec::new(),
             pass_scratch: None,
             rescale_exp: 0,
+            stop: None,
         }
     }
 
@@ -2744,6 +2747,7 @@ pub(crate) fn search_theta(
     hint: Option<&crate::optim::CurvatureHint>,
     counters: &mut crate::counters::EvalCounters,
     finite_evals: &mut usize,
+    stop: &crate::fit::StopFlag,
 ) -> (
     bobyqa::Outcome,
     bool,
@@ -2770,7 +2774,7 @@ pub(crate) fn search_theta(
                 solver
             };
             (
-                bobyqa_minimize(s, &mut obj, theta, lower, upper, &structural),
+                bobyqa_minimize(s, &mut obj, theta, lower, upper, &structural, stop),
                 false,
                 false,
                 None,
@@ -2787,6 +2791,7 @@ pub(crate) fn search_theta(
                 bfgs,
                 h0,
                 &structural,
+                stop,
             );
             let report = Some((bo.stop, bo.n_grad, bo.decrement));
             if bo.certified(theta, obj.kernel.groupings().diagonal_theta()) {
@@ -2803,7 +2808,7 @@ pub(crate) fn search_theta(
             } else {
                 warm_bobyqa(solver_warm, config, n)
             };
-            let mut out = bobyqa_minimize(s, &mut obj, theta, lower, upper, &structural);
+            let mut out = bobyqa_minimize(s, &mut obj, theta, lower, upper, &structural, stop);
             out.n_eval += bo.n_val;
             (out, !polish, false, report)
         }
@@ -2940,6 +2945,7 @@ pub fn fit_lmm(
         theta_endpoint,
         lower,
         upper,
+        stop,
         ..
     } = ws;
     // p is the width the recovery buffers were allocated at.
@@ -3003,6 +3009,7 @@ pub fn fit_lmm(
         hint,
         &mut counters,
         &mut finite_evals,
+        stop,
     );
 
     // Status mapping (the plateau policy): a `MaxFunReached` cap-out reports

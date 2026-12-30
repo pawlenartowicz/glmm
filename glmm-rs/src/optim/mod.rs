@@ -9,8 +9,8 @@
 //!   back to. [`bobyqa_minimize`] runs it on an [`Objective`] and hands the
 //!   objective BOBYQA's trust radius ρ as its `resolution`, so an inner solve
 //!   can tie its tolerance to it. Bit for bit the same search as calling
-//!   `Bobyqa::minimize` with the objective's values (`minimize_with_radius`'s
-//!   documented guarantee).
+//!   `Bobyqa::minimize` with the objective's values
+//!   (`try_minimize_with_radius`'s documented guarantee).
 //! - **Projected BFGS** ([`bfgs::bfgs_minimize`]), for routes with an analytic
 //!   gradient. It evaluates at full tolerance (`resolution` 0) and takes the
 //!   gradient from the state the last value evaluation left, so an accepted
@@ -37,7 +37,9 @@ pub(crate) mod post_pin;
 #[cfg(test)]
 mod tests;
 
-use bobyqa::{Bobyqa, Outcome};
+use crate::fit::{stopped, StopFlag};
+use bobyqa::{Bobyqa, Outcome, Status};
+use std::ops::ControlFlow;
 
 /// The value objective every outer optimizer calls.
 pub(crate) trait Objective {
@@ -317,6 +319,10 @@ pub(crate) enum OuterOptimizer {
 /// zero: the search runs on the others ([`Masked`]), so `solver` is sized by
 /// their count, and on return `x` holds the endpoint with zeros there. Empty
 /// runs the search on all of `x`.
+///
+/// Once `stop` is set the search ends before its next evaluation with
+/// `f = +∞` and `MaxFunReached`: neither converged nor a value a caller could
+/// take for a better optimum.
 pub(crate) fn bobyqa_minimize(
     solver: &mut Bobyqa,
     obj: &mut impl Objective,
@@ -324,13 +330,14 @@ pub(crate) fn bobyqa_minimize(
     lower: &[f64],
     upper: &[f64],
     structural: &[usize],
+    stop: &StopFlag,
 ) -> Outcome {
     if structural.is_empty() {
-        return bobyqa_run(solver, obj, x, lower, upper);
+        return bobyqa_run(solver, obj, x, lower, upper, stop);
     }
     let mut m = Masked::new(obj, structural, x.len());
     let (mut xf, lo, hi) = (m.gather(x), m.gather(lower), m.gather(upper));
-    let out = bobyqa_run(solver, &mut m, &mut xf, &lo, &hi);
+    let out = bobyqa_run(solver, &mut m, &mut xf, &lo, &hi, stop);
     m.scatter(&xf, x);
     out
 }
@@ -341,13 +348,27 @@ fn bobyqa_run(
     x: &mut [f64],
     lower: &[f64],
     upper: &[f64],
+    stop: &StopFlag,
 ) -> Outcome {
-    solver.minimize_with_radius(
-        |xs, radius| obj.value(xs, radius.rho).unwrap_or(f64::INFINITY),
+    let out = solver.try_minimize_with_radius(
+        |xs, radius| {
+            if stopped(stop) {
+                return ControlFlow::Break(());
+            }
+            ControlFlow::Continue(obj.value(xs, radius.rho).unwrap_or(f64::INFINITY))
+        },
         x,
         lower,
         upper,
-    )
+    );
+    match out {
+        ControlFlow::Continue(out) => out,
+        ControlFlow::Break(()) => Outcome {
+            f: f64::INFINITY,
+            n_eval: 0,
+            status: Status::MaxFunReached,
+        },
+    }
 }
 
 /// An objective over the free coordinates of a full point whose structural

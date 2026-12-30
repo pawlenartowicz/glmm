@@ -13,7 +13,7 @@ use crate::family::link_inv;
 use crate::fit::{
     alias_gate, assemble_varcorr, check_nagq, fit_checked, glmm_objective, model_df, nan_theta,
     note_theta_at_limit, pinned_flags, re_slope_columns, re_uncentered_columns, sized_as_declared,
-    validate, vech_at, StopReason,
+    stopped, validate, vech_at, StopFlag, StopReason,
 };
 use crate::glmm::BetaScale;
 use crate::inference::Objective;
@@ -65,6 +65,7 @@ pub(crate) const SCALING_REFUSED: &str = "survey_scaling needs survey_weights";
 /// `mixed` offers the two scalings as `pwscale(size)` and
 /// `pwscale(effective)`; WeMix does not scale.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum SurveyScaling {
     /// The weights as given, as WeMix takes them.
     #[default]
@@ -521,15 +522,7 @@ pub(crate) fn fit(data: &Data<'_>, spec: &ModelSpec, opts: &FitOptions) -> Resul
         "the groups and the layout size the blocks alike"
     );
     match spec.family {
-        Family::Gaussian => Ok(gaussian_fit(
-            data,
-            spec,
-            &g,
-            &lay,
-            &map,
-            &start,
-            &opts.se_for,
-        )),
+        Family::Gaussian => Ok(gaussian_fit(data, spec, &g, &lay, &map, &start, opts)),
         _ => {
             // Automatic `nagq`: the largest node count up to the cap, Laplace
             // with a note past it.
@@ -548,7 +541,7 @@ pub(crate) fn fit(data: &Data<'_>, spec: &ModelSpec, opts: &FitOptions) -> Resul
             {
                 return Ok(separated_fit(data, spec, &g, &lay, &map, &start, nagq));
             }
-            let mut fit = count_fit(data, spec, &g, &lay, &map, &start, nagq, &opts.se_for);
+            let mut fit = count_fit(data, spec, &g, &lay, &map, &start, nagq, opts);
             if over_cap {
                 fit.diagnostics.notes.push(Note::SurveyAgqNotUsed {
                     random_effects: q as u32,
@@ -583,7 +576,7 @@ fn gaussian_fit(
     lay: &Layout,
     map: &ColumnScaling,
     start: &Fit,
-    se_for: &SeFor,
+    opts: &FitOptions,
 ) -> Fit {
     let mut theta = start_theta(start, lay, start.dispersion(), map);
     let div = search_div(g);
@@ -594,7 +587,7 @@ fn gaussian_fit(
     config.rho_end = RHO_END;
     config.npt = theta_npt(n_free);
     apply_shipped_schedule(&mut config, n_free);
-    let outcome = search(lay, config, &mut theta, &mut objective);
+    let outcome = search(lay, config, &mut theta, &mut objective, &opts.stop);
     let pinned = if matches!(outcome.status, Status::Converged | Status::MaxFunReached) {
         pin_pass(lay, &mut theta, outcome.f, objective)
     } else {
@@ -624,8 +617,18 @@ fn gaussian_fit(
         Objective::MaximumLikelihood,
         start.ranef_levels(),
     );
-    let (sw, estimate) = fit_sandwich(&fit, g, lay, map, &theta, Family::Gaussian, 1, Vec::new());
-    apply_sandwich(&mut fit, sw, estimate, se_for);
+    let (sw, estimate) = fit_sandwich(
+        &fit,
+        g,
+        lay,
+        map,
+        &theta,
+        Family::Gaussian,
+        1,
+        Vec::new(),
+        &opts.stop,
+    );
+    apply_sandwich(&mut fit, sw, estimate, &opts.se_for);
     fit
 }
 
@@ -641,7 +644,7 @@ fn count_fit(
     map: &ColumnScaling,
     start: &Fit,
     nagq: u8,
-    se_for: &SeFor,
+    opts: &FitOptions,
 ) -> Fit {
     let (n, p, n_theta) = (g.y.len(), g.p, lay.n_theta());
     let mut scale = BetaScale::new(p, n_theta + p);
@@ -675,7 +678,7 @@ fn count_fit(
     config.rho_begin = GLMM_RHO_BEGIN;
     config.rho_end = GLMM_RHO_END;
     apply_shipped_schedule(&mut config, n_search);
-    let outcome = search(lay, config, &mut params, &mut objective);
+    let outcome = search(lay, config, &mut params, &mut objective, &opts.stop);
     let pinned = if matches!(outcome.status, Status::Converged | Status::MaxFunReached) {
         let (th, bt) = params.split_at_mut(n_theta);
         let bt = bt.to_vec();
@@ -723,8 +726,18 @@ fn count_fit(
         glmm_objective(nagq),
         start.ranef_levels(),
     );
-    let (sw, estimate) = fit_sandwich(&fit, g, lay, map, &theta, spec.family, nagq, modes);
-    apply_sandwich(&mut fit, sw, estimate, se_for);
+    let (sw, estimate) = fit_sandwich(
+        &fit,
+        g,
+        lay,
+        map,
+        &theta,
+        spec.family,
+        nagq,
+        modes,
+        &opts.stop,
+    );
+    apply_sandwich(&mut fit, sw, estimate, &opts.se_for);
     fit
 }
 
@@ -804,6 +817,7 @@ fn search(
     config: Config,
     x: &mut [f64],
     mut objective: impl FnMut(&[f64]) -> f64,
+    stop: &StopFlag,
 ) -> Outcome {
     let n_theta = lay.n_theta();
     let n_search = lay.groupings.n_free_theta() + x.len() - n_theta;
@@ -827,6 +841,7 @@ fn search(
         &lower,
         &upper,
         lay.groupings.structural_theta(),
+        stop,
     )
 }
 
@@ -1088,7 +1103,6 @@ pub(crate) struct KernelMap {
 impl KernelMap {
     /// The map of `psi` (whose `held` is final), at `psi.hat`.
     pub(crate) fn new(psi: &Psi, lay: &Layout, map: &ColumnScaling) -> KernelMap {
-        use faer::linalg::solvers::Solve;
         let gr = &lay.groupings;
         let p = psi.kinds.iter().filter(|k| **k == ParamKind::Beta).count();
         let nb = gr.n_blocks();
@@ -1101,9 +1115,9 @@ impl KernelMap {
                     .map(|i| f64::from(u8::from(i % (q + 1) == 0)))
                     .collect();
                 gr.kernel_rows_to_caller(g, q, q, &mut nv, map);
-                let inv = Mat::from_fn(q, q, |r, c| nv[r * q + c])
-                    .partial_piv_lu()
-                    .solve(Mat::<f64>::identity(q, q));
+                let n = Mat::from_fn(q, q, |r, c| nv[r * q + c]);
+                let inv =
+                    crate::inference::cr2::solve(n.as_ref(), Mat::<f64>::identity(q, q).as_ref());
                 (0..q * q).map(|i| inv[(i / q, i % q)]).collect()
             })
             .collect();
@@ -1305,6 +1319,8 @@ pub(crate) struct KernelTerms<'a> {
     modes: Vec<f64>,
     v: Vec<f64>,
     work: CountWork,
+    /// Once set, every evaluation fails, which ends the sandwich's passes.
+    stop: StopFlag,
 }
 
 impl<'a> KernelTerms<'a> {
@@ -1327,12 +1343,16 @@ impl<'a> KernelTerms<'a> {
             v: modes.clone(),
             modes,
             work: CountWork::new(g, lay, family, nagq),
+            stop: None,
         }
     }
 }
 
 impl Terms for KernelTerms<'_> {
     fn eval<T: Scalar>(&mut self, psi: &[T], out: &mut [T]) -> bool {
+        if stopped(&self.stop) {
+            return false;
+        }
         let gaussian = self.family == Family::Gaussian;
         if let (Some(at), Some(out)) = (T::as_f64s(psi), T::as_f64s_mut(out)) {
             let (th, be, s2) = self.psi.to_kernel(at, self.lay, self.map);
@@ -1378,7 +1398,7 @@ impl Terms for KernelTerms<'_> {
 /// The sandwich of `fit`, a survey fit of `g` on `family` at `nagq` nodes
 /// with endpoint `theta` on the standardized design and modes `modes`
 /// (empty on Gaussian), and the estimates `ψ̂` it is taken at. All NaN when
-/// the fit has no endpoint.
+/// the fit has no endpoint or was stopped.
 #[allow(clippy::too_many_arguments)]
 fn fit_sandwich(
     fit: &Fit,
@@ -1389,9 +1409,10 @@ fn fit_sandwich(
     family: Family,
     nagq: u8,
     modes: Vec<f64>,
+    stop: &StopFlag,
 ) -> (Sandwich, Vec<f64>) {
     let psi = Psi::new(fit, lay, map, theta);
-    if !fit.loglik.is_finite() {
+    if !fit.loglik.is_finite() || stopped(stop) {
         let k = psi.hat.len();
         let sw = Sandwich {
             v: vec![f64::NAN; k * k],
@@ -1401,6 +1422,7 @@ fn fit_sandwich(
         return (sw, psi.hat);
     }
     let mut terms = KernelTerms::new(g, lay, map, &psi, family, nagq, modes);
+    terms.stop.clone_from(stop);
     let sw = sandwich(
         &mut terms,
         &psi.hat,

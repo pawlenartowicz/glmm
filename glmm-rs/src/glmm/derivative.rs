@@ -1361,6 +1361,7 @@ fn eval_objective<T: TailKernel>(
         offset,
         n,
         p: _,
+        stop: _,
     } = *data;
     let extras = !groupings.extra_offsets.is_empty();
     if agq_eligible(family, nagq, groupings.primary_q) && !extras {
@@ -1538,6 +1539,9 @@ fn run_gradient<T: Seed>(
     // move — so the last pass's value is the function's answer.
     let mut last_value = f64::NAN;
     for chunk in 0..n_chunks {
+        if crate::fit::stopped(data.stop) {
+            return DerivStatus::NotConverged;
+        }
         // Not named `offset` — that is this function's own `Option<&[f64]>`
         // model-offset argument.
         let base = chunk * lanes;
@@ -1770,6 +1774,7 @@ pub(crate) fn laplace_gradient(
         wx,
         offset: offset_field,
         dual_scratch,
+        stop,
         ..
     } = ws;
     let offset = offset_field.as_deref();
@@ -1789,6 +1794,7 @@ pub(crate) fn laplace_gradient(
         offset,
         n,
         p,
+        stop,
     };
 
     // --- f64 mode solve, at `tol`, THROWAWAY counters. The
@@ -1962,6 +1968,9 @@ fn run_hessian<T: SeedHessian>(
     // call 1 and the read loop) instead of one.
     macro_rules! call_kernel {
         () => {{
+            if crate::fit::stopped(data.stop) {
+                return DerivStatus::NotConverged;
+            }
             let Some(obj_val) = eval_objective::<T>(
                 data,
                 nb_theta,
@@ -2194,6 +2203,7 @@ pub(crate) fn laplace_hessian(
         wx,
         offset: offset_field,
         hyper_scratch,
+        stop,
         ..
     } = ws;
     let offset = offset_field.as_deref();
@@ -2213,6 +2223,7 @@ pub(crate) fn laplace_hessian(
         offset,
         n,
         p,
+        stop,
     };
 
     // --- f64 mode solve, at `tol`, THROWAWAY counters — identical to
@@ -2307,6 +2318,7 @@ fn block_hessian(
         offset: ws.offset.as_deref(),
         n,
         p,
+        stop: &ws.stop,
     };
     blocks.hessian(
         &ws.cores,

@@ -857,7 +857,7 @@ fn add_scaled(acc: &mut Mat<f64>, b: &Mat<f64>, s: f64) {
 }
 
 /// A⁻¹B by LU with partial pivoting.
-fn solve<T: ComplexField>(a: MatRef<'_, T>, b: MatRef<'_, T>) -> Mat<T> {
+pub(crate) fn solve<T: ComplexField>(a: MatRef<'_, T>, b: MatRef<'_, T>) -> Mat<T> {
     let n = a.nrows();
     let mut lu = a.to_owned();
     let mut x = b.to_owned();

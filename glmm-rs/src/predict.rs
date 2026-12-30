@@ -6,7 +6,9 @@
 
 use std::f64::consts::{PI, SQRT_2};
 
-use commonstats::dist::{Binomial, ContinuousCdf, DiscreteCdf, Gamma, NegBinomial, Poisson};
+use commonstats::dist::{
+    Binomial, ContinuousCdf, ContinuousDensity, DiscreteCdf, Gamma, NegBinomial, Poisson,
+};
 use faer::MatRef;
 
 use crate::consts::{GH_NODES, GH_OFFSETS, GH_WEIGHTS};
@@ -868,7 +870,8 @@ fn future_bounds(family: Family, eta: f64, se: f64, w: f64, phi: f64, level: f64
     if nodes.iter().any(|&(mu, _)| mu.is_nan()) {
         return nan;
     }
-    let mu_max = nodes.iter().fold(0.0f64, |m, &(mu, _)| m.max(mu));
+    // The middle node, where a search for a quantile of the mixture starts.
+    let mid = nodes.len() / 2;
     let probs = [(1.0 - level) / 2.0, (1.0 + level) / 2.0];
     let bounds = |q: &dyn Fn(f64) -> f64| (q(probs[0]), q(probs[1]));
     match family {
@@ -882,7 +885,8 @@ fn future_bounds(family: Family, eta: f64, se: f64, w: f64, phi: f64, level: f64
                 return nan;
             };
             let cdf = |k: i64| d.iter().map(|(d, wk)| wk * d.cdf(k)).sum::<f64>();
-            bounds(&|p| discrete_quantile(&cdf, p, trials, trials) as f64 / w)
+            let start = |p: f64| d[mid].0.quantile(p).unwrap_or(trials);
+            bounds(&|p| discrete_quantile(&cdf, p, start(p), trials) as f64 / w)
         }
         Family::Poisson { .. } => {
             let Ok(d) = nodes
@@ -893,7 +897,8 @@ fn future_bounds(family: Family, eta: f64, se: f64, w: f64, phi: f64, level: f64
                 return nan;
             };
             let cdf = |k: i64| d.iter().map(|(d, wk)| wk * d.cdf(k)).sum::<f64>();
-            bounds(&|p| discrete_quantile(&cdf, p, mu_max.ceil() as i64, i64::MAX) as f64)
+            let start = |p: f64| d[mid].0.quantile(p).unwrap_or(1);
+            bounds(&|p| discrete_quantile(&cdf, p, start(p), i64::MAX) as f64)
         }
         Family::NegativeBinomial { .. } => {
             let Ok(d) = nodes
@@ -904,7 +909,8 @@ fn future_bounds(family: Family, eta: f64, se: f64, w: f64, phi: f64, level: f64
                 return nan;
             };
             let cdf = |k: i64| d.iter().map(|(d, wk)| wk * d.cdf(k)).sum::<f64>();
-            bounds(&|p| discrete_quantile(&cdf, p, mu_max.ceil() as i64, i64::MAX) as f64)
+            let start = |p: f64| d[mid].0.quantile(p).unwrap_or(1);
+            bounds(&|p| discrete_quantile(&cdf, p, start(p), i64::MAX) as f64)
         }
         Family::Gamma { .. } => {
             let shape = w / phi;
@@ -915,25 +921,56 @@ fn future_bounds(family: Family, eta: f64, se: f64, w: f64, phi: f64, level: f64
             else {
                 return nan;
             };
-            let cdf = |y: f64| d.iter().map(|(d, wk)| wk * d.cdf(y)).sum::<f64>();
-            bounds(&|p| continuous_quantile(&cdf, p, mu_max))
+            let at = |y: f64| {
+                d.iter().fold((0.0, 0.0), |(f, g), (d, wk)| {
+                    (f + wk * d.cdf(y), g + wk * d.density(y))
+                })
+            };
+            // The components share a shape, so their quantiles are one
+            // quantile times their means, and the mixture's lies between the
+            // smallest and the largest.
+            let unit = |p: f64| Gamma::new(shape, shape).and_then(|d| d.quantile(p));
+            let mu_min = nodes.iter().fold(f64::INFINITY, |m, &(mu, _)| m.min(mu));
+            let mu_max = nodes.iter().fold(0.0f64, |m, &(mu, _)| m.max(mu));
+            bounds(&|p| {
+                unit(p).map_or(f64::NAN, |q| {
+                    continuous_quantile(&at, p, (mu_min * q, mu_max * q), nodes[mid].0 * q)
+                })
+            })
         }
         Family::Gaussian | Family::InverseGaussian { .. } => nan,
     }
 }
 
-/// The smallest `k ≥ 0` with `cdf(k) ≥ p`, at most `max`: an upper bracket
-/// doubled from `start`, then bisection on the integers.
+/// The smallest `k ≥ 0` with `cdf(k) ≥ p`, at most `max`: a bracket grown
+/// from `start` in doubling steps, then bisection on the integers.
 fn discrete_quantile(cdf: &dyn Fn(i64) -> f64, p: f64, start: i64, max: i64) -> i64 {
     if cdf(0) >= p {
         return 0;
     }
-    let mut hi = start.clamp(1, max);
-    while hi < max && cdf(hi) < p {
-        hi = hi.saturating_mul(2).saturating_add(1).min(max);
-    }
     // cdf(lo) < p ≤ cdf(hi), or hi == max.
-    let mut lo = 0i64;
+    let (mut lo, mut hi) = (0i64, start.clamp(1, max));
+    let mut step = 1i64;
+    if cdf(hi) >= p {
+        while hi - lo > step {
+            let k = hi - step;
+            if cdf(k) < p {
+                lo = k;
+                break;
+            }
+            hi = k;
+            step = step.saturating_mul(2);
+        }
+    } else {
+        while hi < max {
+            lo = hi;
+            hi = lo.saturating_add(step).min(max);
+            if cdf(hi) >= p {
+                break;
+            }
+            step = step.saturating_mul(2);
+        }
+    }
     while hi - lo > 1 {
         let mid = lo + (hi - lo) / 2;
         if cdf(mid) >= p {
@@ -945,31 +982,39 @@ fn discrete_quantile(cdf: &dyn Fn(i64) -> f64, p: f64, start: i64, max: i64) -> 
     hi
 }
 
-/// The `y > 0` with `cdf(y) = p` for a CDF on the positive half-line: an
-/// upper bracket doubled from `start`, then bisection to 1e-12 relative, or
-/// until the bracket holds no double between its ends (a quantile below the
-/// smallest subnormal ends at 0).
-fn continuous_quantile(cdf: &dyn Fn(f64) -> f64, p: f64, start: f64) -> f64 {
-    let mut hi = if start > 0.0 { start } else { 1.0 };
-    while cdf(hi) < p {
-        hi *= 2.0;
-        if !hi.is_finite() {
-            return f64::NAN;
-        }
-    }
-    let mut lo = 0.0f64;
+/// The `y` in `[lo, hi]` with `F(y) = p`, for `at(y) = (F(y), F′(y))` on the
+/// positive half-line: Newton's method on `ln y` from `y`, and the middle of
+/// the bracket where a step leaves it, to 1e-12 relative or until the
+/// bracket holds no double between its ends.
+fn continuous_quantile(
+    at: &dyn Fn(f64) -> (f64, f64),
+    p: f64,
+    (mut lo, mut hi): (f64, f64),
+    mut y: f64,
+) -> f64 {
     while hi - lo > 1e-12 * hi {
-        let mid = 0.5 * (lo + hi);
-        if mid == lo || mid == hi {
-            break;
-        }
-        if cdf(mid) >= p {
-            hi = mid;
+        let (f, density) = at(y);
+        if f >= p {
+            hi = y;
         } else {
-            lo = mid;
+            lo = y;
         }
+        let step = (p - f) / (y * density);
+        let next = y * step.exp();
+        if (next - y).abs() <= 1e-12 * y {
+            return next;
+        }
+        y = if next > lo && next < hi {
+            next
+        } else {
+            let mid = lo + 0.5 * (hi - lo);
+            if mid == lo || mid == hi {
+                break;
+            }
+            mid
+        };
     }
-    0.5 * (lo + hi)
+    lo + 0.5 * (hi - lo)
 }
 
 #[cfg(all(test, feature = "formula"))]

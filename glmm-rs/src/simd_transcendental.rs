@@ -4,7 +4,7 @@
 //! vectorize; profiling put them at ~51% of the no-extras GLMM fit).
 //!
 //! Two primitives, on exactly the domains the fit path needs — the stable
-//! sigmoid (`glm::sigmoid_stable`) and `log1pexp` — namely `exp` (of a
+//! sigmoid (`glm::sigmoid_pair`) and `log1pexp` — namely `exp` (of a
 //! non-positive argument there, of a signed one in the probit and AGQ tiles) and
 //! `log1p` of `z ∈ (0,1]`:
 //!   - `exp` on `[−700, 700]` (clamped): Cody-Waite reduce `x = k·ln2 + r`,
@@ -20,7 +20,7 @@
 //! oracle; the `≤1 ULP` accuracy is re-asserted in-repo by the ULP guard test
 //! below (vs system libm, the same bar the scalar path meets). The composed
 //! sigmoid `p = 1/(1+z)` inherits one extra division → 2 ULP, identical to the
-//! scalar `sigmoid_stable`.
+//! scalar `sigmoid_pair`.
 //!
 //! **Not** bit-identical to libm (different polynomial and a lane-wise deviance
 //! reduction): results differ from a libm build by at most a few ULP. Determinism is within-platform per engine version; SIMD lane width
@@ -188,8 +188,10 @@ fn simd_z_mask<S: Simd, const FUSED: bool>(simd: S, eta: S::f64s) -> (S::f64s, S
 
 /// Fused `(p, w, log1pexp(η))` for the GLM IRLS / GLMM PIRLS row-pass — one
 /// `exp` and one `log1p` of the same argument shared across all three.
-/// `p = sigmoid(η)` (branchless `glm::sigmoid_stable`),
-/// `w = max(p(1-p), WEIGHT_CLAMP)`, `lp = log(1 + exp(η))` (stable in both tails).
+/// `p = sigmoid(η)` (branchless `glm::sigmoid_pair`),
+/// `w = max(p(1-p), WEIGHT_CLAMP)`, `lp = log(1 + exp(η))`, all stable in both
+/// tails: `1-p` is its own quotient, because the subtraction loses its digits
+/// as `p` nears 1.
 ///
 /// The branch mask is `η < 0`, not `η ≥ 0`, so a NaN η (false under both)
 /// takes the `η + log1p(z)` side and `lp` comes out NaN on every backend,
@@ -203,10 +205,12 @@ fn simd_fused<S: Simd, const FUSED: bool>(simd: S, eta: S::f64s) -> (S::f64s, S:
     let neg = simd.less_than_f64s(eta, simd.splat_f64s(0.0));
     let l = simd_log1p_unit::<S, FUSED>(simd, z);
     let opz = simd.add_f64s(one, z);
-    let p = simd.select_f64s(neg, simd.div_f64s(z, opz), simd.div_f64s(one, opz));
+    // `p` and `1 − p`, whichever way round.
+    let (small, large) = (simd.div_f64s(z, opz), simd.div_f64s(one, opz));
+    let p = simd.select_f64s(neg, small, large);
     let lp = simd.select_f64s(neg, l, simd.add_f64s(eta, l));
     let w = simd.max_f64s(
-        simd.mul_f64s(p, simd.sub_f64s(one, p)),
+        simd.mul_f64s(small, large),
         simd.splat_f64s(crate::glm::WEIGHT_CLAMP),
     );
     (p, w, lp)
@@ -253,12 +257,9 @@ fn scalar_fused<const FUSED: bool>(eta: f64) -> (f64, f64, f64) {
     let z = scalar_z::<FUSED>(eta);
     let lp = scalar_log1pexp_from_z::<FUSED>(z, eta);
     // `η < 0` as in `simd_fused`: a NaN η takes the `η ≥ 0` side.
-    let p = if eta < 0.0 {
-        z / (1.0 + z)
-    } else {
-        1.0 / (1.0 + z)
-    };
-    let w = (p * (1.0 - p)).max(crate::glm::WEIGHT_CLAMP);
+    let (small, large) = (z / (1.0 + z), 1.0 / (1.0 + z));
+    let p = if eta < 0.0 { small } else { large };
+    let w = (small * large).max(crate::glm::WEIGHT_CLAMP);
     (p, w, lp)
 }
 
@@ -705,7 +706,7 @@ pub(crate) const SQRT_PI: f64 = 1.772_453_850_905_516;
 /// mixed ML objective and the GLM log-likelihood): the dispersion enters
 /// through `lnΓ(1/φ)`, and `ln φ` is a coordinate of the mixed outer search,
 /// so `lnΓ` is needed to machine precision. Its derivatives, for the
-/// joint Hessian's `ln φ` row, are `dual::digamma`/`dual::trigamma`.
+/// joint Hessian's `ln φ` row, are `commonstats`' `digamma` and `dual::trigamma`.
 #[allow(clippy::excessive_precision)]
 pub(crate) fn ln_gamma(x: f64) -> f64 {
     // Lanczos g=7 coefficients (c[0] is the series constant a₀).
@@ -1126,8 +1127,15 @@ pub(crate) fn family_pass(
     {
         let lp_sum = pw_and_log1pexp_sum(eta, prob, w);
         if !z.is_empty() {
+            // A row with y = 1 and p near 1 takes (1 − p)/(p(1 − p)) as 1/p:
+            // the subtraction loses the digits of 1 − p, which `w` keeps.
             for i in 0..n {
-                z[i] = eta[i] + (y[i] - prob[i]) / w[i];
+                let (num, den) = if y[i] == 1.0 && prob[i] > 0.5 {
+                    (1.0, prob[i])
+                } else {
+                    (y[i] - prob[i], w[i])
+                };
+                z[i] = eta[i] + num / den;
             }
         }
         return (

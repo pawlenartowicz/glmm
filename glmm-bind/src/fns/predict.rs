@@ -109,6 +109,7 @@ pub(crate) fn simulate(inp: &mut Inputs) -> Result<Value, BindError> {
         &parts,
         nsim,
         seed,
+        inp.stop(),
     )
     .map_err(|e| rows.error(e))?;
     Ok(Value::Vec(draws))

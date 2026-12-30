@@ -15,9 +15,9 @@
 //!
 //! One dataset is one Philox stream,
 //! `CommonStatsRng::new_tagged(cell_seed(name), r, MC_STREAM_TAG)`, so the same
-//! `(cell, r)` gives the same table on every platform, wasm32 included: every
-//! sampler is `commonstats`' and the inverse links use `libm::exp`. Per
-//! subject, in order: the visit count `1 + bounded(M)`; the visits by a partial
+//! `(cell, r)` gives the same table on one platform; between platforms the
+//! continuous columns can differ in the last digits, since the samplers and the
+//! inverse links go through the host's math library. Per subject, in order: the visit count `1 + bounded(M)`; the visits by a partial
 //! Fisher-Yates shuffle of `0..M` with `bounded`, then sorted; `group` from
 //! `Bernoulli(0.4)`; `f3` from `bounded(3)`; `z1` (and `z2` on the slope
 //! designs) from `Normal(0, 1)`, with `b0 = τ0·z1` and
@@ -32,6 +32,7 @@
 use crate::formula::{Column, Table};
 use commonstats::dist::{Bernoulli, DiscreteSampler, Normal, Poisson, Sampler};
 use commonstats::rng::CommonStatsRng;
+use std::num::NonZeroU32;
 
 /// The stream tag of the tier's datasets; the bytes spell `MCCALIB1`, unlike
 /// every `commonstats` `STREAM_TAG_*`.
@@ -206,16 +207,16 @@ pub(crate) fn generate_with(cell: &Cell, r: u64, truth: &Truth) -> (Table, Vec<[
     let mut offsets: [Vec<f64>; 4] = Default::default();
     let mut b = Vec::with_capacity(cell.k);
     for s in 0..cell.k {
-        let visits = 1 + rng.bounded(m as u32) as usize;
+        let visits = 1 + rng.bounded(nonzero(m)) as usize;
         let mut slots: Vec<usize> = (0..m).collect();
         for j in 0..visits {
-            let pick = j + rng.bounded((m - j) as u32) as usize;
+            let pick = j + rng.bounded(nonzero(m - j)) as usize;
             slots.swap(j, pick);
         }
         slots.truncate(visits);
         slots.sort_unstable();
         let g = group_draw.sample(&mut rng) as f64;
-        let level = rng.bounded(3);
+        let level = rng.bounded(nonzero(3));
         let z1 = normal.sample(&mut rng);
         let b1 = if cell.slope {
             let z2 = normal.sample(&mut rng);
@@ -273,6 +274,11 @@ pub(crate) fn generate_with(cell: &Cell, r: u64, truth: &Truth) -> (Table, Vec<[
     (Table { columns, n }, b)
 }
 
+/// The exclusive bound of a uniform integer draw; no bound here is 0.
+fn nonzero(bound: usize) -> NonZeroU32 {
+    NonZeroU32::new(bound as u32).expect("a positive bound")
+}
+
 /// One draw of a response with linear predictor `eta`.
 fn draw(
     response: Response,
@@ -283,10 +289,10 @@ fn draw(
 ) -> f64 {
     match response {
         Response::Bern54 | Response::Bern22 | Response::Bern10 => {
-            let p = 1.0 / (1.0 + libm::exp(-eta));
+            let p = commonstats::special::logistic(eta);
             Bernoulli::new(p).expect("a probability").sample(rng) as f64
         }
-        Response::Pois165 | Response::Pois034 => Poisson::new(libm::exp(eta))
+        Response::Pois165 | Response::Pois034 => Poisson::new(eta.exp())
             .expect("a positive mean")
             .sample(rng) as f64,
         Response::Gauss => eta + sigma * normal.sample(rng),

@@ -57,7 +57,7 @@ pub(crate) fn chisq_upper_p(x: f64, df: f64) -> f64 {
 /// means on `df` degrees of freedom (R: `ptukey(q, k, df, lower.tail =
 /// FALSE)`), Tukey's adjustment of a pairwise `t` at `q = √2·|t|`. `df` may
 /// be `f64::INFINITY` (a z test); `k` outside `(1, 1e6]` gives NaN. One call
-/// is a 2-D quadrature, 2–30 ms.
+/// is 30–40 µs for `2 < k ≤ 1000`, up to 30 ms above.
 #[cfg(any(test, feature = "formula"))]
 pub(crate) fn tukey_upper_p(q: f64, k: f64, df: f64) -> f64 {
     commonstats::dist::StudentizedRange::new(k, df).map_or(f64::NAN, |d| d.sf(q))
@@ -66,7 +66,7 @@ pub(crate) fn tukey_upper_p(q: f64, k: f64, df: f64) -> f64 {
 /// The upper-tail `alpha` quantile of the studentized range of `k` means on
 /// `df` degrees of freedom (R: `qtukey(1 − alpha, k, df)`), solved on `alpha`
 /// itself. `df` may be `f64::INFINITY`; `k` outside `(1, 1e6]` gives NaN. One
-/// call is 20–80 ms.
+/// call is 0.2–0.4 ms for `2 < k ≤ 1000`, up to 80 ms above.
 #[cfg(any(test, feature = "formula"))]
 pub(crate) fn tukey_quantile(alpha: f64, k: f64, df: f64) -> f64 {
     commonstats::dist::StudentizedRange::new(k, df)

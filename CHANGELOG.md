@@ -6,8 +6,11 @@ The Python package (`glmm` on PyPI) is versioned in lockstep with the crate and 
 
 ## [0.11.0] — 2026-12-22
 
+Gaussian survey fits and fits with a nearly collinear column can change, and `simulate()` and the exact restricted likelihood-ratio test make other random draws. Every other result is the same or moves by rounding only.
+
 ### Added
 
+- Ctrl+C stops a running fit in Python (`KeyboardInterrupt`) and R (an `interrupt` condition). In Rust, set `FitOptions::stop` from another thread; the fit returns `FitError::Cancelled`.
 - `max_cores`: how many cores a fit with `nagq > 1` may use (`FitOptions::max_cores` in builds with `parallel`, `glmm.fit` / `glmm.compare` in Python, `fastglmm()` / `compare()` in R). The default in Python and R is every core the process may use, within `OMP_NUM_THREADS` (Python) or `mc.cores` and `OMP_THREAD_LIMIT` (R). A survey fit always uses one.
 - The cores allowed and used are reported: `Diagnostics::cores_used`, and `cores_allowed` and `cores_used` on the Python and R fits.
 - `formula::anova::DEFAULT_SEED` and `formula::anova::DEFAULT_NSIM`.
@@ -17,9 +20,13 @@ The Python package (`glmm` on PyPI) is versioned in lockstep with the crate and 
 
 - Breaking (Python, R): `condvar` defaults to `False` / `FALSE`. Conditional variances of the random effects (`postvar`, `condsd`, `postVar`), and `predict` SEs and future bounds given the random effects, need `condvar=True` / `condvar = TRUE`.
 - Breaking: `formula::ParseError`, `formula::Error`, `formula::ReGroupInfo`, `formula::RanefBlock` and `formula::anova::CompareOptions` are `#[non_exhaustive]`.
+- Breaking: `formula::Table` is `#[non_exhaustive]`. Build it with `Table::new(columns, n)`.
+- Breaking: `WaldSe`, `SeFor`, `SurveyScaling`, `formula::Column`, `formula::anova::SsType` and `formula::pairwise::By` are `#[non_exhaustive]`. A `match` on one needs a wildcard arm.
+- `simulate()` gives other draws for the same seed, and the p-value of an exact restricted likelihood-ratio test can move within its Monte Carlo error. `commonstats` moves to 0.5 and draws in a new way. The draws are still the same at every thread count, but between platforms they can now differ in the last digits.
 - A fit with `nagq > 1` on more than 256 rows uses several cores by default in Python and R, and in Rust's `fit` built with `parallel`. Results are the same bits on any number of cores. Pass `max_cores = 1` when your own code already runs many fits at once.
 - Python: calls into the native code release the GIL, so fits in several threads run at the same time.
 - Gaussian survey fits are faster, and stay accurate when the response is large against its residuals.
+- `predict` computes the bounds for a new observation faster: about 7 times for Gamma, 5 for Poisson, 3 for binomial and 1.7 for negative binomial.
 - A predictor with a very small spread for its size (such as `x + 1e8`) is kept next to an intercept, where lme4 and `lm` drop it.
 - The likelihood-ratio note that the larger model did not reach its optimum appears below -2e-4, not -8e-5.
 

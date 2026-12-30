@@ -1313,8 +1313,8 @@ fn table() -> glmm::formula::Table {
     };
     let (g, h) = ids();
     let k = binomial_k();
-    glmm::formula::Table {
-        columns: vec![
+    glmm::formula::Table::new(
+        vec![
             ("y".into(), Column::Numeric(gaussian_y())),
             (
                 "nk".into(),
@@ -1332,8 +1332,8 @@ fn table() -> glmm::formula::Table {
             ("g".into(), factor("g", 8, g)),
             ("h".into(), factor("h", 5, h)),
         ],
-        n: N,
-    }
+        N,
+    )
 }
 
 /// `t` with every factor recoded. `reverse`: the levels in reverse order
@@ -1366,11 +1366,12 @@ fn relabelled(t: &glmm::formula::Table, unused: bool, reverse: bool) -> glmm::fo
                     }
                     Column::Factor { levels, codes }
                 }
+                _ => unreachable!(),
             };
             (name.clone(), col)
         })
         .collect();
-    glmm::formula::Table { columns, n: t.n }
+    glmm::formula::Table::new(columns, t.n)
 }
 
 /// `v → T·v` for a 2 × 2 `T`.

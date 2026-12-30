@@ -6,7 +6,7 @@
 ///
 /// Unweighted logit and probit go through different owned kernels by
 /// design (`scalar_sigmoid_owned`/`scalar_erfc_blend` in the SIMD path vs
-/// `sigmoid_stable`/`phi_hp` here), a few ULP apart on Φ
+/// `sigmoid_pair`/`phi_hp` here), a few ULP apart on Φ
 /// (`erfc_blend_accuracy_and_head_tail_identity`). Poisson-log and Gamma-log
 /// call the identical scalar chain (`link_inv`/`variance`/`dev_resid`) in
 /// both routes, but the SIMD path's `exp` is a vector `exp` (via `pulp`) and
@@ -73,17 +73,21 @@ fn generic_default_agrees_with_simd_family_pass() {
     let ys: Vec<f64> = vec![0.0, 0.0, 1.0, 1.0, 0.0, 1.0, 1.0, 1.0];
 
     // Unweighted Bernoulli logit — fused fast path on both sides, but
-    // through different owned sigmoid/log1pexp kernels.
+    // through different owned sigmoid/log1pexp kernels. The weights are compared
+    // one by one, so that the tiny ones past η = 30 count.
     let (a, b) = run(
         Family::Binomial {
             link: BinomialLink::Logit,
         },
-        &etas,
-        &ys,
+        &[&etas[..], &[30.0, 40.0]].concat(),
+        &[&ys[..], &[1.0, 1.0]].concat(),
         false,
     );
     assert_exact(&[a.0], &[b.0], 1.0, "logit deviance");
     assert_exact(&a.3, &b.3, 1.0, "logit prob");
+    for (wa, wb) in a.4.iter().zip(&b.4) {
+        assert_exact(&[*wa], &[*wb], 1.0, "logit weight");
+    }
 
     // Probit — general branch on both sides, but `probit_cdf` binds to
     // `phi_hp` here vs `scalar_erfc_blend` in the SIMD kernel.

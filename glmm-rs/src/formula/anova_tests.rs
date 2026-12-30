@@ -553,15 +553,17 @@ fn every_note_text() -> Vec<String> {
     term.push(TermTestError::RefitNodeCount { fit: 5, refits: 1 });
     term.push(TermTestError::SurveyFit);
     term.push(TermTestError::SurveyType2);
+    term.push(TermTestError::Cancelled);
     let term_kind = |e: &TermTestError| match e {
         TermTestError::NotMarginal(_) => 0,
         TermTestError::FTable { .. } => 1,
         TermTestError::RefitNodeCount { .. } => 2,
         TermTestError::SurveyFit => 3,
         TermTestError::SurveyType2 => 4,
+        TermTestError::Cancelled => 5,
     };
     let kinds: BTreeSet<usize> = term.iter().map(term_kind).collect();
-    assert_eq!(kinds, (0..5).collect(), "one per-term refusal of each kind");
+    assert_eq!(kinds, (0..6).collect(), "one per-term refusal of each kind");
 
     let mut texts: Vec<String> = linear
         .into_iter()
@@ -2985,5 +2987,33 @@ fn likelihood_ratio_rows_of_a_delta_fit_are_refused() {
             let e = super::anova::term_tests(&m, &term_options(ss_type, TermTest::Lrt));
             assert!(matches!(e, Err(TermTestError::FTable { .. })), "{f}: {e:?}");
         }
+    }
+}
+
+/// A flag set after the fit stops the likelihood-ratio rows' refits: the
+/// table is the `Cancelled` refusal, not rows of empty fits.
+#[test]
+fn a_set_stop_flag_cancels_the_likelihood_ratio_rows() {
+    let poisson = Family::Poisson {
+        link: PoissonLink::Log,
+    };
+    let table = csv_table(
+        include_str!("../../../validation/data/simulated/glmm_poisson.csv"),
+        &["g"],
+    );
+    let lo = lower("y ~ x + (1 | g)", &table, poisson).unwrap();
+    let mut opts = FitOptions::default();
+    let fit = crate::fit(&lo.data(), lo.spec(), &opts).unwrap();
+    opts.stop = Some(std::sync::Arc::new(true.into()));
+    for ss_type in [SsType::Type3, SsType::Type2] {
+        let e = term_tests_cached(
+            &lo,
+            &opts,
+            &fit,
+            &term_options(ss_type, TermTest::Lrt),
+            &mut RefitCache::default(),
+        )
+        .unwrap_err();
+        assert_eq!(e, TermTestError::Cancelled, "{ss_type:?}");
     }
 }

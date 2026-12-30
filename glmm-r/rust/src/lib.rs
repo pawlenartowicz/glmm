@@ -5,9 +5,11 @@
 //! R package's staticlib by `glmm-r/src/rust`
 //! (`extendr_module! { mod fastglmm; use glmm_r; }`).
 
+use std::panic::{catch_unwind, AssertUnwindSafe};
+
 use extendr_api::prelude::*;
 use glmm_bind::fields::{COLUMN_MAPS, R_INDEX_FIELDS, R_INT_FIELDS};
-use glmm_bind::{BindError, Port, Record, Value};
+use glmm_bind::{panic_error, BindError, Port, Record, Value};
 
 fn bad(what: &str, why: &str) -> BindError {
     BindError::invalid_argument(format!("{what} {why}"))
@@ -171,23 +173,172 @@ fn to_r(v: Value, what: &str) -> Robj {
     }
 }
 
+/// A finished engine call, or the R condition that stopped it.
+enum Outcome {
+    Done(std::result::Result<Value, BindError>),
+    Stopped(Robj),
+}
+
+/// How long R's thread waits between two checks for an interrupt.
+#[cfg(not(target_arch = "wasm32"))]
+const POLL: std::time::Duration = std::time::Duration::from_millis(50);
+
+/// The engine call, on its own thread while R's thread checks for an
+/// interrupt or a time limit, which stops the engine.
+#[cfg(not(target_arch = "wasm32"))]
+fn run(name: &str, rec: Record) -> Outcome {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::mpsc::{channel, RecvTimeoutError};
+    use std::sync::Arc;
+
+    let stop = Arc::new(AtomicBool::new(false));
+    let mut condition = None;
+    let out = std::thread::scope(|s| {
+        let (tx, rx) = channel::<()>();
+        let flag = Arc::clone(&stop);
+        let engine = s.spawn(move || {
+            // Dropped when the call ends, also by a panic, which wakes `rx`.
+            let _done = tx;
+            glmm_bind::call_stoppable(Port::R, name, rec, Some(flag))
+        });
+        while let Err(RecvTimeoutError::Timeout) = rx.recv_timeout(POLL) {
+            if condition.is_none() {
+                condition = interrupt::pending();
+                stop.store(condition.is_some(), Ordering::Relaxed);
+            }
+        }
+        engine
+            .join()
+            .unwrap_or_else(|p| std::panic::resume_unwind(p))
+    });
+    // Also when the engine finished first: R has already given the condition
+    // up, so returning the result would lose it.
+    condition.map_or(Outcome::Done(out), Outcome::Stopped)
+}
+
+/// The engine call. These builds cannot start a thread, so nothing checks for
+/// an interrupt.
+#[cfg(target_arch = "wasm32")]
+fn run(name: &str, rec: Record) -> Outcome {
+    Outcome::Done(glmm_bind::call(Port::R, name, rec))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+mod interrupt {
+    use extendr_api::prelude::*;
+    use std::os::raw::c_void;
+
+    /// An R value as R's C API passes it.
+    type Sexp = *mut c_void;
+
+    // extendr-api does not export these functions of R's C API.
+    #[expect(unsafe_code, reason = "declares four libR functions")]
+    unsafe extern "C" {
+        /// Jumps out (longjmp) on a pending interrupt, and on an error of
+        /// R's event handling such as a time limit.
+        fn R_CheckUserInterrupt();
+        /// Runs `fun(data)`; 0 when `fun` jumped out instead of returning.
+        fn R_ToplevelExec(fun: Option<unsafe extern "C" fn(*mut c_void)>, data: *mut c_void)
+            -> i32;
+        /// `tryCatch()`: `body(bdata)`, or `handler(condition, hdata)` on a
+        /// condition of a class in `classes`.
+        fn R_tryCatch(
+            body: Option<unsafe extern "C" fn(*mut c_void) -> Sexp>,
+            bdata: *mut c_void,
+            classes: Sexp,
+            handler: Option<unsafe extern "C" fn(Sexp, *mut c_void) -> Sexp>,
+            hdata: *mut c_void,
+            finally: Option<unsafe extern "C" fn(*mut c_void)>,
+            fdata: *mut c_void,
+        ) -> Sexp;
+        fn SET_VECTOR_ELT(list: Sexp, i: isize, value: Sexp) -> Sexp;
+    }
+
+    /// The condition classes to catch, and the slot for the one caught.
+    struct Caught {
+        classes: Sexp,
+        slot: Sexp,
+    }
+
+    #[expect(unsafe_code, reason = "runs only under R_tryCatch")]
+    unsafe extern "C" fn check(classes: *mut c_void) -> Sexp {
+        unsafe { R_CheckUserInterrupt() };
+        classes
+    }
+
+    /// Puts the condition in the list `slot`, which keeps it alive.
+    #[expect(unsafe_code, reason = "called by R_tryCatch with a condition")]
+    unsafe extern "C" fn keep(condition: Sexp, slot: *mut c_void) -> Sexp {
+        unsafe { SET_VECTOR_ELT(slot, 0, condition) }
+    }
+
+    #[expect(unsafe_code, reason = "runs only under R_ToplevelExec")]
+    unsafe extern "C" fn catching(caught: *mut c_void) {
+        unsafe {
+            let c = &*caught.cast::<Caught>();
+            R_tryCatch(
+                Some(check),
+                c.classes,
+                c.classes,
+                Some(keep),
+                c.slot,
+                None,
+                std::ptr::null_mut(),
+            );
+        }
+    }
+
+    /// The interrupt or error R raised since the last check. R's thread only.
+    #[expect(
+        unsafe_code,
+        reason = "R_ToplevelExec keeps every R jump out of Rust frames"
+    )]
+    pub(super) fn pending() -> Option<Robj> {
+        let classes = Robj::from(["interrupt", "error"]);
+        let slot = List::from_values([r!(NULL)]);
+        let mut caught = unsafe {
+            Caught {
+                classes: classes.get().cast(),
+                slot: slot.get().cast(),
+            }
+        };
+        let returned =
+            unsafe { R_ToplevelExec(Some(catching), std::ptr::from_mut(&mut caught).cast()) } != 0;
+        let condition = slot.elt(0).unwrap_or_else(|_| r!(NULL));
+        if !condition.is_null() {
+            return Some(condition);
+        }
+        // A jump past R_tryCatch is another handler's restart: end the call.
+        (!returned).then(|| {
+            let e = List::from_names_and_values(["message"], ["the call was stopped"]);
+            let mut e = Robj::from(e.expect("one name for one value"));
+            let _ = e.set_class(["interrupt", "condition"]);
+            e
+        })
+    }
+}
+
 /// Run `glmm-bind`'s function `name` on the named list `inputs`. Returns
-/// `list(value)`, or `list(error, code)` for the R helper
-/// `.glmm_call()` to raise, so no R error unwinds through Rust frames.
+/// `list(value)`, or `list(error, code)` or `list(condition)` for the R
+/// helper `.glmm_call()` to raise, so no R error unwinds through Rust frames.
 ///
 /// @usage NULL
 /// @keywords internal
 #[extendr]
 fn glmm_call(name: &str, inputs: Robj) -> Robj {
-    let out = to_value(&inputs, "inputs").and_then(|v| match v {
-        Value::Record(rec) => glmm_bind::call(Port::R, name, rec),
-        Value::List(items) if items.is_empty() => glmm_bind::call(Port::R, name, Record::new()),
-        _ => Err(bad("inputs", "must be a named list")),
-    });
-    match out {
-        Ok(v) => list!(value = to_r(v, "")).into(),
-        Err(e) => list!(error = e.message, code = e.code).into(),
-    }
+    let out = catch_unwind(AssertUnwindSafe(|| {
+        let rec = match to_value(&inputs, "inputs")? {
+            Value::Record(rec) => rec,
+            Value::List(items) if items.is_empty() => Record::new(),
+            _ => return Err(bad("inputs", "must be a named list")),
+        };
+        Ok(match run(name, rec) {
+            Outcome::Done(out) => list!(value = to_r(out?, "")).into(),
+            Outcome::Stopped(condition) => list!(condition = condition).into(),
+        })
+    }))
+    .unwrap_or_else(|payload| Err(panic_error(name, payload)));
+    out.unwrap_or_else(|e| list!(error = e.message, code = e.code).into())
 }
 
 extendr_module! {

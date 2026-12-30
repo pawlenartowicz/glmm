@@ -1,0 +1,50 @@
+name: Dependencies
+
+# What a user who resolves the dependencies today gets. ci.yml builds the
+# committed lockfile; this run checks both lockfiles against the advisory
+# database, then updates to the newest allowed versions and runs the tests.
+# It commits nothing. The action pins follow ci.yml's.
+on:
+  schedule:
+    - cron: "0 4 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  latest:
+    name: advisories + newest dependencies
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: "1.100.0"
+      - name: Install cargo-deny
+        # The same version as ci.yml's lint job -- change together.
+        run: |
+          f=cargo-deny-0.22.3-x86_64-unknown-linux-musl
+          curl -sSfLO "https://github.com/EmbarkStudios/cargo-deny/releases/download/0.22.3/$f.tar.gz"
+          echo "f035cdae94653ba549241b4ef9e442b35649e9f7f5c1ee462381571763a9ff8c  $f.tar.gz" | sha256sum -c
+          tar -xzf "$f.tar.gz" -C ~/.cargo/bin --strip-components=1 "$f/cargo-deny"
+      - name: advisories (workspace lockfile)
+        run: cargo deny --locked check advisories
+      # From here every step runs whatever the ones before it gave, so an
+      # advisory does not hide a moved result.
+      - name: advisories (R package lockfile)
+        if: always()
+        run: cargo deny --locked --manifest-path glmm-r/src/rust/Cargo.toml check advisories
+      - name: update to the newest allowed versions
+        if: always()
+        run: cargo update
+      - name: test (default features)
+        if: always()
+        run: cargo test
+      - name: test (against the frozen reference fits)
+        if: always()
+        run: cargo test --features oracle-tests

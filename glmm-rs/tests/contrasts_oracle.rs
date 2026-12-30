@@ -18,8 +18,8 @@ include!("fixtures/contrasts_fixtures.rs");
 
 /// The shared fixture frame — mirrors `dat` in the R generator verbatim.
 fn dat() -> Table {
-    Table {
-        columns: vec![
+    Table::new(
+        vec![
             (
                 "y".into(),
                 Column::Numeric(vec![0.1, 1.2, -0.3, 2.0, 0.7, -1.1]),
@@ -75,14 +75,14 @@ fn dat() -> Table {
                 Column::Numeric(vec![2.5, -0.6, 0.1, 1.3, -1.8, 0.7]),
             ),
         ],
-        n: 6,
-    }
+        6,
+    )
 }
 
 /// The numeric 3-way frame — mirrors `dat3` in the R generator.
 fn dat3() -> Table {
-    Table {
-        columns: vec![
+    Table::new(
+        vec![
             (
                 "y".into(),
                 Column::Numeric(vec![0.1, 1.2, -0.3, 2.0, 0.7, -1.1]),
@@ -100,8 +100,8 @@ fn dat3() -> Table {
                 Column::Numeric(vec![2.0, 1.0, 0.0, -1.0, 0.5, 3.0]),
             ),
         ],
-        n: 6,
-    }
+        6,
+    )
 }
 
 #[test]

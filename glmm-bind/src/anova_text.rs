@@ -317,7 +317,7 @@ mod tests {
         if args.get("converged").is_none() {
             args.push("converged", Value::Bool(true));
         }
-        match term_table_text(&mut Inputs::new(args, Port::Python))? {
+        match term_table_text(&mut Inputs::new(args, Port::Python, None))? {
             Value::Record(r) => Ok(r),
             other => panic!("{other:?}"),
         }

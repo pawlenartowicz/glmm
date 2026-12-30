@@ -320,8 +320,8 @@ fn interaction_grouping_combined_with_plain_intercept() {
 fn repeated_random_column_is_refused() {
     use glmm::formula::{lower, Column, Error, Table};
     let labels = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-    let table = Table {
-        columns: vec![
+    let table = Table::new(
+        vec![
             (
                 "y".into(),
                 Column::Numeric(vec![1.0, 2.0, 0.5, 1.5, 2.5, 0.2]),
@@ -343,8 +343,8 @@ fn repeated_random_column_is_refused() {
                 Column::factor_from_labels(&labels(&["1", "1", "2", "2", "3", "3"])),
             ),
         ],
-        n: 6,
-    };
+        6,
+    );
     for (f, group, column) in [
         ("y ~ x + (1 | g) + (1 | g)", "g", "(Intercept)"),
         ("y ~ x + (x | g) + (0 + x | g)", "g", "x"),

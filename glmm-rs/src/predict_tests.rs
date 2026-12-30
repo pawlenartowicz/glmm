@@ -3,7 +3,7 @@
 //! against a dense joint inverse, and the refused inputs.
 
 use super::*;
-use crate::fit::common_tests::assert_exact_on_scale;
+use crate::fit::common_tests::{assert_exact, assert_exact_on_scale};
 use crate::formula::{self, Lowered};
 use crate::test_support::csv_table;
 use crate::{BinomialLink, Data, FitOptions, GammaLink, GroupIds, ModelSpec, PoissonLink, Re};
@@ -1191,11 +1191,72 @@ mod montecarlo {
     }
 }
 
-/// A quantile below the smallest subnormal ends the bisection: on a step CDF
+/// A quantile below the smallest subnormal ends the search: on a step CDF
 /// (0 at 0, 1 above it) the median's bracket shrinks to `[0, 5e-324]`, whose
 /// midpoint rounds to 0, and the bound is 0.
 #[test]
 fn a_quantile_below_the_subnormals_returns_zero() {
-    let step = |y: f64| if y > 0.0 { 1.0 } else { 0.0 };
-    assert_eq!(continuous_quantile(&step, 0.5, 1.0), 0.0);
+    let step = |y: f64| (if y > 0.0 { 1.0 } else { 0.0 }, 0.0);
+    assert_eq!(continuous_quantile(&step, 0.5, (0.0, 1.0), 1.0), 0.0);
+}
+
+/// The future bounds from narrow to very wide mixtures, small to large means
+/// and shapes on both sides of 1. Discrete: the bound `k` is the smallest
+/// with `F(k) ≥ p`. Gamma: `F` at the bound is `p`.
+#[test]
+fn future_bounds_invert_the_mixture_cdf() {
+    let block = GH_OFFSETS[FUTURE_NODES / 2]..GH_OFFSETS[FUTURE_NODES / 2 + 1];
+    let rule: Vec<(f64, f64)> = GH_NODES[block.clone()]
+        .iter()
+        .zip(&GH_WEIGHTS[block])
+        .map(|(&x, &w)| (x, w / PI.sqrt()))
+        .collect();
+    let poisson = Family::Poisson {
+        link: PoissonLink::Log,
+    };
+    let nb = Family::NegativeBinomial {
+        link: crate::NegBinomialLink::Log,
+    };
+    let gamma = Family::Gamma {
+        link: GammaLink::Log,
+    };
+    let (w, level) = (40.0, 0.95);
+    for family in [binomial(), poisson, nb, gamma] {
+        for eta in [-3.0, 0.4, 6.0] {
+            for se in [0.0, 0.05, 0.7, 2.0] {
+                for phi in [0.3, 5.0] {
+                    let w = if family == binomial() { w } else { 1.0 };
+                    let (lower, upper) = future_bounds(family, eta, se, w, phi, level);
+                    let cdf = |y: f64| -> f64 {
+                        rule.iter()
+                            .map(|&(x, wk)| {
+                                let mu = link_inv(family, eta + SQRT_2 * se * x);
+                                wk * match family {
+                                    Family::Binomial { .. } => {
+                                        Binomial::new(w as i64, mu).unwrap().cdf(y as i64)
+                                    }
+                                    Family::Poisson { .. } => {
+                                        Poisson::new(mu).unwrap().cdf(y as i64)
+                                    }
+                                    Family::NegativeBinomial { .. } => {
+                                        NegBinomial::from_mean_size(mu, phi).unwrap().cdf(y as i64)
+                                    }
+                                    _ => Gamma::new(1.0 / phi, 1.0 / (phi * mu)).unwrap().cdf(y),
+                                }
+                            })
+                            .sum()
+                    };
+                    for (p, y) in [(0.025, lower), (0.975, upper)] {
+                        let what = format!("{family:?} eta {eta} se {se} phi {phi} p {p}: {y}");
+                        if family == gamma {
+                            assert_exact(&[cdf(y)], &[p], 1.0, &what);
+                        } else {
+                            let k = (y * w).round();
+                            assert!(cdf(k) >= p && (k == 0.0 || cdf(k - 1.0) < p), "{what}");
+                        }
+                    }
+                }
+            }
+        }
+    }
 }

@@ -51,6 +51,7 @@ pub enum Adjust {
 /// What the comparisons are made within: each level of a factor of the
 /// fixed part, or each chosen value of a numeric variable of the fixed part.
 #[derive(Clone, Copy, Debug)]
+#[non_exhaustive]
 pub enum By<'a> {
     /// The levels of this factor.
     Levels(&'a str),
@@ -178,7 +179,7 @@ impl Pairwise {
     /// ratio's bounds are `exp` of the bounds. A row with NaN fields (an
     /// aliased cell, a fit without df) gets a NaN interval.
     ///
-    /// No refit: one Tukey quantile costs 20–80 ms, and a row whose df
+    /// No refit: one Tukey quantile costs 0.2–0.4 ms, and a row whose df
     /// repeats the previous row's reuses it, so an OLS or z result pays one
     /// and a Satterthwaite result one per row.
     ///

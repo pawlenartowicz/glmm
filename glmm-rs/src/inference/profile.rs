@@ -28,7 +28,7 @@
 use std::fmt;
 
 use super::tails::normal_quantile;
-use crate::fit::{detect_aliased, fit_keep_workspace, validate};
+use crate::fit::{check_stop, detect_aliased, fit_keep_workspace, validate, StopFlag};
 use crate::ids::dense_ids;
 use crate::lmm::profile::ProfileKernel;
 use crate::{ColumnId, Data, Design, Family, Fit, FitError, FitOptions, ModelSpec, ReTerm};
@@ -269,7 +269,7 @@ impl Fit {
             return Err(FitError::Unsupported(crate::survey::PSEUDO_LIKELIHOOD.into()).into());
         }
         weight_power_refusal(self.weight_power, self.weight_power_estimated)?;
-        profile_on(data, spec, level, which)
+        profile_on(data, spec, level, which, None)
     }
 }
 
@@ -351,6 +351,7 @@ pub(crate) fn profile_on(
     spec: &ModelSpec,
     level: f64,
     which: Option<&[ProfileParam]>,
+    stop: StopFlag,
 ) -> Result<ProfileIntervals, ProfileError> {
     if data.design.survey.is_some() {
         return Err(FitError::Unsupported(crate::survey::PSEUDO_LIKELIHOOD.into()).into());
@@ -371,6 +372,7 @@ pub(crate) fn profile_on(
         reml: Some(false),
         satterthwaite: false,
         condvar: false,
+        stop,
         ..FitOptions::default()
     };
     validate(data, spec, None, &opts)?;
@@ -506,6 +508,7 @@ pub(crate) fn profile_on(
         });
     }
 
+    check_stop(&opts.stop)?;
     Ok(ProfileIntervals {
         level,
         deviance: -2.0 * fit.loglik,

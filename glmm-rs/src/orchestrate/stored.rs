@@ -4,6 +4,8 @@
 
 use std::collections::HashMap;
 use std::num::NonZeroUsize;
+use std::sync::atomic::AtomicBool;
+use std::sync::Arc;
 
 use faer::dyn_stack::{MemBuffer, MemStack};
 use faer::linalg::svd::{svd, svd_scratch, ComputeSvdVectors};
@@ -1051,7 +1053,7 @@ impl StoredParts {
 /// values need a refit of the null model. `null_refit = false` returns
 /// `Ok(None)` there instead of refitting, so a port's `summary()` shows the
 /// values only where they cost no refit. `max_cores` is the refit's
-/// [`FitOptions::max_cores`].
+/// [`FitOptions::max_cores`] and `stop` its [`FitOptions::stop`].
 ///
 /// # Errors
 ///
@@ -1074,6 +1076,7 @@ pub fn effect_sizes(
     survey: bool,
     null_refit: bool,
     max_cores: Option<NonZeroUsize>,
+    stop: Option<Arc<AtomicBool>>,
 ) -> Result<Option<EffectSizes>, String> {
     let lowered = relower(
         formula,
@@ -1110,6 +1113,7 @@ pub fn effect_sizes(
         &lowered.data(),
         lowered.spec(),
         max_cores,
+        stop,
     ) {
         Ok(parts) => parts,
         Err(FitError::Unsupported(_)) => VarianceParts::NAN,
@@ -1157,6 +1161,7 @@ pub struct ProfileResult {
 /// random-effect SD and correlation and `sigma` (lme4's shortcut), and
 /// `"beta_"` for every coefficient. `None` is every row. The rows come in
 /// glmm's order ([`ProfileResult::names`]) whatever the order of `parm`.
+/// `stop` stops the call as [`FitOptions::stop`] stops a fit.
 ///
 /// # Errors
 ///
@@ -1179,6 +1184,7 @@ pub fn profile_intervals(
     weight_power_estimated: bool,
     level: f64,
     parm: Option<Vec<String>>,
+    stop: Option<Arc<AtomicBool>>,
 ) -> Result<ProfileResult, String> {
     weight_power_refusal(weight_power, weight_power_estimated).map_err(|e| e.to_string())?;
     let table = table_of(numeric_columns, factor_columns)?;
@@ -1192,14 +1198,19 @@ pub fn profile_intervals(
         None => None,
         Some(parm) => Some(profile_params_named(&lowered, &parm)?),
     };
-    let intervals = profile_on(&lowered.data(), lowered.spec(), level, which.as_deref()).map_err(
-        |e| match e {
-            ProfileError::BetterOptimum { param, drop } => {
-                better_optimum_message(&profile_names(&lowered, &[param])[0], drop)
-            }
-            e => e.to_string(),
-        },
-    )?;
+    let intervals = profile_on(
+        &lowered.data(),
+        lowered.spec(),
+        level,
+        which.as_deref(),
+        stop,
+    )
+    .map_err(|e| match e {
+        ProfileError::BetterOptimum { param, drop } => {
+            better_optimum_message(&profile_names(&lowered, &[param])[0], drop)
+        }
+        e => e.to_string(),
+    })?;
     let params: Vec<ProfileParam> = intervals.rows.iter().map(|r| r.param).collect();
     Ok(ProfileResult {
         names: profile_names(&lowered, &params),

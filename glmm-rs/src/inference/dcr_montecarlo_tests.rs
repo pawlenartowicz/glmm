@@ -16,8 +16,9 @@
 //!   liberal where the noise is not a power of the weights (the `floor_mid`
 //!   cells), and the comparison says so ([`crate::inference::LrNote::EstimatedWeightPower`]).
 //!
-//! `MC_R` sets the datasets per cell (default `mc_r`, 2000); at any other `R`
-//! the rates are printed and nothing is gated. `MC_THREADS` splits each
+//! `MC_R` sets the datasets per cell (default `mc_r`, 2000, and 10,000 for the
+//! LRT check, [`LRT_R`]); at any other `R` the rates are printed and nothing
+//! is gated. `MC_THREADS` splits each
 //! cell's datasets across threads (default the available parallelism; the
 //! counts do not depend on it). `MC_DCR_CELLS` (comma-separated ids) measures
 //! and gates only the cells named; the LRT mean is gated only on all 10.
@@ -45,6 +46,10 @@ const CEILING: f64 = 0.075;
 /// The per-cell ceiling of the LRT check and ceiling on the mean of its 10 cells.
 const LRT_CEILING: f64 = 0.09;
 const LRT_MEAN_CEILING: f64 = 0.07;
+/// The LRT check's datasets per cell. The highest cell's rate is about .080
+/// (200,000 datasets), 3.7 standard errors under its ceiling here; at 2000 it
+/// would be 1.7, and one set of draws in about 20 would fail.
+const LRT_R: u64 = 10_000;
 
 /// One dataset: whether `x` was rejected and the arm the defaults resolved
 /// to, or why it failed.
@@ -285,25 +290,26 @@ fn selected(cells: &'static [&'static str]) -> (Vec<&'static str>, bool) {
 }
 
 /// Measures the selected cells of `cells`, printing one line per cell, and
-/// returns them with whether the run is gated (`R = mc_r`) and whole.
+/// returns them with whether the run is gated (`R = gated_r`) and whole.
 fn run(
     gate: &str,
     cells: &'static [&'static str],
+    gated_r: u64,
     one: fn(&DcrDesign, u64) -> Outcome,
 ) -> (Vec<Measured>, bool, bool) {
-    let r_count = env_count("MC_R").unwrap_or(bands::MC_R as u64);
+    let r_count = env_count("MC_R").unwrap_or(gated_r);
     let threads = env_count("MC_THREADS")
         .unwrap_or_else(|| std::thread::available_parallelism().map_or(1, |n| n.get() as u64));
     let (chosen, all) = selected(cells);
-    let gated = r_count == bands::MC_R as u64;
+    let gated = r_count == gated_r;
     println!(
         "DCR {gate}: {} of {} cells, R={r_count}, threads={threads}{}",
         chosen.len(),
         cells.len(),
         if gated {
-            ""
+            String::new()
         } else {
-            "; not gated (the bands are built for R = mc_r = 2000)"
+            format!("; not gated (the bands are built for R = {gated_r})")
         }
     );
     let measured: Vec<Measured> = chosen
@@ -355,7 +361,7 @@ fn cell_misses(gate: &str, m: &Measured, ceiling: f64) -> Vec<String> {
 /// [`DCR_TYPE1_CELLS`].
 #[test]
 fn dcr_type1_of_x() {
-    let (measured, gated, _) = run("G11", &DCR_TYPE1_CELLS, type1_of_x);
+    let (measured, gated, _) = run("G11", &DCR_TYPE1_CELLS, bands::MC_R as u64, type1_of_x);
     if !gated {
         return;
     }
@@ -379,7 +385,7 @@ fn dcr_type1_of_x() {
 /// by ML in both models, on the 10 cells of [`DCR_LRT_CELLS`].
 #[test]
 fn dcr_lrt_null() {
-    let (measured, gated, all) = run("G13", &DCR_LRT_CELLS, lrt_null);
+    let (measured, gated, all) = run("G13", &DCR_LRT_CELLS, LRT_R, lrt_null);
     let mean = measured.iter().map(Measured::rate).sum::<f64>() / measured.len() as f64;
     println!("DCR G13 mean rate={mean:.4} ceiling={LRT_MEAN_CEILING}");
     if !gated || std::env::var_os("MC_DCR_LRT_ARM").is_some() {

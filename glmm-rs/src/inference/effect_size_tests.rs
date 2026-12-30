@@ -290,3 +290,30 @@ fn refusals() {
         refused(fit.icc(&data, spec).expect_err(what));
     }
 }
+
+/// The null refit of a Poisson fit reads the stop flag.
+#[test]
+fn a_set_stop_flag_cancels_the_null_refit() {
+    let table = csv_table(
+        include_str!("../../../validation/data/simulated/glmm_poisson.csv"),
+        &["g"],
+    );
+    let poisson = Family::Poisson {
+        link: crate::PoissonLink::Log,
+    };
+    let (lowered, fit) = fit_formula("y ~ x + (1 | g)", &table, poisson);
+    let got = super::variance_parts(
+        fit.nobs,
+        &fit.beta,
+        &fit.varcorr,
+        fit.aliased(),
+        true,
+        fit.dispersion,
+        fit.objective,
+        &lowered.data(),
+        lowered.spec(),
+        None,
+        Some(std::sync::Arc::new(true.into())),
+    );
+    assert!(matches!(got, Err(crate::FitError::Cancelled(_))));
+}

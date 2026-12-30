@@ -834,7 +834,7 @@ pub(crate) fn read_model(mut m: Inputs) -> Result<Model, BindError> {
     let design_summary = match m.value("design_summary") {
         Value::Null => None,
         Value::Record(r) => {
-            let mut d = Inputs::new(r, m.port());
+            let mut d = Inputs::new(r, m.port(), m.stop());
             Some((d.vec("counts")?, d.vec("s")?, d.vec("c")?))
         }
         Value::List(parts) if parts.len() == 3 => {

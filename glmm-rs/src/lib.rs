@@ -66,6 +66,8 @@
 #![cfg_attr(not(feature = "loop_advanced"), allow(dead_code))]
 // Every public statistical item must state its convention and cite its oracle.
 #![warn(missing_docs)]
+#![forbid(unsafe_code)]
+#![deny(non_ascii_idents)]
 
 mod consts;
 mod dual;
@@ -150,7 +152,10 @@ pub use ids::GroupIds;
 pub use inference::{Icc, R2};
 pub use predict::{predict, PredictOptions, Prediction, Scale};
 pub use simulate::Simulator;
-pub use spec::*;
+pub use spec::{
+    BinomialLink, ColumnId, Family, GammaLink, Grouping, GroupingRelation, InverseGaussianLink,
+    ModelSpec, NegBinomialLink, PoissonLink, Re, ReStructure, ReTerm, WaldSe,
+};
 pub use survey::{SurveyInfo, SurveyScaling};
 
 #[cfg(feature = "loop_advanced")]
@@ -174,3 +179,22 @@ mod test_support;
 #[cfg(all(test, feature = "alloc-tests"))]
 #[global_allocator]
 static ALLOC: dhat::Alloc = dhat::Alloc;
+
+// Callers fit on several threads. A field that is not `Send + Sync` would take
+// that away without an error here, so it is pinned.
+const _: () = {
+    const fn send_sync<T: Send + Sync>() {}
+    send_sync::<Fit>();
+    send_sync::<FitOptions>();
+    send_sync::<FitError>();
+    send_sync::<Data<'static>>();
+    send_sync::<GroupIds>();
+    send_sync::<ModelSpec>();
+    send_sync::<StartValues>();
+    send_sync::<Simulator>();
+    #[cfg(feature = "formula")]
+    {
+        send_sync::<formula::Table>();
+        send_sync::<formula::Model>();
+    }
+};

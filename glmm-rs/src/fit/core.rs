@@ -1824,6 +1824,13 @@ pub fn fit_on_hinted<'a>(
         unchanged => unchanged,
     };
 
+    // Set on every call, so a reused workspace never keeps an earlier flag.
+    match &mut *kind {
+        FitKind::Lmm { ws } => ws.stop.clone_from(&opts.stop),
+        FitKind::Glmm { ws } => ws.stop.clone_from(&opts.stop),
+        FitKind::GlmmNb { ws } => ws.stop.clone_from(&opts.stop),
+        FitKind::Ols { .. } | FitKind::Glm { .. } | FitKind::GlmNb => {}
+    }
     // The Gaussian mixed fit runs its retries here, while `units` is still
     // mutable: the rescale retry moves the weight scale `s` it holds.
     let mut lmm_fit = match &mut *kind {
@@ -1971,6 +1978,7 @@ pub fn fit_on_hinted<'a>(
         units,
     );
     view.glm_dispersion = glm_dispersion;
+    super::check_stop(&opts.stop)?;
     Ok(view)
 }
 

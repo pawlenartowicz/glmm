@@ -2,6 +2,8 @@
 //! argument (or `record.field`) in every error.
 
 use std::collections::HashMap;
+use std::sync::atomic::AtomicBool;
+use std::sync::Arc;
 
 use crate::coerce;
 use crate::error::BindError;
@@ -21,6 +23,8 @@ pub(crate) struct Inputs {
     ctx: String,
     /// The calling port; a nested record keeps its parent's.
     port: Port,
+    /// The call's stop flag, `glmm::FitOptions::stop`; as `port`.
+    stop: Option<Arc<AtomicBool>>,
 }
 
 // `read!(req, opt, T, f)` makes both readers; `read!(req name, ..)` or
@@ -50,16 +54,21 @@ macro_rules! read {
 }
 
 impl Inputs {
-    pub(crate) fn new(rec: Record, port: Port) -> Self {
+    pub(crate) fn new(rec: Record, port: Port, stop: Option<Arc<AtomicBool>>) -> Self {
         Self {
             rec,
             ctx: String::new(),
             port,
+            stop,
         }
     }
 
     pub(crate) fn port(&self) -> Port {
         self.port
+    }
+
+    pub(crate) fn stop(&self) -> Option<Arc<AtomicBool>> {
+        self.stop.clone()
     }
 
     fn bad(&self, name: &str, why: &str) -> BindError {
@@ -105,11 +114,13 @@ impl Inputs {
                 rec: Record::new(),
                 ctx: format!("{}{name}.", self.ctx),
                 port: self.port,
+                stop: self.stop.clone(),
             })),
             Value::Record(rec) => Ok(Some(Inputs {
                 rec,
                 ctx: format!("{}{name}.", self.ctx),
                 port: self.port,
+                stop: self.stop.clone(),
             })),
             other => Err(self.bad(
                 name,

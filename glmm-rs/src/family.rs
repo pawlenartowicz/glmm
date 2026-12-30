@@ -196,7 +196,7 @@ pub(crate) fn link_inv<T: Scalar>(family: Family, eta: T) -> T {
         Family::Gaussian => eta,
         Family::Binomial {
             link: BinomialLink::Logit,
-        } => eta.sigmoid(),
+        } => eta.sigmoid_pair().0,
         Family::Binomial {
             link: BinomialLink::Probit,
         } => eta.probit_cdf().clamp_f64(PROB_EPS, 1.0 - PROB_EPS),
@@ -233,8 +233,8 @@ pub(crate) fn mu_eta<T: Scalar>(family: Family, eta: T) -> T {
         Family::Binomial {
             link: BinomialLink::Logit,
         } => {
-            let mu = eta.sigmoid();
-            mu * (T::ONE - mu)
+            let (mu, nu) = eta.sigmoid_pair();
+            mu * nu
         }
         Family::Binomial {
             link: BinomialLink::Probit,
@@ -277,7 +277,7 @@ pub(crate) fn mu_eta<T: Scalar>(family: Family, eta: T) -> T {
 /// read at the unbounded μ, never at the `PROB_EPS`-bounded value [`link_inv`]
 /// stores for probit and cloglog. Applies [`clamp_eta`] at the top exactly as
 /// [`mu_eta`] does, so the two agree row for row. Per link, with
-/// `σ = η.sigmoid()` and `φ = mu_eta` the probit pdf:
+/// `σ = η.sigmoid_pair().0` and `φ = mu_eta` the probit pdf:
 ///
 /// - Gaussian identity: `μ'' = 0`.
 /// - Binomial logit: `μ' = σ(1−σ)`, `g = 1 − 2σ`, `μ'' = σ(1−σ)(1−2σ)`.
@@ -296,7 +296,7 @@ pub(crate) fn mu_eta_eta<T: Scalar>(family: Family, eta: T) -> T {
         Family::Binomial {
             link: BinomialLink::Logit,
         } => {
-            let mu = eta.sigmoid();
+            let (mu, _) = eta.sigmoid_pair();
             dm * (T::ONE - T::from_f64(2.0) * mu)
         }
         Family::Binomial {
@@ -568,7 +568,7 @@ fn tail_row<T: Scalar>(family: Family, nb_theta: f64, y: f64, eta: T, mu: T) -> 
         Family::Binomial {
             link: BinomialLink::Logit,
         } => {
-            let (a, b) = ((-eta).sigmoid(), eta.sigmoid());
+            let (b, a) = eta.sigmoid_pair();
             let ab = a * b;
             let d = a - b;
             binom(a, -ab, -(ab * d), b, ab, ab * d, d)
@@ -1133,13 +1133,11 @@ pub(crate) fn gamma_ml_dispersion(dev: f64, weights: Option<&[f64]>, n: usize) -
 /// `(ln a − ψ₀(a), 1/a − ψ₁(a))`. Above `a = 20` the two differences cancel to
 /// a small fraction of `ln a`, so they come from the asymptotic series
 /// (Abramowitz & Stegun 6.3.18, 6.4.12) instead, truncated where the next term
-/// is about 2e-16 relative at `a = 20` and smaller above. Separate from
-/// `dual::digamma`'s series on purpose (switch point 20, not 14): this one
-/// needs the form free of cancellation.
+/// is about 2e-16 relative at `a = 20` and smaller above.
 fn ln_minus_digamma(a: f64) -> (f64, f64) {
     if a < 20.0 {
         return (
-            a.ln() - crate::dual::digamma(a),
+            a.ln() - commonstats::special::digamma(a),
             1.0 / a - crate::dual::trigamma(a),
         );
     }

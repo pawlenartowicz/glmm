@@ -58,6 +58,7 @@
 //! search.
 
 use super::GradObjective;
+use crate::fit::{stopped, StopFlag};
 
 /// Relative floor of the `Fdelta` stop, in units of `ε·|f|`: two deviances
 /// that differ by fewer ulps than this are not a measured decrease.
@@ -385,6 +386,10 @@ fn all_finite(v: &[f64]) -> bool {
 /// `structural` coordinates are held at exactly zero, as in
 /// [`bobyqa_minimize`](super::bobyqa_minimize): the search, `st` and `h0` are
 /// over the others, and on return `x` holds the endpoint with zeros there.
+///
+/// Once `stop` is set the search ends before its next value call, as
+/// `NonFinite` at the start and as `LineSearch` later: not converged, so the
+/// caller goes to BOBYQA, which ends at once too.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn bfgs_minimize(
     obj: &mut impl GradObjective,
@@ -395,18 +400,20 @@ pub(crate) fn bfgs_minimize(
     st: &mut BfgsState,
     h0: Option<&[f64]>,
     structural: &[usize],
+    stop: &StopFlag,
 ) -> BfgsOutcome {
     if structural.is_empty() {
-        return bfgs_run(obj, x, lo, hi, cfg, st, h0);
+        return bfgs_run(obj, x, lo, hi, cfg, st, h0, stop);
     }
     let mut m = super::Masked::new(obj, structural, x.len());
     let (mut xf, lo, hi) = (m.gather(x), m.gather(lo), m.gather(hi));
-    let out = bfgs_run(&mut m, &mut xf, &lo, &hi, cfg, st, h0);
+    let out = bfgs_run(&mut m, &mut xf, &lo, &hi, cfg, st, h0, stop);
     m.scatter(&xf, x);
     out
 }
 
 #[allow(clippy::needless_range_loop)] // dense small-matrix loops index several arrays
+#[allow(clippy::too_many_arguments)]
 fn bfgs_run(
     obj: &mut impl GradObjective,
     x: &mut [f64],
@@ -415,6 +422,7 @@ fn bfgs_run(
     cfg: &BfgsConfig,
     st: &mut BfgsState,
     h0: Option<&[f64]>,
+    stop: &StopFlag,
 ) -> BfgsOutcome {
     let n = x.len();
     debug_assert!(lo.len() == n && hi.len() == n);
@@ -436,6 +444,11 @@ fn bfgs_run(
     };
     for i in 0..n {
         x[i] = x[i].clamp(lo[i], hi[i]);
+    }
+    if stopped(stop) {
+        out.n_val = 0;
+        out.stop = BfgsStop::NonFinite;
+        return out;
     }
     let mut fk = match obj.value(x, 0.0) {
         Some(v) if v.is_finite() => v,
@@ -523,6 +536,11 @@ fn bfgs_run(
                     t = x[i] + alpha * st.d[i] * (1.0 - ZERO_LANDING_SHORT);
                 }
                 st.xt[i] = t.clamp(lo[i], hi[i]);
+            }
+            // A return, not a `break`: leaving the trial loop restarts the search.
+            if stopped(stop) {
+                out.stop = BfgsStop::LineSearch;
+                return out;
             }
             out.n_val += 1;
             if let Some(ft) = obj.value(&st.xt, 0.0).filter(|v| v.is_finite()) {

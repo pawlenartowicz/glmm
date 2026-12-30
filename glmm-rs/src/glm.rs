@@ -184,7 +184,7 @@ pub const SEPARATION_STEP: f64 = 0.01;
 /// Floor on the stored per-row IRLS weight `W_i = p_i (1-p_i)`, keeping it
 /// strictly positive. This keeps the logit fast path's working response
 /// `z = η + (y − p)/w` and the GLM's `X'WX` finite on a row where `p(1 − p)`
-/// rounds to 0. The GLMM kernels never divide by `w`.
+/// falls below it, past |η| ≈ 690. The GLMM kernels never divide by `w`.
 pub const WEIGHT_CLAMP: f64 = 1e-300;
 
 /// Borrowed view into the workspace `irls_*` scratch produced by `glm_irls_fit`.
@@ -313,20 +313,20 @@ pub struct GlmScratch<'w> {
 // Numerically stable helpers
 // ---------------------------------------------------------------------------
 
-/// Numerically stable sigmoid: branches on the sign of `eta` so `exp` never
-/// overflows and the ratio avoids cancellation. The logit IRLS and PIRLS rows
-/// compute `p` in the vectorized `simd_transcendental` kernels
-/// (`pw_and_log1pexp_sum`, ≤2 ULP of this form); this libm form is the `f64`
-/// and dual-number `sigmoid` of the generic `Scalar` paths and the tests'
-/// reference.
+/// `(p, 1 − p)` with `p = 1/(1 + e^{−η})`, both to full relative precision:
+/// `exp` takes `−|η|`, so it never overflows, and `1 − p` is its own quotient,
+/// because the subtraction loses its digits as `p` nears 1. The logit IRLS and
+/// PIRLS rows compute `p` in the vectorized `simd_transcendental` kernels
+/// (`pw_and_log1pexp_sum`, ≤2 ULP of this form); this libm form serves the
+/// generic `Scalar` paths, `f64` and dual, and the AGQ gradient's logit row.
 #[inline]
-pub(crate) fn sigmoid_stable(eta: f64) -> f64 {
+pub(crate) fn sigmoid_pair(eta: f64) -> (f64, f64) {
+    let z = (-eta.abs()).exp();
+    let (large, small) = (1.0 / (1.0 + z), z / (1.0 + z));
     if eta >= 0.0 {
-        let z = (-eta).exp();
-        1.0 / (1.0 + z)
+        (large, small)
     } else {
-        let z = eta.exp();
-        z / (1.0 + z)
+        (small, large)
     }
 }
 

@@ -1,8 +1,9 @@
 """The class bands. A test picks its band by the kind of comparison, never by a
 measured gap. Values mirror glmm-rs/src/fit/common_tests.rs,
 glmm-rs/tests/oracle_support/class.rs, glmm-r/tests/testthat/helper-bands.R and
-validation/grid/tol.R; change together. Each constant's reason is in
-common_tests.rs."""
+validation/grid/tol.R; change together (the test
+every_copy_of_the_class_bands_equals_tol_r in glmm-rs/tests/grid_reference.rs
+checks the values). Each constant's reason is in common_tests.rs."""
 
 import numpy as np
 import pytest

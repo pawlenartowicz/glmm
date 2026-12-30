@@ -10,7 +10,7 @@ use std::num::NonZeroUsize;
 use faer::MatRef;
 
 use super::Objective;
-use crate::fit::vech_quad_into;
+use crate::fit::{vech_quad_into, StopFlag};
 use crate::ids::dense_ids;
 use crate::lmm::slope_value;
 use crate::predict::reported_columns;
@@ -180,6 +180,7 @@ impl Fit {
             data,
             spec,
             None,
+            None,
         )
     }
 }
@@ -207,7 +208,7 @@ pub(crate) fn survey_icc_refusal(spec: &ModelSpec) -> Option<&'static str> {
 /// `spec`, that [`Fit::r2`] and [`Fit::icc`] report the ratios of. The other
 /// arguments are the fit's fields of the same names, so a port can pass the
 /// ones it stored, and `max_cores`, the null refit's
-/// [`FitOptions::max_cores`].
+/// [`FitOptions::max_cores`], and `stop`, its [`FitOptions::stop`].
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn variance_parts(
     nobs: usize,
@@ -220,6 +221,7 @@ pub(crate) fn variance_parts(
     data: &Data<'_>,
     spec: &ModelSpec,
     max_cores: Option<NonZeroUsize>,
+    stop: StopFlag,
 ) -> Result<VarianceParts, FitError> {
     if spec.re.is_none() {
         return Err(FitError::Unsupported(
@@ -269,6 +271,7 @@ pub(crate) fn variance_parts(
     let opts = FitOptions {
         nagq,
         max_cores,
+        stop,
         se_for: SeFor::Only(vec![]),
         ..FitOptions::default()
     };

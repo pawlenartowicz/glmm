@@ -1,7 +1,9 @@
 [build-system]
-# Floor is 1.9, not 1.7: `license = "LGPL-3.0-or-later"` below is a PEP 639 SPDX
-# expression, which older maturin emits as an invalid `License:` field.
-requires = ["maturin>=1.9,<2.0"]
+# Two floors. 1.9: `license = "LGPL-3.0-or-later"` below is a PEP 639 SPDX
+# expression, which older maturin emits as an invalid `License:` field. 1.9.4:
+# from there on maturin tells pyo3 itself that it builds an extension module, so
+# `[tool.maturin]` needs no `pyo3/extension-module` feature.
+requires = ["maturin>=1.9.4,<2.0"]
 build-backend = "maturin"
 
 [project]
@@ -35,7 +37,6 @@ test = ["pytest"]
 manifest-path = "Cargo.toml"
 module-name = "glmm._native"
 python-source = "."
-features = ["pyo3/extension-module"]
 
 [tool.ruff]
 line-length = 100

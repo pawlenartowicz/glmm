@@ -367,6 +367,7 @@ pub enum InverseGaussianLink {
 
 /// GLMM fixed-effect Wald-SE denominator.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum WaldSe {
     /// Hessian of the joint (θ, β) Laplace deviance — the lme4
     /// `use.hessian = TRUE`-matching default. Computed exactly wherever an

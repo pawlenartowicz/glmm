@@ -22,8 +22,8 @@ cargo add glmm
 use glmm::formula::{fit, Column, Table};
 use glmm::{BinomialLink, Family, FitOptions};
 
-let table = Table {
-    columns: vec![
+let table = Table::new(
+    vec![
         ("y".into(), Column::Numeric(y)),
         ("passed".into(), Column::Numeric(passed)),
         ("x1".into(), Column::Numeric(x1)),
@@ -32,7 +32,7 @@ let table = Table {
         ("school".into(), Column::factor_from_labels(&school)),
     ],
     n,
-};
+);
 
 let opts = FitOptions::default();
 
@@ -120,6 +120,14 @@ Points worth knowing at this layer:
   `fit.diagnostics().cores_used` says how many cores the fit used. Inside your
   own rayon loop over many fits, `None` shares that loop's pool, so no extra
   threads start. Every other fit runs on one core.
+- **Stopping a fit.** Give the options a flag and set it from another thread;
+  the fit then returns `FitError::Cancelled` after the step it is in:
+
+  ```rust
+  let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+  opts.stop = Some(stop.clone());
+  // in another thread: stop.store(true, std::sync::atomic::Ordering::Relaxed);
+  ```
 - **The envelope.** The dense ("NoZ") solver has capacity limits:
   `re.slopes.len() + 1 <= 8` (primary width) and up to 6 extra groupings
   (`glmm::limits::{MAX_PRIMARY_Q, MAX_EXTRA_GROUPINGS}`).
@@ -397,14 +405,14 @@ by default) does the lowering:
 use glmm::formula::{lower, Column, Table};
 use glmm::{Family, FitOptions};
 
-let table = Table {
-    columns: vec![
+let table = Table::new(
+    vec![
         ("y".into(), Column::Numeric(y_values)),
         ("x1".into(), Column::Numeric(x1_values)),
         ("group".into(), Column::factor_from_labels(&group_labels)),
     ],
     n,
-};
+);
 
 let lo = lower("y ~ x1 + (1 | group)", &table, Family::Gaussian)?;
 let fit = glmm::fit(&lo.data(), lo.spec(), &FitOptions::default())?;

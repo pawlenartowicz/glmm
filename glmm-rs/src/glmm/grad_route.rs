@@ -340,6 +340,7 @@ pub(super) fn gradient_route<'a>(
         x,
         cluster_ids,
         structural,
+        stop,
         family,
         nagq,
         nb_theta,
@@ -565,6 +566,7 @@ pub(super) fn gradient_route<'a>(
             .filter(|h| h.dim() == m_search)
             .map(|h| h.inv_hessian()),
         structural,
+        stop,
     );
     *grad_hint_ready = bo.n_grad >= 2;
     let mut n_val = bo.n_val;
@@ -656,6 +658,7 @@ pub(super) fn gradient_route<'a>(
             &upper[..total_dim],
             structural,
             search_div,
+            stop,
         );
         let ok = matches!(out.status, Status::Converged | Status::MaxFunReached)
             && pol_best.is_finite()

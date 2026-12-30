@@ -376,9 +376,9 @@ pub(crate) fn null_draws(design: &RlrtDesign, cfg: &RlrtConfig) -> Vec<(f64, usi
     let tail = (design.tail_df > 0)
         .then(|| ChiSquared::new(design.tail_df as f64).expect("a positive df is valid"));
     // No draw needs a guard against `D = 0` (a NaN profile): every `χ²₁` is
-    // positive, as `Normal::sample` maps a 32-bit uniform word `w` to
-    // `norm_quantile((w + 0.5)/2³²)`, never at 1/2, and the two words nearest
-    // 1/2 give `|z| = 2.9e-10`, so `z² ≥ 8.5e-20`; a design has
+    // positive, as the ziggurat behind `Normal::sample` scales a uniform that
+    // is never 0 (an odd multiple of 2⁻⁵³), so `|z| ≥ 2.4e-17` and
+    // `z² ≥ 5.7e-34`; a design has
     // `k ≥ 1` (or, with `k = 0`, a positive `tail_df`), so `D_i > 0`.
     let mut chi1 = vec![0.0; design.mu.len()];
     (0..cfg.nsim as u64)

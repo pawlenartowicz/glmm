@@ -207,8 +207,8 @@ fn table() -> Table {
         a.push(format!("a{}", i % 2));
         b.push(format!("b{}", i % 3));
     }
-    Table {
-        columns: vec![
+    Table::new(
+        vec![
             ("y".into(), Column::Numeric(y)),
             ("x".into(), Column::Numeric(x)),
             ("z".into(), Column::Numeric(z)),
@@ -217,7 +217,7 @@ fn table() -> Table {
             ("b".into(), Column::factor_from_labels(&b)),
         ],
         n,
-    }
+    )
 }
 
 /// A Gaussian fit of `formula` with `reml`.
@@ -473,10 +473,7 @@ fn csv_table(csv: &str, factors: &[&str]) -> Table {
             (name.clone(), column)
         })
         .collect();
-    Table {
-        columns,
-        n: rows.len(),
-    }
+    Table::new(columns, rows.len())
 }
 
 fn sleepstudy() -> Table {
@@ -634,15 +631,15 @@ fn identical_groups() -> Table {
             g.push(format!("g{group}"));
         }
     }
-    Table {
-        columns: vec![
+    Table::new(
+        vec![
             ("yb".into(), Column::Numeric(yb)),
             ("yc".into(), Column::Numeric(yc)),
             ("x".into(), Column::Numeric(x)),
             ("g".into(), Column::factor_from_labels(&g)),
         ],
-        n: 60,
-    }
+        60,
+    )
 }
 
 /// Every grouping's `q × q` covariance, declaration order.

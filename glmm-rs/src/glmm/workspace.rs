@@ -923,6 +923,8 @@ pub(crate) struct FitData<'a> {
     pub offset: Option<&'a [f64]>,
     pub n: usize,
     pub p: usize,
+    /// The fit's stop flag; the derivative passes read it once per chunk.
+    pub stop: &'a crate::fit::StopFlag,
 }
 
 /// All GLMM solver scratch — allocated once per (spec, max_n) shape.
@@ -1268,6 +1270,8 @@ pub struct GlmmWorkspace {
     /// every layout but `GlmmLayout::Packed`, and on a packed fit until its
     /// first derivative request.
     pub(crate) packed_asm: Option<Box<super::assembled::PackedGradientBufs>>,
+    /// [`crate::FitOptions::stop`] of the fit in progress.
+    pub(crate) stop: crate::fit::StopFlag,
 }
 
 impl GlmmWorkspace {
@@ -1769,6 +1773,7 @@ impl GlmmWorkspace {
             dual_scratch: None,
             hyper_scratch: None,
             packed_asm: None,
+            stop: None,
         }
     }
 }

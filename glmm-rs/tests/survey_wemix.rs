@@ -36,14 +36,14 @@ fn check(cell: &str, csv: &str, family: Family, nagq: u8, lnl: f64, beta: [f64; 
     let rows: Vec<Vec<&str>> = lines.map(|l| l.split(',').collect()).collect();
     let num = |j: usize| -> Vec<f64> { rows.iter().map(|r| r[j].parse().unwrap()).collect() };
     let labels: Vec<String> = rows.iter().map(|r| r[2].to_string()).collect();
-    let table = Table {
-        n: rows.len(),
-        columns: vec![
+    let table = Table::new(
+        vec![
             ("y".into(), Column::Numeric(num(0))),
             ("x".into(), Column::Numeric(num(1))),
             ("g".into(), Column::factor_from_labels(&labels)),
         ],
-    };
+        rows.len(),
+    );
     let mut lo = lower("y ~ x + (1 | g)", &table, family).unwrap();
     lo.survey = Some(vec![num(3), num(4)]);
     let mut opts = FitOptions::default();

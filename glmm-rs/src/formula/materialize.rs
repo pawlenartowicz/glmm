@@ -103,10 +103,7 @@ pub struct ReGroupInfo {
 /// use glmm::formula::{lower, Column, Lowered, Table};
 /// use glmm::Family;
 ///
-/// let table = Table {
-///     columns: vec![("y".into(), Column::Numeric(vec![0.5, 1.5]))],
-///     n: 2,
-/// };
+/// let table = Table::new(vec![("y".into(), Column::Numeric(vec![0.5, 1.5]))], 2);
 /// let lo = lower("y ~ 1", &table, Family::Gaussian).unwrap();
 /// let _copy = Lowered { ..lo };
 /// ```
@@ -284,13 +281,13 @@ pub(crate) struct RdxCross {
 /// use glmm::formula::{lower, Column, Table};
 /// use glmm::Family;
 ///
-/// let data = Table {
-///     columns: vec![
+/// let data = Table::new(
+///     vec![
 ///         ("y".into(), Column::Numeric(vec![1.0, 2.0, 3.0])),
 ///         ("x".into(), Column::Numeric(vec![0.5, 1.0, 1.5])),
 ///     ],
-///     n: 3,
-/// };
+///     3,
+/// );
 /// let result = lower("y ~ x", &data, Family::Gaussian);
 /// assert!(result.is_ok());
 /// let lo = result.unwrap();

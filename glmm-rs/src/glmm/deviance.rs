@@ -301,6 +301,7 @@ pub(crate) fn laplace_deviance(
         offset,
         n,
         p,
+        stop: _,
     } = *data;
     let wx = &mut *sc.wx;
     let pirls = &mut *sc.pirls;
@@ -653,6 +654,7 @@ pub(crate) fn laplace_deviance_ws(
         beta_prof,
         exact_prof,
         pirls_exhausted,
+        stop,
         ..
     } = ws;
     // Read-only design view `laplace_deviance` takes below — see [`FitData`].
@@ -670,6 +672,7 @@ pub(crate) fn laplace_deviance_ws(
         offset,
         n,
         p: *p,
+        stop,
     };
     let mut sc = EvalScratch {
         wx,

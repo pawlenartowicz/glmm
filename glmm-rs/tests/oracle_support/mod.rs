@@ -957,10 +957,7 @@ pub fn lower_on_entry(
         columns.push((spec.response.clone(), Column::Numeric(y)));
         weights = Some(n);
     }
-    let table = Table {
-        columns,
-        n: rows.len(),
-    };
+    let table = Table::new(columns, rows.len());
     let mut lo = lower(&glmm_formula(formula), &table, family)?;
     lo.weights = weights;
     Ok(lo)
@@ -1184,10 +1181,7 @@ pub fn refit_with(
         columns.push((name.clone(), col));
     }
 
-    let table = Table {
-        n: rows.len(),
-        columns,
-    };
+    let table = Table::new(columns, rows.len());
     let formula = format!("{} ~ {}", spec.response, spec.rhs);
     // The design is NOT asserted equal to `coef_names` here: where the fit is
     // rank deficient the oracle's list is the shorter one (see `align_coefs`).

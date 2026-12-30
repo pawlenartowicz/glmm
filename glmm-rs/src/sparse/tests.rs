@@ -2594,21 +2594,22 @@ fn fit_sparse_gamma_hessian_is_pinned() {
 /// (`sim_sparse_gamma`'s `se_hessian` −27%, `sim_sparse_nb`'s −61%).
 #[test]
 fn fit_sparse_binomial_bigsd_hessian_is_pinned() {
-    // Frozen on the anchor with glmm 0.10.0.
+    // Re-pinned on the anchor on 2026-12-27 with glmm 0.11.0, the logit weight
+    // p(1 − p) taken without the subtraction (deviance equal to 1e-12).
     // The packed-row layout's joint Hessian is the exact assembled one, not
     // the central stencil at `SPARSE_FD_STEP_REL`; on this large-θ̂ cell the
     // stencil is at its worst (`src/sparse/fd_margin.rs`'s header).
-    const REF_SE_HESSIAN: [f64; 3] = [0.49102949811327656, 0.06080868297249837, 0.1216523990741223];
+    const REF_SE_HESSIAN: [f64; 3] = [0.4910294949264785, 0.06080867791748892, 0.1216523909052603];
     // Eight q=1 blocks, glmm order [g1 | c1..c7].
     const REF_STDDEV_SE: [f64; 8] = [
-        0.2572897551179541,
-        0.14371660089122704,
-        0.12949761804317528,
-        0.10753936740594194,
-        0.09861819759897554,
-        0.12648273150268302,
-        0.14015014268074133,
-        0.18715880474199886,
+        0.2572895195444062,
+        0.14371688227972865,
+        0.12949762026787776,
+        0.10753932925729803,
+        0.09861817374597281,
+        0.12648281861283436,
+        0.14015001427643906,
+        0.18715895690606496,
     ];
 
     let (x, y, n, p, model, ids) = sparse_binomial_bigsd_design();

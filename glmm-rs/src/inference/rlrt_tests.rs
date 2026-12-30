@@ -690,16 +690,16 @@ fn determinism() {
     let pinned = null_draws(&d, &config(1000, seed));
     let sum: f64 = rlrt_null(&d, &config(1000, seed)).draws_pos.iter().sum();
     eprintln!("pins: first three {:?}, sum {sum:?}", &pinned[..3]);
-    // Pinned 2026-10-12 on pawel (x86_64), commonstats 0.2.2 and rand_philox
-    // 0.2.1 (Cargo.lock). The third draw is an exact zero of the null.
-    let first = [0.9322514488828157, 0.5595149104770827, 0.0];
+    // Pinned 2026-12-27 on pawel (x86_64), commonstats 0.5.0 and rand_philox
+    // 0.3.2 (Cargo.lock).
+    let first = [0.6856975874759512, 0.6323879942410002, 0.32614497272531295];
     let got: Vec<f64> = pinned[..3].iter().map(|&(t, _)| t).collect();
     assert_exact(&got, &first, 1.0, "T_1, T_2, T_3");
-    // Pinned 2026-10-12 on pawel (x86_64), commonstats 0.2.2 and rand_philox
-    // 0.2.1 (Cargo.lock).
+    let zero = pinned.iter().position(|&(t, _)| t == 0.0);
+    assert_eq!(zero, Some(4), "the first exact zero of the null");
     assert_exact(
         &[sum],
-        &[411.7842766035683],
+        &[415.7338795400466],
         1.0,
         "the sorted positive draws' sum",
     );

@@ -91,7 +91,7 @@ parallel = ["dep:rayon"]
 [dependencies]
 # Validation-stable numerics depend on these crates; `Cargo.lock` holds the
 # validated versions, and moving any of them in the lockfile re-runs validation.
-bobyqa = "0.4"     # `Bobyqa::minimize_with_radius` (the radius-tied stage-1 tolerance), `Config::prima_parity`
+bobyqa = "0.4.1"   # `Bobyqa::try_minimize_with_radius` (the radius-tied stage-1 tolerance, a stop from the objective), `Config::prima_parity`
 pulp = "0.22.2"
 # Defaults off: only `sparse-linalg` is used, and cargo would force faer's
 # `rayon`, `rand` and `npy` on every crate that depends on this one.
@@ -101,17 +101,14 @@ faer = { version = "0.24", default-features = false, features = ["std", "sparse-
 regex = { version = "1", optional = true }
 # p-value tails (`dist`) and the Philox stream (always compiled, through
 # `rand_philox`): they feed validated p-values and pinned Monte Carlo values.
-# Caret on purpose, floor 0.4.1; a release that moves those values gets the
+# Caret on purpose, floor 0.5.0; a release that moves those values gets the
 # values re-pinned (not the crate version), with a provenance line naming both
-# crate versions, never absorbed by widening a band. `bit-parity` keeps its
-# float math on `libm` even if a dependent turns on commonstats' `std`, so the
-# pins hold on every target. Unconditional; its MSRV (1.85) matches this crate's floor.
-commonstats = { version = "0.4.1", default-features = false, features = ["dist", "bit-parity"] }
-# The draws of `Simulator` (and the Monte Carlo tier's inverse links):
-# `libm::exp` gives the same last bit on every platform, where `f64::exp`
-# follows the platform's libm. Adds no package: `commonstats` already brings
-# `libm` into the lockfile.
-libm = "0.2.16"
+# crate versions, never absorbed by widening a band. Default features on (`std`):
+# float math goes through the host's math library, so a draw or a p-value can
+# differ in the last digits between platforms. A build that needs the same bits
+# everywhere turns on commonstats' `bit-parity` itself. Unconditional; its MSRV
+# (1.85) matches this crate's floor.
+commonstats = { version = "0.5", features = ["dist"] }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 rayon = { version = "1", optional = true }

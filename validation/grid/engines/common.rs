@@ -64,7 +64,7 @@ pub fn build_table(header: &[String], rows: &[Vec<String>], factors: &[String]) 
             (name.replace('.', "_"), col)
         })
         .collect();
-    Table { columns, n }
+    Table::new(columns, n)
 }
 
 /// NaN/Inf → JSON null (serde_json cannot serialize non-finite floats, and a

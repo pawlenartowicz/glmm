@@ -852,6 +852,7 @@ fn entry_columns(
             Column::Factor { levels, codes } => {
                 factors.insert(name, (levels, codes));
             }
+            _ => unreachable!(),
         }
     }
     let Some((succ, total, rhs)) = oracle_support::aggregated_response(r_formula) else {
@@ -1922,7 +1923,7 @@ mod conditioning {
             .into_iter()
             .map(|(name, col)| match col {
                 Column::Numeric(v) => (name, v),
-                Column::Factor { .. } => panic!("{}: column {name} is not numeric", e.name),
+                _ => panic!("{}: column {name} is not numeric", e.name),
             })
             .collect()
     }

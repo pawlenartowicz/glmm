@@ -22,9 +22,11 @@ load_golden <- function(name) {
 }
 
 # The class bands of validation/grid/tol.R and glmm-rs/src/fit/common_tests.rs;
-# change together. beta is read in units of glmm's own SE; a log-likelihood
-# against the reference is one-sided in deviance units: worse by more than the
-# deviance band fails, better passes up to TOL_DEV_BIG.
+# change together (every_copy_of_the_class_bands_equals_tol_r in
+# glmm-rs/tests/grid_reference.rs checks the values). beta is read in units of
+# glmm's own SE; a log-likelihood against the reference is one-sided in deviance
+# units: worse by more than the deviance band fails, better passes up to
+# TOL_DEV_BIG.
 TOL_SE_FRAC <- 0.01
 TOL_SE_REL <- 1e-3
 TOL_SE_HESSIAN_REL <- 1e-3

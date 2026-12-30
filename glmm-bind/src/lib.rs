@@ -32,5 +32,5 @@ mod value;
 
 pub use error::BindError;
 pub use port::Port;
-pub use registry::{call, registry, DefaultValue, FnSpec, Param};
+pub use registry::{call, call_stoppable, panic_error, registry, DefaultValue, FnSpec, Param};
 pub use value::{Record, Value};

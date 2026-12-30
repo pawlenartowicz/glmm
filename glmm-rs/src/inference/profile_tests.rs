@@ -7,8 +7,8 @@
 //! or whose `|ζ|` falls is undetermined.
 
 use super::profile::{
-    bound, path, ProfileError, ProfileInterval, ProfileIntervals, ProfileNote, ProfileParam,
-    Toward, ZETA_TOL,
+    bound, path, profile_on, ProfileError, ProfileInterval, ProfileIntervals, ProfileNote,
+    ProfileParam, Toward, ZETA_TOL,
 };
 use crate::fit::common_tests::{
     assert_abs, assert_exact, assert_exact_on_scale, assert_within_se_own, lcg, nested_slope_case,
@@ -964,4 +964,35 @@ fn a_slope_sd_interval_does_not_depend_on_centering() {
         out.rows[0]
     };
     assert_same_interval(&row(&case(false)), &row(&case(true)));
+}
+
+/// Both a flag set before the ML fit and one set during the held searches end
+/// the profile as `Cancelled`. Not on wasm, which starts no thread.
+#[cfg(not(target_family = "wasm"))]
+#[test]
+fn a_set_stop_flag_cancels_the_profile() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+
+    let case = sleepstudy_ml();
+    let run = |stop| profile_on(&case.data(), &case.model, 0.95, None, stop);
+    let cancelled =
+        |r: Result<_, ProfileError>| matches!(r, Err(ProfileError::Fit(FitError::Cancelled(_))));
+    assert!(cancelled(run(Some(Arc::new(AtomicBool::new(true))))));
+
+    let start = std::time::Instant::now();
+    run(None).unwrap();
+    let took = start.elapsed();
+    for i in 1..10 {
+        let flag = Arc::new(AtomicBool::new(false));
+        let set = Arc::clone(&flag);
+        let got = std::thread::scope(|s| {
+            s.spawn(move || {
+                std::thread::sleep(took * i / 10);
+                set.store(true, Ordering::Relaxed);
+            });
+            run(Some(flag))
+        });
+        assert!(got.is_ok() || cancelled(got), "stopped at {i}/10");
+    }
 }

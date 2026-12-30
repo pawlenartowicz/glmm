@@ -178,6 +178,7 @@ fn predict_and_simulate_on_stored_parts_match_the_kernel() {
             &parts,
             3,
             7,
+            None,
         )
         .unwrap();
         assert_eq!(draws.len(), 3 * lo.n, "{formula}");
@@ -412,7 +413,8 @@ fn predict_lowers_a_new_table_as_the_formula_door_does() {
             false,
             &parts,
             nsim,
-            1
+            1,
+            None
         )
         .unwrap_err()
         .contains("nsim must be a whole number from 1 to"));

@@ -191,25 +191,10 @@ pub(crate) fn deviance_residual_sum(inp: &mut Inputs) -> Result<Value, BindError
 
 /// Min, quartiles and max as R's `quantile()` (type 7) gives them; all NaN
 /// when a value is NaN, as numpy's `quantile` gives them.
-fn five_numbers(mut r: Vec<f64>) -> Vec<f64> {
-    if r.iter().any(|v| v.is_nan()) {
-        return vec![f64::NAN; 5];
-    }
-    r.sort_by(f64::total_cmp);
-    let last = (r.len() - 1) as f64;
+fn five_numbers(r: &[f64]) -> Vec<f64> {
     [0.0, 0.25, 0.5, 0.75, 1.0]
         .iter()
-        .map(|q| {
-            let index = last * q;
-            let lo = index.floor();
-            let (a, b) = (r[lo as usize], r[index.ceil() as usize]);
-            let h = index - lo;
-            if h > 0.0 && a != b {
-                (1.0 - h) * a + h * b
-            } else {
-                a
-            }
-        })
+        .map(|&q| commonstats::quantile(r, q).unwrap_or(f64::NAN))
         .collect()
 }
 
@@ -428,7 +413,7 @@ pub(crate) fn summary(inp: &mut Inputs) -> Result<Value, BindError> {
                 if z.is_infinite() {
                     f64::NAN
                 } else {
-                    libm::erfc(z.abs() / SQRT_2)
+                    commonstats::special::erfc(z.abs() / SQRT_2)
                 }
             })
             .collect()
@@ -538,7 +523,7 @@ pub(crate) fn summary(inp: &mut Inputs) -> Result<Value, BindError> {
         (Some(y), Some(fitted))
             if fitted.len() == y.len() && !fitted.iter().any(|v| v.is_nan()) =>
         {
-            Value::Vec(five_numbers(pearson(
+            Value::Vec(five_numbers(&pearson(
                 &family,
                 &y,
                 &fitted,

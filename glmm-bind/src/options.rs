@@ -81,6 +81,7 @@ pub(crate) fn fit_options(
     options.weight_power = inp.opt_weight_power("weight_power")?;
     options.se_type = inp.opt_se_type("se_type")?;
     options.max_cores = NonZeroUsize::new(max_cores(inp)?);
+    options.stop = inp.stop();
     Ok(FitArgs {
         family,
         link,

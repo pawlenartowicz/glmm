@@ -25,6 +25,10 @@ fn fd_eval(
     extra_ids: &[Vec<u32>],
     n: usize,
 ) -> f64 {
+    // A non-finite value ends every pass built on these evaluations.
+    if crate::fit::stopped(&ws.stop) {
+        return f64::NAN;
+    }
     let m = ws.fd.fd_saved.len();
     ws.params[..m].copy_from_slice(&ws.fd.fd_saved[..m]);
     for (&c, &d) in coords.iter().zip(deltas) {
@@ -113,7 +117,8 @@ fn agq_gradient_difference_hessian(
             ws.params[..m].copy_from_slice(&ws.fd.fd_saved[..m]);
             ws.params[g] += sgn * step;
             let gd = gd.as_deref_mut();
-            if !super::agq_gradient::mode_gradient(ws, xd, y, cluster_ids, n, gd, out)
+            if crate::fit::stopped(&ws.stop)
+                || !super::agq_gradient::mode_gradient(ws, xd, y, cluster_ids, n, gd, out)
                 || !out.iter().all(|v| v.is_finite())
             {
                 ok = false;
@@ -132,6 +137,10 @@ fn agq_gradient_difference_hessian(
     ws.fd.pirls_tol_override = saved_tol;
     if gd.is_some() {
         ws.agq_gd = gd;
+    }
+    // Not `Unsupported`, which starts the heavier hyper-dual pass.
+    if crate::fit::stopped(&ws.stop) {
+        return DerivStatus::NotConverged;
     }
     if !ok || !f0.is_finite() {
         return DerivStatus::Unsupported;

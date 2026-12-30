@@ -2649,6 +2649,7 @@ fn fit_lmm_negative_diagonal_exit_is_sign_fixed_without_moving_the_deviance() {
         None,
         &mut counters,
         &mut 0,
+        &None,
     );
     assert!(matches!(out.status, Status::Converged), "{:?}", out.status);
     assert!(!fell_back);
@@ -2793,6 +2794,7 @@ fn fit_lmm_pin_rebuild_folds_the_raw_endpoint() {
         None,
         &mut counters,
         &mut 0,
+        &None,
     );
     assert!(matches!(out.status, Status::Converged), "{:?}", out.status);
     assert!(!fell_back);
@@ -3425,6 +3427,7 @@ fn ml_bfgs_route_matches_the_bobyqa_route() {
                 None,
                 &mut counters,
                 &mut 0,
+                &None,
             );
             assert_eq!(report.is_some(), armed, "q={q}: the route");
             assert!(

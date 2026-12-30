@@ -479,6 +479,7 @@ impl<'a> ProfileKernel<'a> {
             lower,
             upper,
             &[k],
+            &ws.stop,
         );
         ws.solver_warm = slot;
         for ((s, &ui), &c) in start.iter_mut().zip(u.iter()).zip(unit.iter()) {
@@ -514,6 +515,7 @@ impl<'a> ProfileKernel<'a> {
             theta_lower,
             theta_upper,
             structural,
+            &ws.stop,
         );
         ws.solver_warm = slot;
         (out.f, out.status == Status::Converged && out.f.is_finite())

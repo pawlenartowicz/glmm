@@ -2,6 +2,8 @@
 
 use std::any::Any;
 use std::panic::{self, AssertUnwindSafe};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 
 use crate::error::BindError;
 use crate::fns;
@@ -350,14 +352,31 @@ pub fn registry() -> &'static [FnSpec] {
 /// optional argument takes its default, and a panic anywhere below comes
 /// back as an `internal` error.
 pub fn call(port: Port, name: &str, inputs: Record) -> Result<Value, BindError> {
+    call_stoppable(port, name, inputs, None)
+}
+
+/// [`call`] that ends early once another thread sets `stop`: the engine reads
+/// the flag as `glmm::FitOptions::stop`, and a call whose flag is set by its
+/// end is a `cancelled` error, whatever the function returned.
+pub fn call_stoppable(
+    port: Port,
+    name: &str,
+    inputs: Record,
+    stop: Option<Arc<AtomicBool>>,
+) -> Result<Value, BindError> {
     let spec = REGISTRY
         .iter()
         .find(|s| s.name == name)
         .ok_or_else(|| BindError::invalid_argument(format!("unknown function '{name}'")))?;
-    call_spec(port, spec, inputs)
+    call_spec(port, spec, inputs, stop)
 }
 
-fn call_spec(port: Port, spec: &FnSpec, mut inputs: Record) -> Result<Value, BindError> {
+fn call_spec(
+    port: Port,
+    spec: &FnSpec,
+    mut inputs: Record,
+    stop: Option<Arc<AtomicBool>>,
+) -> Result<Value, BindError> {
     let keys: Vec<&str> = inputs.keys().collect();
     for (i, key) in keys.iter().enumerate() {
         if !spec.params.iter().any(|p| p.name == *key) {
@@ -385,25 +404,27 @@ fn call_spec(port: Port, spec: &FnSpec, mut inputs: Record) -> Result<Value, Bin
             inputs.set(p.name, Value::Null);
         }
     }
-    let mut inp = Inputs::new(inputs, port);
-    match panic::catch_unwind(AssertUnwindSafe(|| (spec.run)(&mut inp))) {
-        Ok(r) => r,
-        Err(payload) => Err(BindError::internal(format!(
-            "panic in {}: {}",
-            spec.name,
-            panic_message(payload.as_ref())
-        ))),
+    let mut inp = Inputs::new(inputs, port, stop.clone());
+    let out = panic::catch_unwind(AssertUnwindSafe(|| (spec.run)(&mut inp)))
+        .unwrap_or_else(|payload| Err(panic_error(spec.name, payload)));
+    if stop.is_some_and(|s| s.load(Ordering::Relaxed)) {
+        let message = out.map_or_else(|e| e.message, |_| "the call was stopped".to_owned());
+        return Err(BindError::new("cancelled", message));
     }
+    out
 }
 
-fn panic_message(payload: &(dyn Any + Send)) -> String {
-    if let Some(s) = payload.downcast_ref::<&str>() {
-        (*s).to_owned()
+/// The `internal` error of a panic caught in `what`.
+#[must_use]
+pub fn panic_error(what: &str, payload: Box<dyn Any + Send>) -> BindError {
+    let message = if let Some(s) = payload.downcast_ref::<&str>() {
+        s
     } else if let Some(s) = payload.downcast_ref::<String>() {
-        s.clone()
+        s
     } else {
-        "non-string panic payload".to_owned()
-    }
+        "non-string panic payload"
+    };
+    BindError::internal(format!("panic in {what}: {message}"))
 }
 
 #[cfg(test)]
@@ -421,7 +442,7 @@ mod tests {
             params: &[],
             run: boom,
         };
-        let e = call_spec(Port::Python, &spec, Record::new()).unwrap_err();
+        let e = call_spec(Port::Python, &spec, Record::new(), None).unwrap_err();
         assert_eq!(e.code, "internal");
         assert!(e.message.contains("kaboom"), "{}", e.message);
     }

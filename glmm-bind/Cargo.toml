@@ -9,8 +9,9 @@ description = "Language-neutral half of the glmm ports: one call() entry point, 
 
 [dependencies]
 glmm = { path = "../glmm-rs", features = ["orchestrate", "parallel"] }
-# erfc of the summary's Wald z p-values; adds no package (the engine uses it).
-libm = "0.2.16"
+# Quartiles of the summary's residuals and erfc of its Wald z p-values; adds no
+# package (the engine uses it).
+commonstats = "0.5"
 
 [dev-dependencies]
 # Only to see in `tests/no_global_pool.rs` whether its global pool was built.

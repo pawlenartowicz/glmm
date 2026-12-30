@@ -1,7 +1,7 @@
 use super::bfgs::{bfgs_minimize, BfgsConfig, BfgsState, BfgsStop};
 use super::{bobyqa_minimize, GradObjective, Objective};
 use crate::fit::common_tests::{assert_abs, assert_exact};
-use bobyqa::{Bobyqa, Config};
+use bobyqa::{Bobyqa, Config, Status};
 
 /// A closure pair as a [`GradObjective`]: the gradient is recomputed at the
 /// last value point, which is what a state-reading objective returns.
@@ -69,6 +69,7 @@ fn bfgs_solves_a_quadratic_and_certifies() {
         &mut st,
         None,
         &[],
+        &None,
     );
     // The search stops once a decrease falls below the LMM floor 1e-9, and a
     // superlinear search leaves less than its last decrease; so x lies within
@@ -99,6 +100,7 @@ fn bfgs_projects_a_start_outside_the_box() {
         &mut BfgsState::default(),
         None,
         &[],
+        &None,
     );
     assert_eq!((x[0], out.f), (1.0, 16.0), "{out:?}");
 }
@@ -123,6 +125,7 @@ fn bfgs_fdelta_floor_is_finer_on_the_glmm_route() {
             &mut BfgsState::default(),
             None,
             &[],
+            &None,
         );
         (out.stop, out.f)
     };
@@ -193,6 +196,7 @@ fn bfgs_start_curvature_seeds_one_coordinate() {
             &mut BfgsState::default(),
             h0,
             &[],
+            &None,
         );
         (x, out, obj.asked.get(), obj.points)
     };
@@ -239,6 +243,7 @@ fn bfgs_start_curvature_rescales_each_unseeded_run_alone() {
         &mut BfgsState::default(),
         None,
         &[],
+        &None,
     );
     assert_exact(
         &obj.points[1],
@@ -281,6 +286,7 @@ fn bfgs_skips_the_first_update_on_a_concave_unseeded_step() {
         &mut BfgsState::default(),
         None,
         &[],
+        &None,
     );
     assert_eq!(obj.points[1], vec![0.5, 0.5], "first trial");
     assert_eq!(obj.points[2], vec![1.0, 0.5], "second trial");
@@ -312,6 +318,7 @@ fn bfgs_reaches_the_rosenbrock_minimum() {
         &mut st,
         None,
         &[],
+        &None,
     );
     // f* = 0. The search stops once a decrease falls below the LMM floor
     // 1e-9, and a superlinear search leaves less than its last decrease; so
@@ -355,6 +362,7 @@ fn bfgs_inverse_hessian_stays_bitwise_symmetric() {
         &mut st,
         None,
         &[],
+        &None,
     );
     assert_eq!(out.stop, BfgsStop::MaxIter, "{out:?}");
     let h = st.inv_hessian();
@@ -391,6 +399,7 @@ fn bfgs_stops_on_an_active_bound() {
         &mut st,
         None,
         &[],
+        &None,
     );
     assert_eq!(x, [1.0, -1.0], "{out:?}");
     assert_eq!(out.stop, BfgsStop::Pgrad);
@@ -448,6 +457,7 @@ fn bfgs_asks_for_the_gradient_only_at_the_last_finite_value() {
         &mut st,
         None,
         &[],
+        &None,
     );
     assert!(out.n_grad >= 2, "{out:?}");
     let last_g = obj.calls.iter().rev().find(|c| c.0 == 'g').unwrap();
@@ -481,6 +491,7 @@ fn bfgs_state_reuse_is_bit_identical() {
             st,
             None,
             &[],
+            &None,
         );
         (x, out.f, out.n_val, out.n_grad)
     };
@@ -505,6 +516,7 @@ fn bfgs_reports_a_non_finite_start() {
         &mut BfgsState::default(),
         None,
         &[],
+        &None,
     );
     assert_eq!(out.stop, BfgsStop::NonFinite);
     assert!(!out.certified(&x, &[]));
@@ -536,7 +548,15 @@ fn bobyqa_wrapper_matches_minimize_bit_for_bit() {
     };
     let mut x = [1.0, 1.0];
     let mut solver = Bobyqa::new(2, cfg).unwrap();
-    let out = bobyqa_minimize(&mut solver, &mut obj, &mut x, &[-3.0; 2], &[3.0; 2], &[]);
+    let out = bobyqa_minimize(
+        &mut solver,
+        &mut obj,
+        &mut x,
+        &[-3.0; 2],
+        &[3.0; 2],
+        &[],
+        &None,
+    );
     assert_eq!(x.map(f64::to_bits), x_ref.map(f64::to_bits));
     assert_eq!(out.f.to_bits(), ref_out.f.to_bits());
     assert_eq!(out.n_eval, ref_out.n_eval);
@@ -570,6 +590,7 @@ fn bfgs_with_the_exact_inverse_hessian_steps_to_the_optimum() {
         &mut BfgsState::default(),
         Some(h.inv_hessian()),
         &[],
+        &None,
     );
     assert_exact(&x, &[1.0, -3.0], 1.0, "endpoint");
     assert!(out.iters <= 2, "{out:?}");
@@ -595,6 +616,7 @@ fn bfgs_does_not_land_on_an_exact_zero_of_an_even_objective() {
             &mut BfgsState::default(),
             None,
             &[],
+            &None,
         );
         // The search stops once a decrease falls below the GLMM floor 1e-10,
         // and a superlinear search leaves less than its last decrease; so |x|
@@ -626,6 +648,7 @@ fn bfgs_restarts_from_the_start_matrix_after_a_failed_line_search() {
         &mut BfgsState::default(),
         Some(&[1e12]),
         &[],
+        &None,
     );
     assert_eq!(out.stop, BfgsStop::Pgrad, "{out:?}");
     // The restart's unit-curvature step lands on the minimum and stops on
@@ -654,6 +677,7 @@ fn bfgs_restart_that_cannot_move_is_not_a_noise_floor_stop() {
         &mut BfgsState::default(),
         Some(&[1.0, 0.0, 0.0, 1e12]),
         &[],
+        &None,
     );
     assert_eq!(out.stop, BfgsStop::LineSearch, "{out:?}");
 }
@@ -731,6 +755,7 @@ fn masked_search_matches_the_reduced_problem() {
         &lo_red,
         &hi_red,
         &[],
+        &None,
     );
     let mut x = [0.3, 0.7, -0.2];
     let out = bobyqa_minimize(
@@ -740,6 +765,7 @@ fn masked_search_matches_the_reduced_problem() {
         &lo,
         &hi,
         &[1],
+        &None,
     );
     assert_eq!(x[1].to_bits(), 0.0f64.to_bits(), "BOBYQA: {x:?}");
     assert_eq!([x[0], x[2]].map(f64::to_bits), z.map(f64::to_bits));
@@ -756,6 +782,7 @@ fn masked_search_matches_the_reduced_problem() {
         &mut BfgsState::default(),
         None,
         &[],
+        &None,
     );
     let mut x = [0.3, 0.7, -0.2];
     let out = bfgs_minimize(
@@ -767,6 +794,7 @@ fn masked_search_matches_the_reduced_problem() {
         &mut BfgsState::default(),
         None,
         &[1],
+        &None,
     );
     assert_eq!(x[1].to_bits(), 0.0f64.to_bits(), "BFGS: {x:?}");
     assert_eq!([x[0], x[2]].map(f64::to_bits), z.map(f64::to_bits));
@@ -776,4 +804,65 @@ fn masked_search_matches_the_reduced_problem() {
         (red.n_val, red.n_grad, red.stop)
     );
     assert!(out.converged(), "{out:?}");
+}
+
+/// An objective that sets the stop flag at its evaluation `k` is not evaluated
+/// again, and the search does not report convergence.
+#[test]
+fn a_set_flag_ends_both_searches_before_the_next_evaluation() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+
+    for k in [1, 2, 7] {
+        let mut calls = 0;
+        let flag = Arc::new(AtomicBool::new(false));
+        let stop = Some(Arc::clone(&flag));
+        // Rosenbrock: both searches take more than 7 evaluations.
+        let mut f = |x: &[f64]| {
+            calls += 1;
+            if calls == k {
+                flag.store(true, Ordering::Relaxed);
+            }
+            (1.0 - x[0]).powi(2) + 100.0 * (x[1] - x[0] * x[0]).powi(2)
+        };
+        let g = |x: &[f64], g: &mut [f64]| {
+            g[0] = -2.0 * (1.0 - x[0]) - 400.0 * x[0] * (x[1] - x[0] * x[0]);
+            g[1] = 200.0 * (x[1] - x[0] * x[0]);
+        };
+        let (lo, hi) = ([-3.0; 2], [3.0; 2]);
+        let out = bobyqa_minimize(
+            &mut Bobyqa::new(2, Config::new(2)).unwrap(),
+            &mut closed(&mut f, g),
+            &mut [-1.2, 1.0],
+            &lo,
+            &hi,
+            &[],
+            &stop,
+        );
+        assert_eq!((out.f, out.status), (f64::INFINITY, Status::MaxFunReached));
+        assert_eq!(calls, k, "BOBYQA");
+
+        flag.store(false, Ordering::Relaxed);
+        calls = 0;
+        let mut f = |x: &[f64]| {
+            calls += 1;
+            if calls == k {
+                flag.store(true, Ordering::Relaxed);
+            }
+            (1.0 - x[0]).powi(2) + 100.0 * (x[1] - x[0] * x[0]).powi(2)
+        };
+        let out = bfgs_minimize(
+            &mut closed(&mut f, g),
+            &mut [-1.2, 1.0],
+            &lo,
+            &hi,
+            &BfgsConfig::LMM,
+            &mut BfgsState::default(),
+            None,
+            &[],
+            &stop,
+        );
+        assert_eq!(out.stop, BfgsStop::LineSearch);
+        assert_eq!(calls, k, "BFGS");
+    }
 }

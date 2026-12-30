@@ -1139,7 +1139,7 @@ fn gamma_ml_dispersion_solves_the_shape_equation() {
     for &c in &[1e-8_f64, 1e-4, 0.05, 0.4418, 1.0, 5.0, 40.0] {
         let phi = gamma_ml_dispersion(2.0 * c * n as f64, None, n);
         let a = 1.0 / phi;
-        let resid = a.ln() - crate::dual::digamma(a) - c;
+        let resid = a.ln() - commonstats::special::digamma(a) - c;
         // ACCURACY, not a class band: the root solve's own error bound. L =
         // max(1, |ln a|): the 4ε·L stop in ln a times the slope ≤ 2c, 4εc
         // from 1/φ, digamma's 1e-14·(L + c) and ε·L: at most 2e-14·(1 + c)·L.
@@ -1184,7 +1184,7 @@ fn gamma_ml_dispersion_weighted_solves_the_per_row_equation() {
             .iter()
             .map(|&wi| {
                 let ai = wi / phi;
-                wi * (ai.ln() - crate::dual::digamma(ai))
+                wi * (ai.ln() - commonstats::special::digamma(ai))
             })
             .sum::<f64>()
             - dev / 2.0;

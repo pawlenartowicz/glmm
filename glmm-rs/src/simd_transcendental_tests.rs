@@ -10,13 +10,15 @@ fn ulp(a: f64, b: f64) -> i128 {
     };
     (o(a) - o(b)).abs()
 }
-fn libm_fused(eta: f64) -> (f64, f64) {
+/// `(p, p(1 − p), log1pexp)`. The weight is `z/(1 + z)²`, `z = e^{−|η|}`, the
+/// same on both sides of 0; `1.0 - p` would lose its digits as `p` nears 1.
+fn libm_fused(eta: f64) -> (f64, f64, f64) {
+    let z = (-eta.abs()).exp();
+    let w = z / (1.0 + z) / (1.0 + z);
     if eta >= 0.0 {
-        let z = (-eta).exp();
-        (1.0 / (1.0 + z), eta + z.ln_1p())
+        (1.0 / (1.0 + z), w, eta + z.ln_1p())
     } else {
-        let z = eta.exp();
-        (z / (1.0 + z), z.ln_1p())
+        (z / (1.0 + z), w, z.ln_1p())
     }
 }
 
@@ -41,7 +43,7 @@ fn simd_kernel_within_1ulp_of_libm() {
     let (mut pmax, mut lpmax, mut wmax) = (0i128, 0i128, 0i128);
     for &e in &eta {
         let (p, w, lp) = scalar_fused::<{ FUSED_DEFAULT }>(e);
-        let (libp, liblp) = libm_fused(e);
+        let (libp, libw, liblp) = libm_fused(e);
         pmax = pmax.max(ulp(p, libp));
         lpmax = lpmax.max(ulp(lp, liblp));
         assert!(w >= crate::glm::WEIGHT_CLAMP && w.is_finite());
@@ -53,8 +55,7 @@ fn simd_kernel_within_1ulp_of_libm() {
         // 6 ULP against wasm32's libm (η ≈ 1.68, where the kernel and libm
         // p sit 1 ULP either side of the true value). Each target is pinned
         // at its own measurement + 1.
-        let w_ref = (libp * (1.0 - libp)).max(crate::glm::WEIGHT_CLAMP);
-        wmax = wmax.max(ulp(w, w_ref));
+        wmax = wmax.max(ulp(w, libw.max(crate::glm::WEIGHT_CLAMP)));
     }
     assert!(pmax <= 2, "sigmoid p drifted {pmax} ULP from libm");
     assert!(lpmax <= 2, "log1pexp drifted {lpmax} ULP from libm");
@@ -72,7 +73,7 @@ fn simd_kernel_within_1ulp_of_libm() {
     let mut p_simd_max = 0i128;
     let mut ref_sum = 0.0;
     for i in 0..n {
-        let (libp, liblp) = libm_fused(eta[i]);
+        let (libp, _, liblp) = libm_fused(eta[i]);
         p_simd_max = p_simd_max.max(ulp(p[i], libp));
         ref_sum += liblp;
     }
@@ -99,7 +100,7 @@ fn unfused_kernel_within_3ulp_of_libm() {
     let (mut pmax, mut lpmax, mut wmax) = (0i128, 0i128, 0i128);
     for &e in &eta {
         let (p, w, lp) = scalar_fused::<false>(e);
-        let (libp, liblp) = libm_fused(e);
+        let (libp, libw, liblp) = libm_fused(e);
         pmax = pmax.max(ulp(p, libp));
         lpmax = lpmax.max(ulp(lp, liblp));
         assert!(w >= crate::glm::WEIGHT_CLAMP && w.is_finite());
@@ -108,8 +109,7 @@ fn unfused_kernel_within_3ulp_of_libm() {
         // amplifies whatever ULP gap the unfused `p` already carries (up to
         // 3 ULP here) at interior η, well away from either tail. Measured
         // 29 ULP; pinned at measured+1.
-        let w_ref = (libp * (1.0 - libp)).max(crate::glm::WEIGHT_CLAMP);
-        wmax = wmax.max(ulp(w, w_ref));
+        wmax = wmax.max(ulp(w, libw.max(crate::glm::WEIGHT_CLAMP)));
     }
     assert!(pmax <= 3, "unfused sigmoid p drifted {pmax} ULP from libm");
     assert!(lpmax <= 3, "unfused log1pexp drifted {lpmax} ULP from libm");
@@ -129,7 +129,7 @@ fn unfused_kernel_within_3ulp_of_libm() {
     let mut ref_sum = 0.0;
     let mut p_simd_max = 0i128;
     for i in 0..n {
-        let (libp, liblp) = libm_fused(eta[i]);
+        let (libp, _, liblp) = libm_fused(eta[i]);
         p_simd_max = p_simd_max.max(ulp(p[i], libp));
         ref_sum += liblp;
     }
@@ -934,6 +934,53 @@ fn log1pexp_fill_matches_scalar_log1pexp() {
             assert!(got.is_nan(), "NaN η gave {got}");
         } else {
             assert_eq!(got.to_bits(), scalar_log1pexp(e).to_bits(), "η = {e}");
+        }
+    }
+}
+
+/// The logit working response `z = η + (y − p)/(p(1 − p))` far out on the side
+/// `y` predicts, on both routes: the quotient is `±(1 + e^{−|η|})` there, and
+/// `1 − p` by subtraction has lost its digits (past η ≈ 37 all of them, which
+/// left z = η).
+#[test]
+fn unweighted_logit_working_response_is_accurate_in_both_tails() {
+    use crate::fit::common_tests::assert_exact;
+    let family = Family::Binomial {
+        link: BinomialLink::Logit,
+    };
+    let eta0 = [
+        2.0, 20.0, 30.0, 36.0, 40.0, 100.0, 600.0, -2.0, -20.0, -30.0, -36.0, -40.0, -100.0, -600.0,
+    ];
+    let y = eta0.map(|e| f64::from(e > 0.0));
+    let want = eta0.map(|e: f64| e + e.signum() * (1.0 + (-e.abs()).exp()));
+    let yeta = eta0.iter().zip(&y).map(|(e, y)| e * y).sum();
+    for route in ["simd", "generic"] {
+        let mut eta = eta0;
+        let (mut p, mut w, mut z) = ([0.0; 14], [0.0; 14], [0.0; 14]);
+        let (eta, p, w, z) = (&mut eta[..], &mut p[..], &mut w[..], &mut z[..]);
+        if route == "simd" {
+            family_pass(family, f64::NAN, eta, &y, &[], false, yeta, p, w, z);
+        } else {
+            crate::scalar::generic_family_pass(
+                family,
+                f64::NAN,
+                eta,
+                &y,
+                &[],
+                false,
+                yeta,
+                p,
+                w,
+                z,
+            );
+        }
+        for i in 0..eta0.len() {
+            assert_exact(
+                &[z[i]],
+                &[want[i]],
+                1.0,
+                &format!("{route} z at {}", eta0[i]),
+            );
         }
     }
 }

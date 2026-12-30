@@ -84,7 +84,9 @@ use crate::inference::{
     DenDf, LinearKind, LinearNote, LinearTest, LrNote, LrTest, Objective, Reference,
 };
 use crate::spec::{remap_slopes, set_term_slopes};
-use crate::{ColumnId, Data, Design, Family, Fit, FitOptions, SeFor, StartValues, WaldSe};
+use crate::{
+    ColumnId, Data, Design, Family, Fit, FitError, FitOptions, SeFor, StartValues, WaldSe,
+};
 
 mod stored;
 #[cfg(not(feature = "orchestrate"))]
@@ -1085,6 +1087,7 @@ fn same_or_default(a: &Option<Vec<f64>>, b: &Option<Vec<f64>>, n: usize, default
 
 /// Which hypothesis each row of a per-term table tests.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum SsType {
     /// Type II: each term given every term that does not contain it. On the
     /// Gaussian LMM, lmerTest's construction from `XᵀX`; on every other fit,
@@ -1274,6 +1277,9 @@ pub enum TermTestError {
     /// A binomial or Poisson Type II table asked of a survey fit: it would be
     /// built on the model covariance, which assumes a true likelihood.
     SurveyType2,
+    /// The refits of the likelihood-ratio rows were stopped through
+    /// [`FitOptions::stop`].
+    Cancelled,
 }
 
 impl fmt::Display for TermTestError {
@@ -1310,6 +1316,7 @@ impl fmt::Display for TermTestError {
             ),
             TermTestError::SurveyFit => f.write_str(crate::survey::PSEUDO_LIKELIHOOD),
             TermTestError::SurveyType2 => f.write_str(crate::survey::TYPE2_REFUSED),
+            TermTestError::Cancelled => f.write_str(crate::fit::STOPPED),
         }
     }
 }
@@ -1535,6 +1542,10 @@ pub(crate) fn term_tests_cached(
             &hypotheses,
             cache,
         );
+        // A stopped refit is an empty fit, which no row may report.
+        if crate::fit::stopped(&fit_opts.stop) {
+            return Err(TermTestError::Cancelled);
+        }
         notes.extend(lrt_notes);
         if large_poisson_counts(lowered, fit) {
             for t in tests.iter_mut().filter(|t| t.statistic.is_finite()) {
@@ -1870,10 +1881,12 @@ fn refit(
         ..full
     }
     .re_columns(&z, sources.len());
-    // The refit's random-effect pattern is the checked fit's (the same ids and
-    // block widths), which factored, so the refusal cannot fire here.
-    crate::fit::fit_checked(&data, &model, Some(&start), &opts)
-        .expect("the checked fit's random-effect pattern factors")
+    match crate::fit::fit_checked(&data, &model, Some(&start), &opts) {
+        Err(FitError::Cancelled(_)) => Fit::empty(n, k, None),
+        // The refit's random-effect pattern is the checked fit's (the same ids
+        // and block widths), which factored, so no other refusal can fire here.
+        fit => fit.expect("the checked fit's random-effect pattern factors"),
+    }
 }
 
 /// Every grouping's random-slope columns in `lowered`'s model: the primary

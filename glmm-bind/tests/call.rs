@@ -1,11 +1,13 @@
 mod common;
 
 use std::collections::HashMap;
+use std::sync::atomic::AtomicBool;
+use std::sync::Arc;
 
 use common::{available, clustered, f64s, factor, field, fit_args, rec, sleepstudy, text};
 use glmm::formula::anova::TermTest;
 use glmm::{Family, FitOptions};
-use glmm_bind::{call, Port, Record, Value};
+use glmm_bind::{call, call_stoppable, Port, Record, Value};
 
 #[test]
 fn unknown_function_is_invalid_argument() {
@@ -1186,6 +1188,7 @@ fn effect_sizes_through_call_match_effect_sizes() {
             false,
             true,
             None,
+            None,
         )
         .unwrap() else {
             panic!("{formula}: no values")
@@ -1405,4 +1408,79 @@ fn cores_used_is_above_one_only_on_a_large_agq_fit() {
     let lmm = fit("y ~ x + (1 | g)", "gaussian", 1, 2);
     same(field(&lmm, "cores_used"), 1.0, "LMM");
     same(field(&lmm, "cores_allowed"), two, "LMM");
+}
+
+/// With the stop flag set, every function that fits, and `simulate`, returns
+/// the `cancelled` error with the engine's own message, so a function that
+/// drops the flag fails here; any other returns the call's.
+#[test]
+fn a_set_flag_cancels_every_function_that_reads_it() {
+    let (numeric, factors) = clustered();
+    let formula = "yc ~ x + (1 | g)";
+    let mut poisson = fit_args(formula, numeric.clone(), factors.clone(), 0);
+    poisson.set("family", text("poisson"));
+    poisson.set("link", text("log"));
+    let fitted = call(Port::Python, "fit", poisson.clone()).unwrap();
+
+    let model = |formula: &str, family: &str, link: &str| {
+        vec![
+            ("formula", text(formula)),
+            ("numeric", Value::Record(numeric.clone())),
+            ("factors", Value::Record(factors.clone())),
+            ("family", text(family)),
+            ("link", text(link)),
+        ]
+    };
+    let mut effects = rec(model(formula, "poisson", "log"));
+    for (k, v) in [
+        ("parts", fitted.clone()),
+        ("aliased", field(&fitted, "aliased").clone()),
+        ("converged", field(&fitted, "converged").clone()),
+        ("objective", field(&fitted, "objective").clone()),
+        ("objective_nodes", field(&fitted, "objective_nodes").clone()),
+        ("null_refit", Value::Bool(true)),
+    ] {
+        effects.push(k, v);
+    }
+    let mut draws = rec(model(formula, "poisson", "log"));
+    draws.push("parts", fitted.clone());
+    draws.push("nsim", Value::I64(1));
+    draws.push("seed", Value::I64(1));
+    draws.push("row_base", Value::I64(0));
+    let mut profile = rec(model("y ~ x + (1 | g)", "gaussian", "identity"));
+    profile.push("reml", Value::Bool(true));
+    profile.push("level", Value::F64(0.95));
+    let mut compare = rec(vec![
+        ("row_base", Value::I64(0)),
+        ("f0", text("y ~ 1 + (1 | g)")),
+        ("f1", text("y ~ x + (1 | g)")),
+    ]);
+    for (k, v) in model("", "gaussian", "identity").into_iter().skip(1) {
+        compare.push(k, v);
+    }
+
+    let stopped = "the fit was stopped";
+    for (name, args, message) in [
+        ("fit", poisson, stopped),
+        ("compare", compare, stopped),
+        ("effect_sizes", effects, stopped),
+        ("simulate", draws, stopped),
+        ("profile_intervals", profile, stopped),
+        (
+            "term_labels",
+            rec(vec![("formula", text(formula))]),
+            "the call was stopped",
+        ),
+    ] {
+        let unset = Some(Arc::new(AtomicBool::new(false)));
+        call_stoppable(Port::Python, name, args.clone(), unset)
+            .unwrap_or_else(|e| panic!("{name}: {e}"));
+        let set = Some(Arc::new(AtomicBool::new(true)));
+        let e = call_stoppable(Port::Python, name, args, set).unwrap_err();
+        assert_eq!(
+            (e.code, e.message.as_str()),
+            ("cancelled", message),
+            "{name}"
+        );
+    }
 }

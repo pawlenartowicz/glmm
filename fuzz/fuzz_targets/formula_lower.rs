@@ -17,15 +17,15 @@ fn factor(levels: usize) -> Column {
 }
 
 fuzz_target!(|s: &str| {
-    let table = Table {
-        columns: vec![
+    let table = Table::new(
+        vec![
             ("y".into(), numeric(|i| i as f64)),
             ("x".into(), numeric(|i| (i % 5) as f64)),
             ("z".into(), numeric(|i| (i * 7 % 11) as f64 / 3.0)),
             ("g".into(), factor(4)),
             ("h".into(), factor(3)),
         ],
-        n: N,
-    };
+        N,
+    );
     let _ = lower(s, &table, glmm::Family::Gaussian);
 });

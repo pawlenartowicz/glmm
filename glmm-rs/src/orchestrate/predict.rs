@@ -2,8 +2,10 @@
 //! rows or on new data.
 
 use std::collections::HashMap;
+use std::sync::atomic::AtomicBool;
+use std::sync::Arc;
 
-use crate::fit::{null_basis, CondvarCross};
+use crate::fit::{check_stop, null_basis, CondvarCross};
 use crate::formula::{design_columns, lower_new, parse, Lowered};
 use crate::predict::predict_parts;
 use crate::{
@@ -243,7 +245,8 @@ pub fn predict(
 /// A survey fit (`survey`, the fit had survey weights); an `nsim` of 0 or
 /// above [`MAX_NSIM`], or draws too many to allocate; and the errors of
 /// [`crate::Simulator::new`] (a fit that did not converge has no dispersion
-/// to draw with).
+/// to draw with). `stop` ends the call before the next draw, as
+/// [`crate::FitOptions::stop`] ends a fit.
 #[allow(clippy::too_many_arguments)]
 pub fn simulate(
     formula: &str,
@@ -256,6 +259,7 @@ pub fn simulate(
     parts: &StoredParts,
     nsim: usize,
     seed: u64,
+    stop: Option<Arc<AtomicBool>>,
 ) -> Result<Vec<f64>, PortError> {
     if survey {
         return Err(crate::survey::SIMULATE_REFUSED.to_string().into());
@@ -284,6 +288,7 @@ pub fn simulate(
     out.resize(n * nsim, 0.0);
     if n > 0 {
         for (d, y) in out.chunks_mut(n).enumerate() {
+            check_stop(&stop)?;
             sim.simulate_into(seed, d as u64, y)?;
         }
     }

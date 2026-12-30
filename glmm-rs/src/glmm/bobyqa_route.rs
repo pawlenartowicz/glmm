@@ -63,6 +63,7 @@ pub(super) fn joint_recheck_band(f: f64) -> f64 {
 /// [`crate::optim::bobyqa_minimize`] on `obj` divided by `div`
 /// (`GlmmWorkspace::search_div`). The returned `f` is in those units; the
 /// searches' closures keep their own unscaled incumbents.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn bobyqa_scaled(
     solver: &mut bobyqa::Bobyqa,
     obj: &mut impl crate::optim::Objective,
@@ -71,9 +72,10 @@ pub(super) fn bobyqa_scaled(
     upper: &[f64],
     structural: &[usize],
     div: f64,
+    stop: &crate::fit::StopFlag,
 ) -> bobyqa::Outcome {
     let mut obj = crate::optim::Scaled::new(obj, div);
-    crate::optim::bobyqa_minimize(solver, &mut obj, x, lower, upper, structural)
+    crate::optim::bobyqa_minimize(solver, &mut obj, x, lower, upper, structural, stop)
 }
 
 /// Whether any of `points` (flattened, `x.len()` coordinates each) lies within
@@ -541,6 +543,7 @@ fn stage1<'a>(
         disp,
         groupings,
         structural,
+        stop,
         family,
         nagq,
         k,
@@ -738,6 +741,7 @@ fn stage1<'a>(
             &up_z,
             structural,
             search_div,
+            stop,
         );
         params_stage1[j] *= s;
         // A probe that stayed the incumbent (never beaten by the
@@ -770,6 +774,7 @@ fn stage1<'a>(
             upper_stage1,
             structural,
             search_div,
+            stop,
         )
     };
     // Saddle check on the `ExactProfile` endpoint. Σ = ΛΛᵀ is a sum of
@@ -837,6 +842,7 @@ fn stage1<'a>(
                 upper_stage1,
                 structural,
                 search_div,
+                stop,
             );
             out1.n_eval += out2.n_eval;
             out1.status = out2.status;
@@ -938,6 +944,7 @@ fn joint_passes<'a>(
         prior_w,
         x,
         structural,
+        stop,
         nagq,
         k,
         p,
@@ -1090,6 +1097,7 @@ fn joint_passes<'a>(
                 upper,
                 structural,
                 search_div,
+                stop,
             );
             // Dispersion bound check. A likelihood can keep rising toward one
             // bound of the dispersion coordinate: Gamma's lower bound of `ln φ`
