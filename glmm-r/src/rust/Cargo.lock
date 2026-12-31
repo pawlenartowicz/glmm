@@ -64,6 +64,8 @@ checksum = "4e7648175b45a9a48536d676f68d918270699102aa8dab5496df06904c914600"
 [[package]]
 name = "commonstats"
 version = "0.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "38973f6ff0a482872af09b8eaa7ae949a30a13e289137123cc8f5ed748c0d1de"
 dependencies = [
  "libm",
  "rand_philox",
