@@ -8138,40 +8138,55 @@ fn agq_nb_ladder_converges_and_one_node_is_laplace() {
     }
 }
 
-/// On the AGQ route the fit keeps the search's own Λ at a pinned diagonal, and
-/// the reported deviance is the AGQ objective at that Λ. The data carry a
-/// random slope and no random intercept (x in (1, 3), 20 clusters), so the fit
-/// pins the intercept diagonal and the search stops with a small live entry
-/// below it. The vector AGQ deviance is not a function of Σ alone: the first
-/// check rotates that column at fixed Σ and sees the deviance move. Folding
-/// the entry into the slope diagonal would therefore report a Λ the search did
-/// not choose, at a deviance it never reached. The pin flags still come from
-/// the canonical form, which names the intercept alone.
+/// The vector AGQ deviance is a function of `Σ = ΛΛᵀ` alone. At a singular `Σ`
+/// many `Λ` share it, and a placement that followed `Λ` would give the deviance
+/// local minima along directions in which the model does not change. Each row
+/// is one `Σ` and two of its factors, `vech` column-major: a column below a
+/// zero diagonal turned into the next one, at `q = 2` and at `q = 3` of rank 2
+/// and 1, and a column with its sign flipped.
 #[test]
-fn fit_glmm_vector_agq_keeps_search_lambda_at_pinned_diagonal() {
-    let (n, nc, nagq) = (400usize, 20usize, 7u8);
-    // This design has two boundary basins, the intercept diagonal pinned or the
-    // slope diagonal pinned under a rank-one Λ, and which one the search reaches
-    // depends on its path. Seed 278 lands on the intercept-pinned face on both
-    // β parameterisations of the joint search, at the same deviance.
-    let (x_rows, y, ids) = pinned_diagonal_fixture(278, 0.0);
-    let x = Mat::from_fn(n, 2, |i, j| x_rows[i * 2 + j]);
-    let spec = SizedSpec {
-        spec: ModelSpec {
-            family: Family::Binomial {
-                link: BinomialLink::Logit,
-            },
-            re: Some(ReStructure {
-                terms: Vec::new(),
-                slopes: vec![1],
-                extra_groupings: vec![],
-            }),
-        },
-        n_primary: nc,
-        extra_counts: vec![],
-        tail_fill: 0.0,
-    };
-    let mut ws = GlmmWorkspace::for_cluster_spec(2, &spec, n, &[1], nagq);
+fn agq_vec_deviance_depends_on_sigma_alone() {
+    let (x2, y2, ids2) = glmm_slope_noextra_dataset();
+    let (x3, y3, ids3) = glmm_slope2_noextra_dataset();
+    #[rustfmt::skip]
+    let cases: [(&[f64], &[f64], &str); 5] = [
+        (&[0.0, 0.0, 1.0], &[0.0, 0.6, 0.8], "q = 2, no intercept variance"),
+        (&[0.7, 0.3, 0.5], &[-0.7, -0.3, 0.5], "q = 2, sign of a column"),
+(&[0.0, 0.0, 0.0, 0.9, 0.5, 0.4], &[0.0, 0.54, 0.62, 0.72, 0.16, 0.0], "q = 3, rank 2"),
+        (&[0.0, 0.0, 0.0, 0.0, 0.0, 1.0], &[0.0, 0.0, 0.48, 0.0, 0.64, 0.6], "q = 3, rank 1"),
+        (&[0.6, 0.1, 0.05, 0.4, 0.08, 0.3], &[0.6, 0.1, 0.05, -0.4, -0.08, 0.3], "q = 3, sign of a column"),
+    ];
+    for (a, b, what) in cases {
+        let (spec, x, y, ids, slopes, beta): (_, _, _, _, &[usize], &[f64]) = if a.len() == 3 {
+            (slope1_spec(), &x2, &y2, &ids2, &[1], &[0.2, 0.8])
+        } else {
+            (slope2_spec(), &x3, &y3, &ids3, &[1, 2], &[0.2, 0.8, -0.5])
+        };
+        let n = y.len();
+        let dev = |theta: &[f64]| {
+            let mut ws = GlmmWorkspace::for_cluster_spec(beta.len(), &spec, n, slopes, 5);
+            let params = [theta, beta].concat();
+            glmm_agq_deviance(&params, &mut ws, x.as_ref(), y, ids, n, 5)
+        };
+        assert_exact(&[dev(b)], &[dev(a)], 1.0, what);
+    }
+}
+
+/// The joint-Hessian β SEs of a vector AGQ fit with two zero columns of Λ, where
+/// the node frame has no derivative along them, against central differences of
+/// the AGQ deviance over the coordinates that are left: the live column and β.
+#[test]
+fn agq_vec_hessian_se_leaves_out_two_zero_columns() {
+    let (n, p, nagq) = (400usize, 3usize, 7u8);
+    // Seed 204 ends at a rank-1 Σ.
+    let (x2, y, ids) = pinned_diagonal_fixture(204, 0.0);
+    let x = Mat::from_fn(n, p, |i, j| match j {
+        2 => ((i * 7) % 11) as f64 / 5.0 - 1.0,
+        _ => x2[i * 2 + j],
+    });
+    let mut cluster = slope2_spec();
+    cluster.n_primary = 20;
+    let mut ws = GlmmWorkspace::for_cluster_spec(p, &cluster, n, &[1, 2], nagq);
     let fit = fit_glmm(
         &mut ws,
         x.as_ref(),
@@ -8179,46 +8194,97 @@ fn fit_glmm_vector_agq_keeps_search_lambda_at_pinned_diagonal() {
         &y,
         &ids,
         &[],
-        &[1],
+        &[0, 1, 2],
         None,
-        &[0.0, 0.0],
+        &[0.0; 3],
         n,
         WaldSe::Hessian,
         ColumnScaling::IDENTITY,
     );
-    assert!(fit.converged);
-    assert_eq!(fit.pinned_components, 0b01, "intercept pinned, slope live");
-    let params = ws.params[..5].to_vec();
-    assert_eq!(params[0], 0.0, "intercept diagonal pinned");
-    assert!(
-        params[1] != 0.0,
-        "the search's entry below the pinned diagonal is kept, got θ = {:?}",
-        &params[..3]
-    );
+    assert!(fit.converged && !fit.hessian_fallback);
+    assert_eq!(fit.pinned_components, 0b110, "two zero columns");
+    let sds = |v: &[f64]| -> Vec<f64> { v.iter().map(|v| v.sqrt()).collect() };
+    let se = sds(&ws.inference.var_diag[..p]);
 
-    let mut ws_eval = GlmmWorkspace::for_cluster_spec(2, &spec, n, &[1], nagq);
-    let dev_at = |ws_eval: &mut GlmmWorkspace, lambda: [f64; 3]| {
-        let mut pr = params.clone();
-        pr[..3].copy_from_slice(&lambda);
-        glmm_agq_deviance(&pr, ws_eval, x.as_ref(), &y, &ids, n, nagq)
+    let at = ws.params[..6 + p].to_vec();
+    let live = [0usize, 1, 2, 6, 7, 8];
+    let h = 1e-3;
+    ws.fd.pirls_tol_override = Some(1e-12);
+    let mut dev = |a: usize, da: f64, b: usize, db: f64| {
+        let mut g = at.clone();
+        g[a] += da * h;
+        g[b] += db * h;
+        glmm_agq_deviance(&g, &mut ws, x.as_ref(), &y, &ids, n, nagq)
     };
-    // Same Σ, two Λ: the column below the pinned diagonal rotated by a visible
-    // angle against the canonical Λ.
-    let r = (params[1] * params[1] + params[2] * params[2]).sqrt();
-    let canonical = dev_at(&mut ws_eval, [0.0, 0.0, r]);
-    let rotated = dev_at(&mut ws_eval, [0.0, 0.6 * r, 0.8 * r]);
-    assert!(
-        (rotated - canonical).abs() > 1e-4,
-        "AGQ deviance must depend on Λ at fixed Σ here: {rotated} vs {canonical}"
-    );
+    let hess = Mat::from_fn(6, 6, |i, j| {
+        let (a, b) = (live[i], live[j]);
+        (dev(a, 1.0, b, 1.0) - dev(a, 1.0, b, -1.0) - dev(a, -1.0, b, 1.0) + dev(a, -1.0, b, -1.0))
+            / (4.0 * h * h)
+    });
+    let mut inv = Mat::<f64>::identity(6, 6);
+    crate::linalg::SeqLlt::new(hess.as_ref())
+        .expect("the live block is positive definite")
+        .solve_in_place(inv.as_mut());
+    let want: Vec<f64> = (3..6).map(|k| (2.0 * inv[(k, k)]).sqrt()).collect();
+    assert_no_se(&se, &want, "β SEs at a rank-1 Σ vs FD");
+}
 
-    let at_fit = dev_at(&mut ws_eval, [params[0], params[1], params[2]]);
-    assert_exact(
-        &[fit.deviance],
-        &[at_fit],
-        1.0,
-        "reported deviance vs AGQ deviance at the reported θ̂, β̂",
-    );
+/// At a zero column of Λ the joint Hessian is that of the model without the
+/// term. `(1 + x | g)` is evaluated at the optimum of `(0 + x | g)`: the
+/// curvature along the entry beside the zero diagonal is 0 and the full Hessian
+/// is not positive definite, yet the β SEs are the smaller model's, and the
+/// status is not the Rx fallback. Laplace and AGQ.
+#[test]
+fn hessian_se_at_a_zero_column_is_the_smaller_models() {
+    let (n, p) = (400usize, 2usize);
+    let (x_rows, y, ids) = pinned_diagonal_fixture(278, 0.0);
+    let x = Mat::from_fn(n, p, |i, j| x_rows[i * 2 + j]);
+    let z = x.as_ref().subcols(0, 0);
+    for nagq in [1u8, 7] {
+        let mut large = slope1_spec();
+        large.n_primary = 20;
+        let mut small = large.clone();
+        small.spec.re.as_mut().unwrap().terms = vec![crate::ReTerm::no_intercept().slopes([1])];
+        let mut ws = GlmmWorkspace::for_cluster_spec(p, &small, n, &[1], nagq);
+        let fit = fit_glmm(
+            &mut ws,
+            x.as_ref(),
+            z,
+            &y,
+            &ids,
+            &[],
+            &[0, 1],
+            None,
+            &[0.0; 2],
+            n,
+            WaldSe::Hessian,
+            ColumnScaling::IDENTITY,
+        );
+        assert!(fit.converged && !fit.hessian_fallback);
+        let want: Vec<f64> = ws.inference.var_diag[..p]
+            .iter()
+            .map(|v| v.sqrt())
+            .collect();
+        let at = ws.params[..3 + p].to_vec();
+        assert_eq!(
+            at[..2],
+            [0.0, 0.0],
+            "the small model has no intercept column"
+        );
+
+        let mut ws = GlmmWorkspace::for_cluster_spec(p, &large, n, &[1], nagq);
+        let dev = if nagq == 1 {
+            glmm_laplace_deviance(&at, &mut ws, x.as_ref(), &y, &ids, &[], n)
+        } else {
+            glmm_agq_deviance(&at, &mut ws, x.as_ref(), &y, &ids, n, nagq)
+        };
+        assert_exact(&[dev], &[fit.deviance], 1.0, "deviance of the two models");
+        let mut cov = Mat::<f64>::zeros(p, p);
+        let status = joint_hessian_cov(&mut ws, x.as_ref(), z, &y, &ids, &[], p, n, &mut cov);
+        assert_eq!(status, FdHessianStatus::Ok, "nagq = {nagq}");
+        let se: Vec<f64> = (0..p).map(|j| cov[(j, j)].sqrt()).collect();
+        assert_no_se(&se, &want, &format!("β SEs, nagq = {nagq}"));
+    }
 }
 
 /// The predicate `fit_glmm` applies to its own BOBYQA outcome
@@ -8272,9 +8338,8 @@ fn any_within_flags_an_optimum_next_to_a_non_finite_eval() {
     assert!(!any_within(&[3.0], &[5.5], config.rho_begin));
 }
 
-/// The data of `fit_glmm_vector_agq_keeps_search_lambda_at_pinned_diagonal`
-/// for any seed, row-major `[1, x1 + shift]`: binary logit, 400 rows in 20
-/// clusters, a random slope on `x1` drawn per cluster.
+/// Row-major `[1, x1 + shift]`: binary logit, 400 rows in 20 clusters, a
+/// random slope on `x1` drawn per cluster and no random intercept.
 pub(crate) fn pinned_diagonal_fixture(seed: u64, shift: f64) -> (Vec<f64>, Vec<f64>, Vec<u32>) {
     let (n, nc) = (400usize, 20usize);
     let mut st = seed;

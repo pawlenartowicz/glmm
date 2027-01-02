@@ -4568,6 +4568,10 @@ fn fit_glmm_nb_nested_unbalanced_matches_glmmtmb() {
 ///
 /// No deviance pin: the deviance scale is owned by the in-crate k-convergence
 /// invariants in `glmm/tests.rs`.
+///
+/// Pins of 2027-01-02, when the nodes came to follow `Σ` (`agq_frame`): up to
+/// 2.3e-4 relative at k = 7 (`corr` 1.3e-2, near 0), and at k = 7 each β̂ of the
+/// binomial fits moved toward its k = 11 value.
 #[allow(clippy::too_many_arguments)]
 fn check_vector_agq_pin(
     name: &str,
@@ -4648,13 +4652,13 @@ fn fit_glmm_binomial_slope1_vector_agq_is_pinned() {
         7,
         1,
         family,
-        &[0.4289758507186895, 0.43458275871636287],
+        &[0.42897761926021316, 0.43458588112108665],
         // SE from the exact hyper-dual joint (θ, β) Hessian, glmm's own value,
         // not a reference; regenerate by running this test and reading the
         // reported value.
-        &[0.15626728635662504, 0.13104930909718743],
-        &[0.875820894673951, 0.37264074924412605],
-        &[0.5283111325631665],
+        &[0.15626821242772512, 0.13105084805860556],
+        &[0.8758281275644365, 0.37265399058457926],
+        &[0.5283419996135256],
     );
     check_vector_agq_pin(
         "sim_binomial_slope1",
@@ -4662,10 +4666,10 @@ fn fit_glmm_binomial_slope1_vector_agq_is_pinned() {
         11,
         1,
         family,
-        &[0.4289791391351541, 0.4345882964518587],
-        &[0.15627016310072114, 0.13105177007432753],
-        &[0.8758458355142358, 0.3726608678066878],
-        &[0.5283424295420778],
+        &[0.4289797032520917, 0.43458769882705256],
+        &[0.15627013907050363, 0.1310517670773552],
+        &[0.8758456388598128, 0.37266145065254547],
+        &[0.5283420978849319],
     );
 }
 
@@ -4673,11 +4677,8 @@ fn fit_glmm_binomial_slope1_vector_agq_is_pinned() {
 /// nAGQ ∈ {7, 11}. Validated cross-engine by the
 /// `sim_poisson_slope1_agq_k{7,11}` cells against GLMMadaptive.
 ///
-/// k=7 runs on the internally standardized design, whose vector AGQ takes its
-/// product Gauss–Hermite grid in the centered `u` coordinates (the same model,
-/// a different quadrature approximation of it); the design fitted as given
-/// (`FitWorkspace::set_prestandardized(true)`) differs by up to 1.8e-3 relative
-/// (`corr[0]`); the pins are of the standardized fit.
+/// The pins are of the internally standardized design, whose slope coordinates
+/// the product grid is laid in.
 #[test]
 fn fit_glmm_poisson_slope1_vector_agq_is_pinned() {
     let csv = include_str!("../../../validation/data/simulated/sim_poisson_slope1.csv");
@@ -4690,10 +4691,10 @@ fn fit_glmm_poisson_slope1_vector_agq_is_pinned() {
         7,
         1,
         family,
-        &[-1.3538753831852468, 0.49326594732750584],
-        &[0.21833156410671326, 0.18546098735345054],
-        &[1.0117900379730325, 0.3357238781792058],
-        &[0.03695835465861384],
+        &[-1.353851860127817, 0.49337609537022237],
+        &[0.21831486808221892, 0.18537606178685193],
+        &[1.011691055554294, 0.3357460307820335],
+        &[0.03648119460770252],
     );
     check_vector_agq_pin(
         "sim_poisson_slope1",
@@ -4701,10 +4702,10 @@ fn fit_glmm_poisson_slope1_vector_agq_is_pinned() {
         11,
         1,
         family,
-        &[-1.3533130499769563, 0.4930959868044645],
-        &[0.21807220840230615, 0.18531810084759237],
-        &[1.0106392637574095, 0.33617213273501445],
-        &[0.037207649366744526],
+        &[-1.353318160944674, 0.49308890762802016],
+        &[0.2180749301738435, 0.1853246960250994],
+        &[1.010652544452838, 0.3361708263831023],
+        &[0.03724112486659355],
     );
 }
 
@@ -4724,22 +4725,10 @@ fn fit_glmm_binomial_slope2_vector_agq_is_pinned() {
         7,
         2,
         family,
-        &[
-            0.37305257213095466,
-            0.5380988676687131,
-            -0.36548508462119284,
-        ],
-        &[
-            0.13111390050698346,
-            0.10465299858265473,
-            0.10556892344820876,
-        ],
-        &[1.0640274399147513, 0.621730369042499, 0.6420947611383986],
-        &[
-            0.21906831863703424,
-            0.13220444644541662,
-            -0.030984355432637417,
-        ],
+        &[0.37305582059935216, 0.5381017009645959, -0.3654862368298576],
+        &[0.13111556983852948, 0.1046538162313835, 0.10556907758361023],
+        &[1.0640419496063467, 0.6217401579374767, 0.6420939165574934],
+        &[0.2190981874921941, 0.132224752196603, -0.03099636097510831],
     );
     check_vector_agq_pin(
         "sim_binomial_slope2",
@@ -4747,18 +4736,14 @@ fn fit_glmm_binomial_slope2_vector_agq_is_pinned() {
         11,
         2,
         family,
+        &[0.3730609966042743, 0.538108598132306, -0.36548978974257085],
+        &[0.1311206422988346, 0.10465645838414996, 0.10557226070170211],
+        &[1.0640950569561212, 0.6217664447454317, 0.6421344067016063],
         &[
-            0.37306211922809207,
-            0.5381095062858534,
-            -0.36548989713097174,
+            0.21910571172717577,
+            0.1322266638640649,
+            -0.031020411023972096,
         ],
-        &[
-            0.13112093661845942,
-            0.10465667712078744,
-            0.10557247780660103,
-        ],
-        &[1.0640980674879563, 0.6217685055550061, 0.6421369670676369],
-        &[0.21910529735536105, 0.1322218658770091, -0.0310191057848309],
     );
 }
 
@@ -5189,10 +5174,8 @@ fn fit_glmm_sign_trap_dense_exact_profile() {
 /// 270 evaluations; the signed box
 /// reaches 387.2703 in 316. lme4 refuses nAGQ > 1 on a vector random effect,
 /// so this shape has no external reference — the two basins are glmm's own.
-/// On the internally standardized design vector AGQ integrates in the
-/// centered `u` coordinates; the escaped basin reads 387.2639 (244
-/// evaluations), and the design fitted as given
-/// (`FitWorkspace::set_prestandardized(true)`) reaches 387.2703.
+/// The escaped basin reads 387.2413 since 2027-01-02, when the nodes came to
+/// follow `Σ` (`agq_frame`); 387.2639 before.
 #[cfg(feature = "formula")]
 #[test]
 fn fit_glmm_sign_trap_dense_joint_agq() {
@@ -5205,7 +5188,7 @@ fn fit_glmm_sign_trap_dense_joint_agq() {
         },
         3,
         387.3084738547,
-        387.2638828427,
+        387.2413171399,
     );
 }
 

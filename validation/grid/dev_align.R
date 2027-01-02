@@ -419,8 +419,8 @@ align_status <- function() {
 # Gauss-Hermite grid, and a product grid is not rotation-invariant: the value
 # depends on which square root of the mode's posterior covariance places it.
 # glmm (src/glmm/agq.rs, agq_deviance_vec) places the nodes in u-space
-# (b = Lambda u) at u_hat + sqrt(2) L_A^{-T} z, with A = Lambda' Z'WZ Lambda + I =
-# L_A L_A'. GLMMadaptive 0.9-7 (GHfun) places them in b-space at
+# (b = Lambda u) at u_hat + sqrt(2) S z, with S S' = A^{-1}, A = Lambda' Z'WZ Lambda
+# + I = L_A L_A', and Lambda S the symmetric root of H_b^{-1}. GLMMadaptive 0.9-7 (GHfun) places them in b-space at
 # b_hat + sqrt(2) R^{-1} z, with R = chol(H_b) upper and H_b = Z'WZ + D^{-1}. Both
 # are valid adaptive rules for the same integral, but at one point they differ by
 # 2.6e-4 (binb_q2s) and 7.4e-5 (pois_q2s), of the order of dev_eps. There is no

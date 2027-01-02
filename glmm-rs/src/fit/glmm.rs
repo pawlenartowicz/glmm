@@ -1537,8 +1537,7 @@ pub(crate) fn glmm_view_to_fit(
         ws.weighted.then(|| &ws.prior_w[..n]),
     );
     // `pinned` in the caller's coordinates, where they differ from the
-    // kernel's (where they do not, the kernel's mask stands; on the AGQ route it
-    // comes from a canonical copy the search's Λ is not replaced by).
+    // kernel's (where they do not, the kernel's mask stands).
     let mut diag = diag;
     if let Some(mask) = caller_pins {
         diag.pinned_components = mask;

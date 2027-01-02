@@ -726,7 +726,7 @@ fn pin_endpoint_leaves_no_zero_diagonal_above_a_live_entry() {
             }
         }
         let mut th = input;
-        let (pinned, flags) = pin_endpoint(&g, &mut th, None);
+        let (pinned, flags) = pin_endpoint(&g, &mut th);
         assert!(pinned);
         assert_eq!(flags, want_flags, "{th:?}");
         assert!(!zero_diagonal_above_live_entry(&th), "{th:?}");
@@ -765,7 +765,7 @@ fn pin_endpoint_leaves_no_zero_diagonal_above_a_live_entry() {
     // On the second input the only mass left is the live last column's:
     // Σ₂₂ = 0.3² + 0.2² + 0.5².
     let mut th = cases[1].0;
-    pin_endpoint(&g, &mut th, None);
+    pin_endpoint(&g, &mut th);
     assert_eq!(&th[..5], &[0.0; 5]);
     assert_exact(&th[5..], &[0.38f64.sqrt()], 1.0, "λ₂₂");
 }
@@ -799,7 +799,7 @@ fn pin_endpoint_matches_the_old_pass_where_it_left_no_residual() {
     assert_ne!(refolded.map(f64::to_bits), before.map(f64::to_bits));
 
     let mut th = input;
-    assert_eq!(pin_endpoint(&g, &mut th, None), (true, 0b001));
+    assert_eq!(pin_endpoint(&g, &mut th), (true, 0b001));
     assert_eq!(
         th.map(f64::to_bits),
         before.map(f64::to_bits),

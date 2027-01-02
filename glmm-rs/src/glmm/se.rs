@@ -1271,16 +1271,46 @@ fn joint_hessian_cov_at(
     let full = disp_hess
         .as_ref()
         .map_or(ws.inference.hess_scratch.as_ref(), |h| h.as_ref());
-    let free_hess = (!structural.is_empty()).then(|| {
-        let keep: Vec<usize> = (0..md).filter(free).collect();
-        Mat::from_fn(keep.len(), keep.len(), |a, b| full[(keep[a], keep[b])])
-    });
-    let chol = match crate::linalg::SeqLlt::new(free_hess.as_ref().map_or(full, |h| h.as_ref())) {
-        Some(c) => c,
-        None => fallback!(),
+    let factor = |dropped: &[usize]| {
+        let free_hess = (!dropped.is_empty()).then(|| {
+            let keep: Vec<usize> = (0..md)
+                .filter(|k| dropped.binary_search(k).is_err())
+                .collect();
+            Mat::from_fn(keep.len(), keep.len(), |a, b| full[(keep[a], keep[b])])
+        });
+        crate::linalg::SeqLlt::new(free_hess.as_ref().map_or(full, |h| h.as_ref()))
     };
-    let free_index = |k: usize| structural.binary_search(&k).err().map(|below| k - below);
-    let (nf, md_free) = (n_theta - structural.len(), md - structural.len());
+    // A Λ column that is 0 as a whole (a pinned variance) enters the deviance
+    // through its square only, so its Hessian block is separate from the rest.
+    // The block need not be positive definite at a minimum: the entry beside
+    // the zero diagonal turns Σ toward the next column, along which the
+    // deviance is stationary, and its curvature is 0. Those coordinates are
+    // then left out instead of losing the joint Hessian. Vector AGQ leaves them
+    // out from the start where two or more of the block's columns are 0: its
+    // node frame (`agq_frame`) has no derivative along them.
+    let zero_cols: Vec<_> = (ws.groupings.lambda_columns())
+        .filter(|col| free(&col.start) && ws.fd.fd_saved[col.clone()].iter().all(|&v| v == 0.0))
+        .collect();
+    let without_zero_cols = || {
+        let mut d = structural.clone();
+        d.extend(zero_cols.iter().cloned().flatten().filter(free));
+        d.sort_unstable();
+        d
+    };
+    let no_frame_derivative = ws.nagq > 1 && ws.groupings.primary_q >= 2 && zero_cols.len() >= 2;
+    let mut dropped = if no_frame_derivative {
+        without_zero_cols()
+    } else {
+        structural.clone()
+    };
+    let mut chol = factor(&dropped);
+    if chol.is_none() && !zero_cols.is_empty() && !no_frame_derivative {
+        dropped = without_zero_cols();
+        chol = factor(&dropped);
+    }
+    let Some(chol) = chol else { fallback!() };
+    let free_index = |k: usize| dropped.binary_search(&k).err().map(|below| k - below);
+    let (nf, md_free) = (n_theta - dropped.len(), md - dropped.len());
     // Pivot ratio of the β information this covariance comes from. With θ
     // ordered first, rows and columns `n_theta..m` of the factor are the factor
     // of the β block with θ profiled out (any dispersion row comes after them,
@@ -1314,7 +1344,10 @@ fn joint_hessian_cov_at(
     for k in 0..n_theta {
         for l in 0..n_theta {
             let (Some(a), Some(b)) = (free_index(k), free_index(l)) else {
-                ws.inference.theta_cov[(k, l)] = 0.0;
+                // A pinned SD has no SE without its coordinate; an entry the
+                // terms hold at 0 is no estimate.
+                let held = |i: &usize| !free(i);
+                ws.inference.theta_cov[(k, l)] = if held(&k) || held(&l) { 0.0 } else { f64::NAN };
                 continue;
             };
             ws.inference.theta_cov[(k, l)] = if matches!(disp, Some(DispRow::Gamma { .. })) {

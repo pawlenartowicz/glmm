@@ -10,7 +10,7 @@ use super::deviance::{laplace_deviance, EvalScratch};
 use super::pirls::BetaMode;
 use super::workspace::FitData;
 use super::{agq, GlmmLayout, GlmmWorkspace};
-use crate::lmm::{PIN_DEVIANCE_SLACK, PIN_NOISE_ULPS, PIN_POLISH_DROP, PIN_PROBE_STEP};
+use crate::lmm::{PIN_DEVIANCE_SLACK, PIN_NOISE_ULPS, PIN_POLISH_DROP, PIN_PROBE_STEP, PIN_THETA};
 
 /// The plateau probe in [`post_pin`] tries each diagonal θⱼ at or above this
 /// at θⱼ/e and θⱼ·e. Out on the plateau toward the box a search can stop well
@@ -20,6 +20,16 @@ use crate::lmm::{PIN_DEVIANCE_SLACK, PIN_NOISE_ULPS, PIN_POLISH_DROP, PIN_PROBE_
 /// (2026-11-03). 10 is the gradient route's warm-start gate
 /// (`grad_route::GRAD_WARM_THETA_MAX`); it is not tuned for the probe.
 const PLATEAU_PROBE_THETA: f64 = 10.0;
+
+/// The first pin threshold of a vector AGQ fit, in place of [`PIN_THETA`]. The
+/// node placement (`agq_frame`) is not smooth where the posterior covariance
+/// loses rank, so at a variance of 0 the deviance keeps a slope in |λ| of the
+/// size of the quadrature error, and its optimum can sit just above 0. On 394
+/// fits with a diagonal at or below 1e-2 (binomial logit and Gamma log, 7 to 15
+/// nodes), zeroing one up to 1e-3 cost at most 8.5e-7 deviance units, inside
+/// `PIN_DEVIANCE_SLACK`, except 2.5e-6 once; a pin that costs more than the
+/// slack is undone, and `PIN_THETA` is tried.
+const PIN_THETA_AGQ: f64 = 1e-3;
 
 /// What the post-pin pass leaves for the rest of `fit_glmm`.
 pub(super) struct PinOutcome {
@@ -71,20 +81,15 @@ pub(super) fn post_pin(
     // zeroes `pinned_components` at assembly.
     let mut pinned_components = 0u64;
     let mut pinned = false;
-    // AGQ keeps the search's Λ. Its product Gauss–Hermite grid sits in the
-    // u = Λ⁻¹b coordinates (`agq::agq_deviance_vec`), so two Λ with the same
-    // Σ can give different AGQ deviances. Rotating Λ here would report a
-    // point the search did not choose, at a deviance it never saw. On the
-    // AGQ route (the gate `deviance::laplace_deviance` uses) the canonical
-    // fold runs on a copy that only decides the pin flags, and θ, the
-    // re-eval below and the SE pass keep the search's own Λ. Elsewhere the
-    // pinned re-eval below sees the canonicalized θ. The dense AGQ envelope
-    // has no extras and `q_p ≤ 3`, so `MAX_THETA` covers the copy, which is
-    // sliced on that route only: a sparse fit's θ can be longer.
-    let agq_route = agq::agq_eligible(family, nagq, ws.groupings.primary_q)
-        && ws.groupings.extra_offsets.is_empty();
-    debug_assert!(!agq_route || n_theta <= crate::consts::MAX_THETA);
-
+    // The thresholds the pin pass tries, in order, until a pin is kept.
+    let pin_thetas: &[f64] = if ws.groupings.primary_q >= 2
+        && ws.groupings.extra_offsets.is_empty()
+        && agq::agq_eligible(family, nagq, ws.groupings.primary_q)
+    {
+        &[PIN_THETA_AGQ, PIN_THETA]
+    } else {
+        &[PIN_THETA]
+    };
     // Re-evaluate at the (possibly pinned) γ̂ to refresh M, ũ, W̃. ws.params already
     // holds the pinned γ̂, so call the kernel on it directly — no params copy. The
     // refreshed deviance is the reported marginal deviance (`GlmmFit::deviance`);
@@ -188,7 +193,7 @@ pub(super) fn post_pin(
         // the pinned re-eval can undo the pin, with the sign fix the pin pass
         // applies to θ (the same fix on the same values).
         macro_rules! pin_pass {
-            () => {{
+            ($pin_theta:expr) => {{
                 crate::lmm::fix_mode_signs(
                     groupings,
                     &params[..n_theta],
@@ -198,16 +203,13 @@ pub(super) fn post_pin(
                 start_point[..n_theta].copy_from_slice(&params[..n_theta]);
                 crate::lmm::fix_column_signs(groupings, &mut start_point[..n_theta]);
                 groupings.zero_structural(&mut start_point[..n_theta]);
-                let mut canon_copy = [0.0_f64; crate::consts::MAX_THETA];
-                crate::lmm::pin_endpoint(
-                    groupings,
-                    &mut params[..n_theta],
-                    if agq_route {
-                        Some(&mut canon_copy[..n_theta])
-                    } else {
-                        None
-                    },
-                )
+                params[..n_theta].copy_from_slice(&start_point[..n_theta]);
+                for &j in diag {
+                    if params[j] <= $pin_theta {
+                        params[j] = 0.0;
+                    }
+                }
+                crate::lmm::pin_endpoint(groupings, &mut params[..n_theta])
             }};
         }
         // The pinned re-eval at `params`, warm-started from the incumbent's
@@ -261,11 +263,14 @@ pub(super) fn post_pin(
         };
         let kept = |dev: f64, inc: f64| pinned_obj(dev) <= inc + PIN_DEVIANCE_SLACK.max(noise(inc));
 
-        (pinned, pinned_components) = pin_pass!();
-        final_deviance = reeval!();
-        if pinned && !kept(final_deviance, inc_obj) {
+        for &pin_theta in pin_thetas {
+            (pinned, pinned_components) = pin_pass!(pin_theta);
+            final_deviance = reeval!();
+            if !pinned || kept(final_deviance, inc_obj) {
+                break;
+            }
             // θ goes back to the search's endpoint and the fit is reported
-            // there, not pinned.
+            // there, not pinned, unless the next threshold's pin is kept.
             params[..n_theta].copy_from_slice(&start_point[..n_theta]);
             pinned = false;
             pinned_components = 0;
@@ -538,8 +543,9 @@ pub(super) fn post_pin(
                     }
                     inc_obj = pinned_obj(best);
                     // The polish's endpoint is pinned from scratch, so a
-                    // coordinate it leaves at or below `PIN_THETA` pins too.
-                    (pinned, pinned_components) = pin_pass!();
+                    // coordinate it leaves at or below the first threshold
+                    // pins too.
+                    (pinned, pinned_components) = pin_pass!(pin_thetas[0]);
                     final_deviance = reeval!();
                     if pinned && !kept(final_deviance, inc_obj) {
                         // θ goes back to the polish's endpoint after the sign
@@ -550,19 +556,11 @@ pub(super) fn post_pin(
                         // diagonal folds onto a later one. The flags are the
                         // diagonals that fold leaves exactly 0; a new diagonal
                         // in (0, `PIN_THETA`] is not pinned, though the trace
-                        // floor still zeroes one below the round-off of Σ. On
-                        // the AGQ route θ keeps the polish's Λ and the fold
-                        // runs on the copy.
+                        // floor still zeroes one below the round-off of Σ.
                         params[..n_theta].copy_from_slice(&start_point[..n_theta]);
-                        let mut canon_copy = [0.0_f64; crate::consts::MAX_THETA];
                         (pinned, pinned_components) = crate::lmm::fold_endpoint(
                             groupings,
                             &mut params[..n_theta],
-                            if agq_route {
-                                Some(&mut canon_copy[..n_theta])
-                            } else {
-                                None
-                            },
                             crate::lmm::re_map::PivotFloor::Trace,
                         );
                         final_deviance = reeval!();

@@ -837,7 +837,8 @@ pub(crate) fn probit_sums(
 /// Vector-RE node sums (`q ∈ 2..=3`): fills `sum[c] = Σ_j W_j·expm1(x_cj)` as
 /// `agq_deviance_vec`'s per-cluster closure does. `node_tbl` is its
 /// `k^q·(q+1)` product-grid table (z-vector, then the product weight `W_j`);
-/// `a_excess` holds each cluster's `A_c − I` as `a_blocks` holds `L_c`. Row
+/// `frames` holds each cluster's node frame (`agq_frame::node_frame`) and
+/// `a_excess` its `A_c − I`, both `q × q` row-major. Row
 /// constants are laid out in the CSR order of `idx`, so a cluster's rows are
 /// contiguous; its node shifts are evaluated a tile at a time (several nodes
 /// per tile on a small cluster).
@@ -855,7 +856,7 @@ pub(crate) fn vector_sums(
     prob: &[f64],
     eta_fixed: &[f64],
     u: &[f64],
-    a_blocks: &[f64],
+    frames: &[f64],
     a_excess: &[f64],
     lam: &[f64],
     nodes: &[f64],
@@ -873,7 +874,7 @@ pub(crate) fn vector_sums(
     let (zc, nslow) = rest.split_at_mut(qz * n);
     nslow.fill(0.0);
     for c in 0..s {
-        let lblk = &a_blocks[c * q * q..(c + 1) * q * q];
+        let fblk = &frames[c * q * q..(c + 1) * q * q];
         for pos in idx.cluster_range(c) {
             let i = all_rows[pos] as usize;
             let mut m = [1.0f64; 3];
@@ -882,19 +883,20 @@ pub(crate) fn vector_sums(
                 zc[pos * qz + d] = zd;
                 m[d + 1] = zd;
             }
-            // g = √2·L_c⁻¹·Λ'm: v = Λ'm (Λ lower row-major), then L x = v.
+            // g = Fᵀ·Λ'm, `F` the node frame: δ = g·z at node z.
+            let mut v = [0.0f64; 3];
+            for cc in 0..q {
+                for r in cc..q {
+                    v[cc] += lam[r * q + cc] * m[r];
+                }
+            }
             let mut x = [0.0f64; 3];
             for cc in 0..q {
-                let mut v = 0.0;
-                for r in cc..q {
-                    v += lam[r * q + cc] * m[r];
+                for r in 0..q {
+                    x[cc] += fblk[r * q + cc] * v[r];
                 }
-                for t in 0..cc {
-                    v -= lblk[cc * q + t] * x[t];
-                }
-                x[cc] = v / lblk[cc * q + cc];
             }
-            let b = SQRT_2 * zmax * x[..q].iter().fold(0.0, |acc, v| acc + v.abs());
+            let b = zmax * x[..q].iter().fold(0.0, |acc, v| acc + v.abs());
             let fc = fast_consts(
                 family,
                 nb_theta,
@@ -917,7 +919,7 @@ pub(crate) fn vector_sums(
     let per_cluster = |c: usize, sum_c: &mut f64| {
         let range = idx.cluster_range(c);
         let (r0, m) = (range.start, range.len());
-        let lblk = &a_blocks[c * q * q..(c + 1) * q * q];
+        let fblk = &frames[c * q * q..(c + 1) * q * q];
         let bblk = &a_excess[c * q * q..(c + 1) * q * q];
         let ubase = c * q;
         // δ at CSR position `pos` for node shift `dv` (= Λ_p·h).
@@ -943,17 +945,14 @@ pub(crate) fn vector_sums(
             for gi in 0..ng {
                 let nbase = (t0 + gi) * (q + 1);
                 let znode = &node_tbl[nbase..nbase + q];
-                // h = √2·L_cᵀ⁻¹·z_t (the generic loop's back-solve, then its √2).
+                // h = F·z_t.
                 let hh = &mut hh_g[gi];
-                for r in (0..q).rev() {
-                    let mut v = znode[r];
-                    for cc in (r + 1)..q {
-                        v -= lblk[cc * q + r] * hh[cc];
+                for r in 0..q {
+                    let mut v = 0.0;
+                    for cc in 0..q {
+                        v += fblk[r * q + cc] * znode[cc];
                     }
-                    hh[r] = v / lblk[r * q + r];
-                }
-                for hr in &mut hh[..q] {
-                    *hr *= SQRT_2;
+                    hh[r] = v;
                 }
                 acc_g[gi] = super::agq::vec_prior(hh, &u[ubase..ubase + q], bblk, q);
                 for r in 0..q {

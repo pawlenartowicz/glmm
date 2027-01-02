@@ -863,10 +863,8 @@ fn non_finite_start_is_dropped_to_a_cold_start() {
     }
 }
 
-/// A pinned block with a centered slope: the pinned-diagonal fixture of
-/// `glmm::tests` (the data of
-/// `fit_glmm_vector_agq_keeps_search_lambda_at_pinned_diagonal`), x shifted
-/// far from zero, through `fit_cold`.
+/// A pinned block with a centered slope: `glmm::tests::pinned_diagonal_fixture`,
+/// x shifted far from zero, through `fit_cold`.
 #[test]
 fn pinned_fixture_reports_caller_coordinates() {
     let n = 400usize;

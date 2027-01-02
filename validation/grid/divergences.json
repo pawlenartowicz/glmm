@@ -47,10 +47,10 @@
       "max_rel": {
         "beta": 0.0033,
         "se_hessian": 0.051,
-        "stddev": 0.075
+        "stddev": 0.076
       },
       "direction": "glmm's correlation is exactly 1 and GLMMadaptive's 0.999995; under GLMMadaptive's own quadrature rule glmm's estimates hold the lower deviance by 1.2e-04",
-      "summary": "On this cell glmm puts the two-term g1 block on the boundary, with correlation exactly 1. GLMMadaptive stops at 0.999995 and warns that its Hessian at convergence is not positive definite. Evaluated under GLMMadaptive's own quadrature rule at glmm's estimates, with the correlation taken toward 1, the deviance is 78.59599802: 1.2e-04 below GLMMadaptive's reported optimum (78.59611657) and equal to glmm's own deviance to 4e-12. So GLMMadaptive stops short of its own optimum. The differences are 3.2e-03 on beta, 5.0e-02 on se_hessian and 7.5e-02 on the intercept SD (0.0589 against 0.0545); the slope SD agrees to 8e-04. GLMMadaptive is the only oracle on the AGQ arm for this cell. Measured 2026-10-05 against the 2026-10-05 grid run, GLMMadaptive run of 2026-10-05."
+      "summary": "On this cell glmm puts the two-term g1 block on the boundary, with correlation exactly 1. GLMMadaptive stops at 0.999995 and warns that its Hessian at convergence is not positive definite. Evaluated under GLMMadaptive's own quadrature rule at glmm's estimates, with the correlation taken toward 1, the deviance is 78.59599804: 1.2e-04 below GLMMadaptive's reported optimum (78.59611657). So GLMMadaptive stops short of its own optimum. The differences are 3.2e-03 on beta, 5.0e-02 on se_hessian and 7.54e-02 on the intercept SD (0.0589 against 0.0545); the slope SD agrees to 8e-04. GLMMadaptive is the only oracle on the AGQ arm for this cell. Measured 2027-01-02 against the 2027-01-02 grid run, GLMMadaptive run of 2026-10-05."
     },
     {
       "id": "oracle-rlrt-dyestuff2-p-value-rlrsim-round-off-statistic",

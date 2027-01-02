@@ -407,13 +407,6 @@ pub struct Diagnostics {
     /// folded with Σ kept, and only the diagonals that fold leaves exactly 0
     /// are flagged.
     ///
-    /// **Exception: AGQ (`nagq > 1`).** The flags come from the same canonical
-    /// form, but the fit reports the search's own Λ, because the vector AGQ
-    /// deviance depends on Λ and not only on Σ. So a pinned diagonal of the
-    /// fitted θ̂ can sit above a live entry, and an exact-zero diagonal of the
-    /// fitted θ̂ can be unflagged. The flags still describe Σ̂ up to the
-    /// pinned pivots (at most `PIN_THETA²` each).
-    ///
     /// **Centered slopes.** When a slope of a block is centered, the flags are
     /// the exact zeros of the caller's θ, the lower factor of `N·Λ̃Λ̃ᵀ·Nᵀ`,
     /// which can sit on another diagonal than the kernel's.

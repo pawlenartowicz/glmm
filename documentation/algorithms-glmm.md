@@ -1063,23 +1063,14 @@ cost/oracle-coverage boundary, not a code limit on the `k^q_p` product grid
 itself (the grid cost is the user's to pay: `k=25` at `q_p=3` is already
 15,625 nodes per cluster per evaluation).
 
-`agq_deviance_vec` lays the grid at `u_cj = ũ_c + √2·L_c⁻ᵀ·z_j`, in the
-standardized `u` coordinates (`b = Λ_p·u`), with `L_c` the lower Cholesky
-factor of `A_c`. Any matrix `M` with `M·Mᵀ = A_c⁻¹` gives a valid adaptive
-grid, but a product Gauss–Hermite grid is not rotation-invariant, so the value
-at `k > 1` depends on which `M` is used. GLMMadaptive 0.9-7 (`GHfun`) uses the
-upper Cholesky root of the posterior covariance in `b` instead; at one
-parameter point the two rules differ by 2.6e-4 on `binb_q2s_g3000p20_bal_base`
-and 7.4e-5 on `pois_q2s_g3000p20_bal_base` (see `ga_rule_dev` in
-`validation/grid/dev_align.R`, which scores glmm's point under GLMMadaptive's
-rule). The gap shrinks as `k` grows. It is largest near a singular `Σ`: at
-`k = 7` the same point evaluated in centered and in uncentered slope
-coordinates differs by up to 0.23 deviance units, against at most 3.2e-3 at
-`k = 25`. The caller's centering or scaling of a slope column does not reach
-the result, because the design is standardized internally before the fit and
-the grid is laid in that fixed internal design. GLMMadaptive's rule does not
-move with centering, but it has no limit at a singular `Σ`, where the pin
-policy needs the objective; the `u`-space rule is continuous there.
+`agq_deviance_vec` lays the grid at `u_cj = ũ_c + √2·S_c·z_j` in the standardized `u` coordinates (`b = Λ_p·u`). Any `S_c` with `S_c·S_cᵀ = A_c⁻¹` gives a valid adaptive grid, but a product Gauss–Hermite grid is not rotation-invariant, so the value at `k > 1` depends on which root is used. The root is the one with `Λ_p·S_c = C_c^{1/2}`, the symmetric root of the posterior covariance `C_c = Λ_p·A_c⁻¹·Λ_pᵀ` of `b` (`src/glmm/agq_frame.rs`): with `L_c` the Cholesky factor of `A_c` and the polar form `Λ_p·L_c⁻ᵀ = C_c^{1/2}·Q_c`, it is `S_c = L_c⁻ᵀ·Q_cᵀ`. Two properties follow:
+
+- **The value is a function of `Σ` alone.** At a singular `Σ` many `Λ_p` share it. A root that follows `Λ_p`, such as `L_c⁻ᵀ`, puts the nodes at other `b` for each, and the deviance then has local minima along directions in which the model does not change.
+- **A variance of 0 drops out.** Its row of `C_c^{1/2}` is 0, so the value is that of the model without the term, and a likelihood ratio of the two carries no quadrature difference.
+
+The derivative passes differentiate `Q_c` with the rest: in closed form at `q_p = 2`, and at `q_p = 3` by two Newton steps on the symmetry of `Λ_p·L_c⁻ᵀ·Q_cᵀ` from the value's own rotation (Horn 1987).
+
+GLMMadaptive 0.9-7 (`GHfun`) uses the upper Cholesky root of the posterior covariance in `b` instead, so at one parameter point the two rules differ; `ga_rule_dev` in `validation/grid/dev_align.R` scores glmm's point under GLMMadaptive's rule. The gap shrinks as `k` grows. The symmetric root is taken in the kernel's slope coordinates, so the value moves with the centering of a slope column; the caller's centering or scaling does not reach the result, because the design is standardized internally before the fit.
 
 **Node sums.** For the log links (Poisson, negative binomial, Gamma-log) and
 the logit, both kernels sum each row's change in deviance from its cluster's
@@ -1576,6 +1567,8 @@ with the exact-boundary estimate — a pinned correlation is reported as exactly
 `±1`, not `0.9999…`. Off-diagonals are never pinned (the Cholesky geometry
 above makes the diagonal pin the complete policy).
 
+A fit by vector AGQ pins up to `PIN_THETA_AGQ = 1e-3` instead. The symmetric root of its node placement is not smooth where `C_c` loses rank, so a variance of 0 leaves the deviance a slope in `|λ_dd|` of the size of the quadrature error, and the optimum can sit just above 0. On 394 binary and Gamma fits with a diagonal at or below 1e-2, zeroing a diagonal up to 1e-3 cost at most 8.5e-7 deviance units, except one at 2.5e-6. The incumbent check below undoes a pin that costs more than its slack, and the pass is repeated at `PIN_THETA`.
+
 Between the pin and that re-evaluation, each pinned `q ≥ 2` block is
 rewritten into its canonical Λ by `canonicalize_pinned_blocks` (owning
 description in
@@ -1587,13 +1580,6 @@ column zero), and the re-evaluation therefore rebuilds ũ, W̃ and the deviance
 at the canonical θ. Σ̂ loses only a pinned column's conditional variance (at
 most `PIN_THETA²`) and its conditional covariances, and `pinned` flags exactly
 the diagonals the fold leaves 0, each with its whole column 0.
-
-The AGQ route (`nagq > 1`, the `deviance::laplace_deviance` gate) is the
-exception. The vector AGQ product grid sits in the `u = Λ⁻¹b` coordinates, so
-the same Σ under a rotated Λ integrates to a different deviance. There the fold
-runs on a copy that only sets the pin flags; θ, the re-evaluation and the SE
-pass keep the search's own Λ, so the reported deviance is the value the search
-reached, not a second quadrature of the same Σ.
 
 Unlike the LMM path, the GLMM path then checks the pinned re-evaluation
 against the search's own best objective (after a polish, below, the
@@ -1792,6 +1778,8 @@ Two genuinely different Wald covariances are offered, selected by `WaldSe`:
   the free θ and β before its Cholesky, and their rows of the θ covariance are
   exactly zero.
 
+  A column of Λ that is 0 as a whole (a pinned variance) enters the deviance through its square only, so its Hessian block separates from the rest. The entry beside the zero diagonal turns Σ toward the next column, along which the deviance is stationary, so the block need not be positive definite. When the Cholesky fails, it is repeated without those columns, which leaves the joint Hessian of the model without the pinned terms; their SDs then have no SE. Vector AGQ leaves them out from the start where two or more columns are 0, because its node placement has no derivative along them.
+
   **Rung 1 — the assembled pass** (`assembled::joint_hessian`), the default on
   all three `A`-layouts and at every `m = n_theta + p`. The total derivative of
   the profiled Laplace deviance `D*(γ) = F(γ, û(γ))` is closed form in the
@@ -1978,7 +1966,7 @@ Two genuinely different Wald covariances are offered, selected by `WaldSe`:
   `Cov(β̂) = L⁻ᵀ·Cov(β̃)·L⁻¹` maps back, so a nearly collinear `X` keeps its
   digits and the stencil's β steps follow the design's own scale; random-effect
   slopes are still read from `X`, through `z_buf` on every layout.
-  If the joint Hessian is non-PD, or a perturbed deviance is non-finite
+  If the joint Hessian is non-PD without the zero columns too, or a perturbed deviance is non-finite
   (the few-cluster failure mode), the covariance falls back to the Rx/Schur one
   and reports `FdHessianStatus::NonPdFellBackToRx`.
 

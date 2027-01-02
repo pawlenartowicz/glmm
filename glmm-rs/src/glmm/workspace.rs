@@ -97,9 +97,10 @@ pub(crate) struct PirlsScratch<T: Scalar> {
     /// (`agq::agq_len`): scalar (`q_p==1`) is `7·n_primary` (data part
     /// of the center loglik | node shift | node data sum | running
     /// `Σ_j w_j·expm1(x_cj)` | the generic compressed route's two sums | its
-    /// reach); vector (`q_p∈2..=3`) is `2·n_primary + k^q·(q+1)` (data part of
-    /// the center loglik | running `Σ_j W_j·expm1(x_cj)` | product-grid node
-    /// table: z-vector and product weight per node).
+    /// reach); vector (`q_p∈2..=3`) is `(2 + q²)·n_primary + k^q·(q+1)`
+    /// (data part of the center loglik | running `Σ_j W_j·expm1(x_cj)` | node
+    /// frames (`agq_frame::node_frame`) | product-grid node table: z-vector and
+    /// product weight per node).
     pub agq_scratch: Vec<T>,
     /// Row-major `n×p` copy of the fitted design `X`, refilled at the start of
     /// every `f64` β-Profile solve of the blocked and structured kernels

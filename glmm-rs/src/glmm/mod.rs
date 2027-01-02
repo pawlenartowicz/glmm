@@ -397,6 +397,7 @@ pub struct GlmmFit {
 mod agq;
 pub(crate) mod agq_blocks;
 mod agq_fast;
+mod agq_frame;
 mod agq_gradient;
 mod assembled;
 mod bobyqa_route;

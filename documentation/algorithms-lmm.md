@@ -598,8 +598,7 @@ non-canonical Λ it need not, and a diagonal is flagged exactly when it is
 0. It is not in general a zero standard deviation: at a correlation boundary
 (`|ρ| = 1`) the trailing diagonal pins while that component's own variance,
 the rest of its Λ row, stays positive. The GLMM
-path runs the same step, except on its AGQ route, where only the pin flags use
-the canonical form ([`algorithms-glmm.md`](algorithms-glmm.md) has the reason).
+path runs the same step.
 `canonicalize_pinned_blocks` itself skips a block
 whose `q` is past `MAX_PRIMARY_Q` (`src/lmm/mod.rs`), which only the sparse
 route ever builds, so on that route a pinned diagonal can sit above a live

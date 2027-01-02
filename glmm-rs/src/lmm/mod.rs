@@ -1535,12 +1535,6 @@ pub fn primary_lambda<T: Scalar>(theta: &[T], q: usize, lam: &mut [T]) {
 /// Σ then loses that pivot (at most `PIN_THETA²`) and the column's
 /// conditional covariances with the later components.
 ///
-/// The vector AGQ deviance is NOT a function of Σ alone: its product
-/// Gauss–Hermite grid sits in the `u = Λ⁻¹b` coordinates, so the same Σ under
-/// a rotated Λ integrates to a different value. `glmm::fit_glmm` therefore
-/// canonicalizes only a copy on its AGQ route, for the pin flags, and keeps the
-/// search's own Λ.
-///
 /// `Diagnostics::pinned` depends on it: without this fold, a pin flag could
 /// sit on a column with a live off-diagonal, a direction in which Σ still
 /// varies. With it, a pin flags a rank-deficient direction of Σ (zero variance
@@ -1686,15 +1680,7 @@ pub(crate) fn fix_mode_signs(
 /// `MAX_PRIMARY_Q` a diagonal is flagged exactly when it is 0, its whole
 /// column is 0, and no diagonal is left in (0, `PIN_THETA`]. Nothing moves
 /// unless a diagonal pinned, so an interior endpoint stays bit-identical.
-///
-/// `flags_on_copy` is the GLMM's AGQ route: θ keeps the search's Λ (sign fix
-/// and first pin only), and the canonical fold runs on the copy, which only
-/// decides the flags. The copy has `theta`'s length.
-pub(crate) fn pin_endpoint(
-    g: &LmmGroupings,
-    theta: &mut [f64],
-    flags_on_copy: Option<&mut [f64]>,
-) -> (bool, u64) {
+pub(crate) fn pin_endpoint(g: &LmmGroupings, theta: &mut [f64]) -> (bool, u64) {
     fix_column_signs(g, theta);
     // A negated column carries its structural zeros as −0.
     g.zero_structural(theta);
@@ -1703,7 +1689,7 @@ pub(crate) fn pin_endpoint(
             theta[ti] = 0.0;
         }
     }
-    fold_endpoint(g, theta, flags_on_copy, PivotFloor::Pin)
+    fold_endpoint(g, theta, PivotFloor::Pin)
 }
 
 /// The canonical fold of an endpoint whose sign fix has run, under `floor`,
@@ -1713,28 +1699,15 @@ pub(crate) fn pin_endpoint(
 /// a diagonal the polish held at 0 stays flagged where the fold leaves it 0,
 /// and a new diagonal in (0, `PIN_THETA`] is not pinned (the trace floor
 /// still zeroes a pivot below the round-off of Σ, `q·ε·tr Σ`).
-/// `flags_on_copy` as in [`pin_endpoint`].
-pub(crate) fn fold_endpoint(
-    g: &LmmGroupings,
-    theta: &mut [f64],
-    flags_on_copy: Option<&mut [f64]>,
-    floor: PivotFloor,
-) -> (bool, u64) {
-    let theta_c = match flags_on_copy {
-        Some(copy) => {
-            copy.copy_from_slice(theta);
-            copy
-        }
-        None => theta,
-    };
-    if canonicalize_pinned_blocks(g, theta_c, floor) {
+pub(crate) fn fold_endpoint(g: &LmmGroupings, theta: &mut [f64], floor: PivotFloor) -> (bool, u64) {
+    if canonicalize_pinned_blocks(g, theta, floor) {
         // The refactor's zeros between independent terms can be −0.
-        g.zero_structural(theta_c);
+        g.zero_structural(theta);
     }
     let mut pinned = false;
     let mut components = 0u64;
     for (k, &ti) in g.diagonal_theta().iter().enumerate() {
-        if theta_c[ti] == 0.0 {
+        if theta[ti] == 0.0 {
             pinned = true;
             if k < u64::BITS as usize {
                 components |= 1u64 << k;
@@ -3037,7 +3010,7 @@ pub fn fit_lmm(
         theta_endpoint.copy_from_slice(theta);
         fix_column_signs(kernel.groupings(), theta_endpoint);
         kernel.groupings().zero_structural(theta_endpoint);
-        flags = pin_endpoint(kernel.groupings(), theta, None);
+        flags = pin_endpoint(kernel.groupings(), theta);
     }
 
     // Pin eval at θ̂ — refreshes factor/σ̂² at the accepted-or-capped point

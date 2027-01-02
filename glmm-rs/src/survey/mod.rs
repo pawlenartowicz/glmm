@@ -799,7 +799,7 @@ fn pin_pass(
     let mut endpoint = theta.to_vec();
     fix_column_signs(gr, &mut endpoint);
     gr.zero_structural(&mut endpoint);
-    let (pinned, mask) = pin_endpoint(gr, theta, None);
+    let (pinned, mask) = pin_endpoint(gr, theta);
     if pinned && !pin_kept(objective(theta), best) {
         theta.copy_from_slice(&endpoint);
         return 0;

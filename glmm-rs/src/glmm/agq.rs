@@ -146,8 +146,8 @@ pub(super) fn agq_eligible(family: Family, nagq: u8, primary_q: usize) -> bool {
 }
 
 /// Scratch length for `agq_scratch`, mirroring the f64 `ws.pirls.agq_scratch` field's
-/// shape rule exactly: the vector kernel (`q_p ≥ 2`) needs `2·s` (data part of
-/// `ℓ_c(ũ_c)` | running node sum `Σ_j W_j·expm1(x_cj)`) plus a per-eval
+/// shape rule exactly: the vector kernel (`q_p ≥ 2`) needs `(2 + q_p²)·s` (data part
+/// of `ℓ_c(ũ_c)` | running node sum `Σ_j W_j·expm1(x_cj)` | node frame) plus a per-eval
 /// product-grid node table of `nagq^q_p · (q_p+1)`; the scalar kernel
 /// (`q_p == 1`) needs `7·s` (data part of `ℓ_c(ũ_c)` | node shift `h_cj` | node
 /// data sum | running node sum `Σ_j w_j·expm1(x_cj)` | the compressed route's
@@ -157,7 +157,7 @@ pub(super) fn agq_eligible(family: Family, nagq: u8, primary_q: usize) -> bool {
 pub(super) fn agq_len(s: usize, q_p: usize, nagq: u8) -> usize {
     if q_p >= 2 {
         let kq = (nagq as usize).pow(q_p as u32);
-        (2 * s + kq * (q_p + 1)).max(1)
+        (2 * s + s * q_p * q_p + kq * (q_p + 1)).max(1)
     } else {
         (7 * s).max(1)
     }
@@ -703,13 +703,14 @@ pub(crate) fn agq_deviance<T: Scalar>(
 /// nodes; Smolyak deferred), **odd** `k` (a node at the mode ⇒ the k=1≡Laplace
 /// reduction). Binomial/Poisson/NB/Gamma (see
 /// `fit::common::assert_model_shape`); Gamma arrives on prior weights `wᵢ/φ`. Adaptive transform per
-/// cluster: `u_cj = ũ_c + √2·L_cᵀ⁻¹·z_j`, `L_c` = the `q×q` Cholesky factor of
+/// cluster: `u_cj = ũ_c + √2·S_c·z_j`, `S_c·S_cᵀ = A_c⁻¹` the root that makes the
+/// value a function of `Σ` alone (`agq_frame`), from `L_c` = the `q×q` Cholesky factor of
 /// `A_c` (`glmm_block_chol`'s per-block output, reused as-is). Per node the
 /// generalizations from the scalar path are all direct — `η_i` per row is
 /// `eta_fixed[i] + z_i·(Λ_p·u_cj)`; the node weight is the product
 /// `W_j = Π_d w_{j_d}` and the Liu–Pierce reweight the sum `‖z_j‖² = Σ_d z_{j_d}²`;
 /// the scale term is `−½ log|A_c|`. With `B_c = A_c − I` (`PirlsScratch::a_excess`,
-/// kept apart from `A_c`) and `h_cj = u_cj − ũ_c = √2·L_cᵀ⁻¹·z_j`,
+/// kept apart from `A_c`) and `h_cj = u_cj − ũ_c = √2·S_c·z_j`,
 /// `‖z_j‖² = ½·h_cjᵀ A_c h_cj`, so
 /// ```text
 ///   ℓ_c(u)     = Σ_{i∈c} −½·w_i·dev_resid(family, y_i, g⁻¹(η_i(u))) − ½‖u‖²
@@ -807,12 +808,20 @@ pub(crate) fn agq_deviance_vec<T: Scalar>(
     let kq = k.pow(q as u32);
 
     // Scratch: the data part of ℓ_c(ũ_c) (s) | running Σ_j W_j·expm1(x_cj) (s) |
-    // product-grid node table (k^q·(q+1): the q z-vector components + the
-    // product weight W_j per node). Per-cluster temporaries (h_cj, v_cj) are
-    // [T;3] stack arrays. Sized by `agq_len` — change together.
+    // node frames √2·S_c (s·q²) | product-grid node table (k^q·(q+1): the q
+    // z-vector components + the product weight W_j per node). Per-cluster
+    // temporaries (h_cj, v_cj) are [T;3] stack arrays. Sized by `agq_len` —
+    // change together.
     let (ctr, rest) = agq_scratch.split_at_mut(s);
-    let (sum, node_tbl) = rest.split_at_mut(s);
+    let (sum, rest) = rest.split_at_mut(s);
+    let (frames, node_tbl) = rest.split_at_mut(s * q * q);
     let node_tbl = &mut node_tbl[..kq * (q + 1)];
+    for (f, l) in frames
+        .chunks_exact_mut(q * q)
+        .zip(a_blocks.chunks_exact(q * q))
+    {
+        super::agq_frame::node_frame(lam, l, q, f);
+    }
 
     // Hoist the k^q node table once per eval (parameter-independent within an
     // eval), shared read-only across clusters. Multi-index t = (j_0,…,j_{q-1})
@@ -865,7 +874,7 @@ pub(crate) fn agq_deviance_vec<T: Scalar>(
             T::as_f64s(prob),
             T::as_f64s(eta_fixed),
             T::as_f64s(u),
-            T::as_f64s(a_blocks),
+            T::as_f64s(frames),
             T::as_f64s(a_excess),
             T::as_f64s(lam),
             T::as_f64s(node_tbl),
@@ -902,14 +911,14 @@ pub(crate) fn agq_deviance_vec<T: Scalar>(
     let lam_ro: &[T] = lam;
     let eta_fixed_ro: &[T] = eta_fixed;
     let u_ro: &[T] = u;
-    let a_blocks_ro: &[T] = a_blocks;
+    let frames_ro: &[T] = frames;
     let a_excess_ro: &[T] = a_excess;
     let ctr_ro: &[T] = ctr;
     let node_tbl_ro: &[T] = node_tbl;
     // Cluster `c`'s node sum.
     let per_cluster = |c: usize, sum_c: &mut T| {
         let rows = cluster_rows.cluster_rows(c);
-        let lblk = &a_blocks_ro[c * q * q..c * q * q + q * q]; // L_c (row-major lower)
+        let fblk = &frames_ro[c * q * q..c * q * q + q * q];
         let bblk = &a_excess_ro[c * q * q..c * q * q + q * q]; // B_c (row-major lower)
         let ubase = c * q;
         let mut acc_sum = T::ZERO;
@@ -918,18 +927,14 @@ pub(crate) fn agq_deviance_vec<T: Scalar>(
             let znode = &node_tbl_ro[nbase..nbase + q];
             // Stored lifted, so its lanes are zero.
             let wt = node_tbl_ro[nbase + q].value();
-            // h_cj = √2·L_cᵀ⁻¹·z_j: back-solve L_cᵀ·w = z (upper-tri), then scale.
-            // L_cᵀ[r][cc] = L_c[cc][r] = lblk[cc·q + r].
+            // h_cj = √2·S_c·z_j.
             let mut h = [T::ZERO; 3];
-            for r in (0..q).rev() {
-                let mut v = znode[r];
-                for cc in (r + 1)..q {
-                    v -= lblk[cc * q + r] * h[cc];
+            for r in 0..q {
+                let mut v = T::ZERO;
+                for cc in 0..q {
+                    v += fblk[r * q + cc] * znode[cc];
                 }
-                h[r] = v / lblk[r * q + r];
-            }
-            for hr in &mut h[..q] {
-                *hr = hr.scale(std::f64::consts::SQRT_2);
+                h[r] = v;
             }
             // v_cj = Λ_p·(ũ_c + h_cj) (Λ_p lower-tri row-major = lam).
             let mut v_cj = [T::ZERO; 3];
