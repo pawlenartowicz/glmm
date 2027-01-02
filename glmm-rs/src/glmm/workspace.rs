@@ -8,6 +8,7 @@ use faer::sparse::linalg::SupernodalThreshold;
 use faer::sparse::{SparseColMat, Triplet};
 use faer::{Mat, MatMut, MatRef, Par, Side, Spec};
 
+use super::bobyqa_route::JOINT_INFO_UNIT;
 use crate::lmm::{LmmGroupings, GLMM_RHO_BEGIN, GLMM_RHO_END, GLMM_RHO_POLISH};
 use crate::scalar::Scalar;
 
@@ -615,9 +616,11 @@ impl PostPinScratch {
 /// same model in either coordinate; only the path BOBYQA takes changes.
 /// `G` is never formed: with `√W·X = Q·R = Q·D·U` the factor the LMM kernels
 /// orthogonalize by (`lmm::DesignQr`), `Lᵀ = R/√Σw = diag(D/√Σw)·U`.
-/// [`Self::set_info`] builds `L` from a β information instead, for the joint
-/// search's second pass (`glmm::JOINT_RECHECK_TOL`) and the trough polish
-/// (`crate::lmm::PIN_POLISH_DROP`).
+/// [`Self::set_info`] builds `L` from a β information instead, for the gradient
+/// search, the joint search's second pass (`glmm::JOINT_RECHECK_TOL`) and the
+/// trough polish (`crate::lmm::PIN_POLISH_DROP`);
+/// [`Self::set_info_over_design`] does for the joint search of an AGQ fit with
+/// one random effect.
 pub(crate) struct BetaScale {
     /// `U` and `D` of this fit's design.
     qr: crate::lmm::DesignQr,
@@ -631,6 +634,8 @@ pub(crate) struct BetaScale {
     /// The joint point in the caller's β units handed to the objective, length
     /// `n_theta + p` (+1 on NB and Gamma).
     point: Vec<f64>,
+    /// `2p×p`: the rows [`Self::set_info_over_design`] factors.
+    stacked: Mat<f64>,
 }
 
 impl BetaScale {
@@ -641,6 +646,7 @@ impl BetaScale {
             row: vec![0.0; p],
             active: false,
             point: vec![0.0; len],
+            stacked: Mat::zeros(2 * p, p),
         }
     }
 
@@ -683,6 +689,42 @@ impl BetaScale {
             for (s, &d) in self.scale.iter_mut().zip(self.qr.r_diag()) {
                 *s = d / r;
             }
+        }
+        self.active
+    }
+
+    /// [`Self::set_info`] at the normalizer [`JOINT_INFO_UNIT`], plus the
+    /// design's metric: `L·Lᵀ = S/unit + XᵀWX/Σw`. A unit step along a β̃ axis
+    /// then raises the deviance by at most about `unit` and moves η by at most
+    /// 1 in weighted root mean square, so an information that is nearly 0 where
+    /// it is taken (saturated rows) cannot stretch an axis. `f` as there, left
+    /// unchanged; `x`, `w` and `n` as in [`Self::set`].
+    pub(crate) fn set_info_over_design(
+        &mut self,
+        f: MatRef<f64>,
+        x: MatRef<f64>,
+        w: &[f64],
+        n: usize,
+    ) -> bool {
+        self.set(x, w, n);
+        if !self.active {
+            return false;
+        }
+        let p = f.nrows();
+        let mut rows = std::mem::replace(&mut self.stacked, Mat::new());
+        for j in 0..p {
+            let col = rows.col_as_slice_mut(j);
+            col.fill(0.0);
+            for i in 0..=j {
+                col[i] = f[(j, i)] / JOINT_INFO_UNIT.sqrt();
+            }
+            col[p + j] = 1.0;
+            self.to_search(&mut col[p..]);
+        }
+        self.active = self.qr.set_from_rows(rows.as_ref(), |_| 1.0, &mut self.row);
+        self.stacked = rows;
+        if self.active {
+            self.scale.copy_from_slice(self.qr.r_diag());
         }
         self.active
     }
@@ -1099,6 +1141,9 @@ pub struct GlmmWorkspace {
     /// Hessian at least once, so `bfgs` holds an estimate a curvature hint can
     /// be taken from. Reset at the top of every `fit_glmm`.
     pub(crate) grad_hint_ready: bool,
+    /// Whether the last `fit_glmm` searched from a caller's θ₀ with a diagonal
+    /// above `grad_route::GRAD_WARM_THETA_MAX`, in the search's units.
+    pub(crate) searched_far: bool,
     /// The caller's opt-in to whitening β̃ by the β information on a Laplace
     /// gradient search (`FitWorkspace::set_beta_info_scaling`). `false` by
     /// default: the search whitens β̃ by the design (`BetaScale::set`).
@@ -1108,8 +1153,8 @@ pub struct GlmmWorkspace {
     /// false and trusts the start.
     pub(crate) check_start_separation: bool,
     /// Whether the last gradient search ran on β̃ whitened by the β
-    /// information (`BetaScale::set_info`, a Laplace fit on the opt-in
-    /// without a caller's hint) rather than by the design. Its estimate is
+    /// information (`BetaScale::set_info`, an AGQ fit or a Laplace fit on the
+    /// opt-in, without a caller's hint) rather than by the design. Its estimate is
     /// then mapped into the design's coordinates by `grad_beta_map` before a
     /// curvature hint is taken from it.
     pub(crate) grad_beta_info: bool,
@@ -1643,6 +1688,7 @@ impl GlmmWorkspace {
             grad_scratch: Vec::new(),
             grad_hint_in: None,
             grad_hint_ready: false,
+            searched_far: false,
             beta_info_scaling: false,
             check_start_separation: false,
             grad_beta_info: false,

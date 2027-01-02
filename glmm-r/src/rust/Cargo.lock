@@ -248,7 +248,7 @@ dependencies = [
 
 [[package]]
 name = "fastglmm"
-version = "0.11.0"
+version = "0.11.1"
 dependencies = [
  "extendr-api",
  "glmm-r",
@@ -379,7 +379,7 @@ checksum = "d2c81fb5260e37854d09d5c87183309fd8c555b75289427884b25660bc87a85e"
 
 [[package]]
 name = "glmm"
-version = "0.11.0"
+version = "0.11.1"
 dependencies = [
  "bobyqa",
  "commonstats",
@@ -391,7 +391,7 @@ dependencies = [
 
 [[package]]
 name = "glmm-bind"
-version = "0.11.0"
+version = "0.11.1"
 dependencies = [
  "commonstats",
  "glmm",
@@ -399,7 +399,7 @@ dependencies = [
 
 [[package]]
 name = "glmm-r"
-version = "0.11.0"
+version = "0.11.1"
 dependencies = [
  "extendr-api",
  "glmm-bind",

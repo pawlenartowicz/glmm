@@ -48,6 +48,7 @@ def test_module_surface():
         "PrecisionLimitedWarning",
         "PredictSeModelBasedWarning",
         "ProfileTable",
+        "RandomEffectsImplausibleWarning",
         "RepeatedGroupingWarning",
         "RobustDfSmallWarning",
         "RobustSeUnidentifiedWarning",

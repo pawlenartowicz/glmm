@@ -10944,15 +10944,8 @@ fn joint_search_reaches_the_optimum_when_working_weights_span_decades() {
 /// band is the check's one unit. The lower band only catches a gross error:
 /// at 14 decades the exact profile itself stops up to 10.7 units above the
 /// Laplace optimum (the Laplace objective at the AGQ endpoint is that much
-/// lower), so AGQ can land that far below it. On wasm32 without simd128 the
-/// last pass stops higher: seed 4 at 14 decades ends 1.16 above the exact
-/// profile, with the check and all three passes run (2026-11-20), so the test
-/// is ignored there.
+/// lower), so AGQ can land that far below it.
 #[test]
-#[cfg_attr(
-    all(target_arch = "wasm32", not(target_feature = "simd128")),
-    ignore = "plain wasm32 ends seed 4 at 14 decades 1.16 units above the exact profile"
-)]
 fn agq_search_reaches_the_optimum_when_working_weights_span_fourteen_decades() {
     for seed in [12345u64, 1, 2, 3, 4] {
         for decades in [13.75, 14.0] {
@@ -11736,6 +11729,44 @@ fn a_far_warm_start_that_fails_falls_back_to_the_cold_fit() {
     }
 }
 
+/// An AGQ fit started at a random-effect SD of 60 or 91 on 0/1 clusters that
+/// are nearly all zeros. Its first search converges at SD 150, −2 log L 6.530;
+/// the cold fit, glmm's own and the reference here, ends at SD 30, 5.589.
+#[test]
+fn a_far_warm_start_that_converges_higher_ends_at_the_cold_fit() {
+    let x: Vec<f64> = [
+        0.0, -2.9, 1.7, -0.1, -1.0, -0.6, -0.8, 0.9, 0.1, 0.7, -0.5, -0.6, 0.0, -0.5, 0.2,
+    ]
+    .iter()
+    .flat_map(|&v| [1.0, v])
+    .collect();
+    let mut y = [0.0; 15];
+    y[12] = 1.0;
+    let ids = GroupIds::new(vec![0, 0, 0, 1, 1, 1, 2, 2, 2, 3, 3, 4, 5, 6, 7]);
+    let data = Data::new(&x, &y, 15, 2).ids(&ids);
+    let spec = ModelSpec::mixed(
+        Family::Binomial {
+            link: BinomialLink::Logit,
+        },
+        ReStructure::intercept(),
+    );
+    let opts = FitOptions {
+        nagq: 7,
+        ..FitOptions::default()
+    };
+    let cold = crate::fit(&data, &spec, &opts).unwrap();
+    for theta0 in [60.0, 91.0] {
+        let start = StartValues::new(vec![-38.9, 0.32], vec![theta0]);
+        let warm = crate::fit_with_start(&data, &spec, &start, &opts).unwrap();
+        assert!(cold.converged() && warm.converged(), "θ₀ {theta0}");
+        assert_dev_close(
+            -2.0 * warm.loglik(),
+            -2.0 * cold.loglik(),
+            &format!("θ₀ {theta0}: warm vs cold"),
+        );
+    }
+}
+
 /// In a binomial GLMM, a search warm-started at β₀ = (1e14, 0) or (1e300, 0)
 /// ends where it started, at a deviance of about 5.8·β₀, flagged
 /// `precision_limited`; the fit then searches again from the cold start and
@@ -11765,5 +11796,117 @@ fn a_huge_warm_beta_is_not_reported_converged_at_the_start() {
             &format!("β₀ {b0}: warm vs cold"),
         );
         assert_eq!(warm.singular(), cold.singular(), "β₀ {b0}: singular");
+    }
+}
+
+/// With 1e9 binomial trials per row the Laplace approximation is exact to about
+/// the inverse of the trials, so an AGQ fit has to end at the Laplace deviance: on
+/// the gradient route (20 rows per group) and on BOBYQA (55).
+#[test]
+fn agq_fits_of_huge_trial_counts_end_at_the_laplace_optimum() {
+    let logit = Family::Binomial {
+        link: BinomialLink::Logit,
+    };
+    for rows in [20usize, 55] {
+        let u = [0.9, -0.4, 0.3, -1.1, 0.5, -0.2];
+        let n = rows * u.len();
+        let (mut x, mut y) = (Vec::new(), Vec::new());
+        for i in 0..n {
+            let xi = (1.7 * i as f64).sin();
+            let eta = 0.2 + 0.5 * xi + u[i / rows] + 1e-3 * (2.9 * i as f64).cos();
+            x.extend([1.0, xi]);
+            y.push(1.0 / (1.0 + (-eta).exp()));
+        }
+        let ids = GroupIds::new((0..n).map(|i| (i / rows) as u32).collect());
+        let w = vec![1e9; n];
+        let data = Data::new(&x, &y, n, 2).ids(&ids).weights(&w);
+        let spec = ModelSpec::mixed(logit, ReStructure::intercept());
+        let fit = |nagq| {
+            let opts = FitOptions {
+                nagq,
+                ..FitOptions::default()
+            };
+            crate::fit(&data, &spec, &opts).unwrap()
+        };
+        let (agq, laplace) = (fit(7), fit(1));
+        assert!(agq.converged() && laplace.converged(), "{rows} rows");
+        assert_dev_close(
+            agq.deviance(),
+            laplace.deviance(),
+            &format!("{rows} rows per group: AGQ vs Laplace"),
+        );
+    }
+}
+
+/// Gamma rows of prior weight 1e12 beside rows of weight 1. The dispersion is so
+/// small that the Laplace approximation is exact to rounding, so an AGQ fit has
+/// to end at the Laplace deviance, 28.43. Scaled by the design alone, the search
+/// stops converged at 189.39.
+#[test]
+fn agq_fit_of_gamma_rows_with_uneven_weights_ends_at_the_laplace_optimum() {
+    let (rows, u) = (8usize, [0.9, -0.4, 0.3]);
+    let n = rows * u.len();
+    let (mut x, mut y, mut w) = (Vec::new(), Vec::new(), Vec::new());
+    for i in 0..n {
+        let xi = (1.7 * i as f64).sin();
+        x.extend([1.0, xi]);
+        y.push((0.2 + 0.5 * xi + u[i / rows] + 1e-5 * (2.9 * i as f64).cos()).exp());
+        w.push(if i % rows < 2 { 1e12 } else { 1.0 });
+    }
+    let ids = GroupIds::new((0..n).map(|i| (i / rows) as u32).collect());
+    let data = Data::new(&x, &y, n, 2).ids(&ids).weights(&w);
+    let gamma = Family::Gamma {
+        link: crate::GammaLink::Log,
+    };
+    let spec = ModelSpec::mixed(gamma, ReStructure::intercept());
+    let fit = |nagq| {
+        let opts = FitOptions {
+            nagq,
+            ..FitOptions::default()
+        };
+        crate::fit(&data, &spec, &opts).unwrap()
+    };
+    let (agq, laplace) = (fit(7), fit(1));
+    assert!(agq.converged() && laplace.converged());
+    assert_dev_close(agq.deviance(), laplace.deviance(), "AGQ vs Laplace");
+}
+
+/// A gradient search that hands over to BOBYQA is not reported as capped over a
+/// difference the deviance's rounding makes. At 1e10 binomial trials per row two
+/// values at one optimum differ by about 1e-5, more than `joint_recheck_band`.
+#[test]
+fn agq_hand_over_ignores_the_rounding_of_huge_trial_counts() {
+    let logit = Family::Binomial {
+        link: BinomialLink::Logit,
+    };
+    for (seed, levels) in [(63_363u64, 14usize), (118_796, 11), (126_715, 12)] {
+        let (rows, mut s) = (20, seed);
+        let n = rows * levels;
+        let u: Vec<f64> = (0..levels).map(|_| 1.5 * lcg(&mut s)).collect();
+        let (mut x, mut y) = (Vec::new(), Vec::new());
+        for i in 0..n {
+            let xi = lcg(&mut s);
+            let eta = 0.2 + 0.5 * xi + u[i / rows] + 2e-5 * lcg(&mut s);
+            x.extend([1.0, xi]);
+            y.push(1.0 / (1.0 + (-eta).exp()));
+        }
+        let ids = GroupIds::new((0..n).map(|i| (i / rows) as u32).collect());
+        let w = vec![1e10; n];
+        let data = Data::new(&x, &y, n, 2).ids(&ids).weights(&w);
+        let spec = ModelSpec::mixed(logit, ReStructure::intercept());
+        let fit = |nagq| {
+            let opts = FitOptions {
+                nagq,
+                ..FitOptions::default()
+            };
+            crate::fit(&data, &spec, &opts).unwrap()
+        };
+        let (agq, laplace) = (fit(7), fit(1));
+        assert!(agq.converged(), "seed {seed}: not converged");
+        assert_dev_close(
+            agq.deviance(),
+            laplace.deviance(),
+            &format!("seed {seed}: AGQ vs Laplace"),
+        );
     }
 }

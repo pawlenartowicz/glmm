@@ -3,7 +3,7 @@
 
 use bobyqa::Status;
 
-use super::bobyqa_route::{any_within, bobyqa_scaled, NON_FINITE_RADIUS};
+use super::bobyqa_route::{any_within, bobyqa_scaled, JOINT_INFO_UNIT, NON_FINITE_RADIUS};
 use super::deviance::{laplace_deviance, EvalScratch};
 use super::pirls::BetaMode;
 use super::workspace::FitData;
@@ -63,7 +63,8 @@ const GRAD_ASM_KEEP_BYTES: usize = 4 << 20;
 /// slot (the joint polish's inert one) is ignored.
 ///
 /// β is searched whitened, `β̃ = Lᵀβ` (`BetaScale`), and the β block of the
-/// gradient maps by `L⁻¹`. On a Laplace fit without a caller's hint `L` comes
+/// gradient maps by `L⁻¹`. On an AGQ fit, and on a Laplace fit on the caller's
+/// opt-in, in both cases without a caller's hint, `L` comes
 /// from the β information at the start (`BetaScale::set_info`, see
 /// `gradient_route`), elsewhere from the design (the joint
 /// BOBYQA search's `BetaScale::set`). In the caller's units
@@ -113,7 +114,8 @@ struct GradSearch<'a, 'd> {
     /// `Σ ln yᵢ`, the dispersion term's data constant (`SearchCtx`'s
     /// `gamma_sum_ln_y`); read on a free Gamma dispersion only.
     sum_ln_y: f64,
-    /// Every β̃ entry's start inverse curvature, `1/(2·Σ prior weight)`, when
+    /// Every β̃ entry's start inverse curvature, `1/(2·Σ prior weight)` (on AGQ
+    /// `1/(2·min(Σ prior weight, JOINT_INFO_UNIT))`), when
     /// β̃ is whitened by the β information (`gradient_route`'s `grad_beta_info`);
     /// `None` keeps the identity's entries.
     beta_inv_curv: Option<f64>,
@@ -265,8 +267,7 @@ impl crate::optim::GradObjective for GradSearch<'_, '_> {
     /// included (its curvatures are tens), is the identity's.
     ///
     /// β̃, when it is whitened by the β information (`beta_inv_curv`): every
-    /// entry `1/(2·Σ prior weight)`, the curvature `set_info` gives each β̃
-    /// axis. The driver keeps these entries out of Shanno's rescaling:
+    /// entry the inverse of the curvature `set_info` gives each β̃ axis. The driver keeps these entries out of Shanno's rescaling:
     /// rescaled from the first secant pair, β̃ ended fits certified up to
     /// 1.8e-4 above the optimum, the decrement `½·gᵀHg` too small (measured
     /// 2026-10-20).
@@ -449,9 +450,10 @@ pub(super) fn gradient_route<'a>(
     // prior weights, which leaves the deviance's curvature along a β̃
     // axis at about 2·Σ(working weight), except along the coefficients
     // the random effects absorb: on four measured cells (2026-10-20) the
-    // intercept's was 30 to 77 where 2·Σw was 5,800 to 81,000. So on the
-    // caller's opt-in (`FitWorkspace::set_beta_info_scaling`), on a
-    // Laplace fit without a caller's hint, one `ProfilePql` solve at the
+    // intercept's was 30 to 77 where 2·Σw was 5,800 to 81,000. So on every
+    // AGQ fit, and on a Laplace fit on the caller's opt-in
+    // (`FitWorkspace::set_beta_info_scaling`), unless the caller gave a
+    // hint, one `ProfilePql` solve at the
     // start fills `border.schur` with the β information net of what the
     // random effects absorb, and `set_info` whitens by it: every β̃ axis
     // then has curvature about 2·Σ(prior weight), the value
@@ -464,15 +466,21 @@ pub(super) fn gradient_route<'a>(
     // tolerance and its border is the one this solve would leave. A solve
     // that is not finite, or an information `set_info` refuses, keeps
     // the design whitening and the identity start. A hinted fit keeps
-    // them too, since its hint is in the design's coordinates; AGQ keeps
-    // them because its seed was not measured on this whitening. It is
-    // off by default because it costs cold fits more than it saves: on
-    // 144 cold fits of data built unlike the accuracy grid it took 21%
+    // them too, since its hint is in the design's coordinates. On Laplace
+    // it is off by default because it costs cold fits more than it saves:
+    // on 144 cold fits of data built unlike the accuracy grid it took 21%
     // more evaluations, against 2% to 6% fewer on warm ones (2026-10-21).
+    // AGQ needs it to end at the optimum. The first step scales the whole
+    // identity start by β's curvature, θ's entry with it, so at 1e8 and
+    // more binomial trials per row θ hardly moves and the certificate,
+    // which reads the same matrix, passes there: on the design whitening
+    // such fits end up to 160 units high, converged. The normalizer is at most
+    // `JOINT_INFO_UNIT` on AGQ, so that the polish after the search takes
+    // steps of that size in the deviance.
     beta_scale.set(x, &prior_w[..n], n);
     *grad_beta_info = false;
     let mut beta_inv_curv = None;
-    if *beta_info_scaling && nagq == 1 && grad_hint.is_none() {
+    if (*beta_info_scaling || nagq > 1) && grad_hint.is_none() {
         let (t, lset) = grad_beta_map.split_at_mut(p * p);
         // `L_setᵀ` column by column, for the hint map below.
         for j in 0..p {
@@ -503,10 +511,13 @@ pub(super) fn gradient_route<'a>(
                 &mut info_counters,
             )
             .is_finite();
-        let sw: f64 = prior_w[..n].iter().sum();
-        if finite && beta_scale.set_info(sc.border.schur.as_mut(), sw) {
+        let mut unit: f64 = prior_w[..n].iter().sum();
+        if nagq > 1 {
+            unit = unit.min(JOINT_INFO_UNIT);
+        }
+        if finite && beta_scale.set_info(sc.border.schur.as_mut(), unit) {
             *grad_beta_info = true;
-            beta_inv_curv = Some(1.0 / (2.0 * sw));
+            beta_inv_curv = Some(1.0 / (2.0 * unit));
             // T = L_setᵀ·L_info⁻ᵀ: column j is `L_setᵀ` applied to the
             // caller-units β of the information-whitened unit vector e_j.
             for j in 0..p {

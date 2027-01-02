@@ -19,6 +19,7 @@ pub(crate) mod tails;
 pub(crate) mod wald;
 
 pub use contrast::{ContrastError, ContrastF, ContrastNote, ContrastT, NoDfReason};
+pub(crate) use effect_size::mean_row_variance;
 pub use effect_size::{Icc, R2};
 pub use lr::{LrNote, LrTest};
 pub use profile::{ProfileError, ProfileInterval, ProfileIntervals, ProfileNote, ProfileParam};

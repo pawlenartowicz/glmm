@@ -631,6 +631,19 @@ def test_one_trial_per_level_marks_the_one_row_per_level_fits():
     assert not failures, "\n".join(failures)
 
 
+def test_no_fit_has_implausible_random_effects():
+    # The binomial fits with estimates have random-effect SDs below the note's cut, and the
+    # others have none.
+    fits = _fits()
+    failures = [
+        c.label
+        for c in fits
+        if any(n["kind"] == "random_effects_implausible" for n in c.m.diagnostics["notes"])
+    ]
+    assert len(fits) == 39
+    assert not failures, "\n".join(failures)
+
+
 def test_no_fit_is_at_the_gamma_dispersion_limit():
     # No row is Gamma, so the note on any of them is raised on the wrong family.
     fits = _fits()

@@ -1,6 +1,6 @@
 //! Block-diagonal PIRLS solve for the no-extras regime (`pirls_solve_blocked`).
 
-use super::control::{Merit, PirlsControl, Trial};
+use super::control::{eta_rounding, weighted_eta_sq, Merit, PirlsControl, Trial};
 use super::*;
 
 /// The block-diagonal Laplace layout: `A = M'WM + I` is `s` independent
@@ -954,33 +954,32 @@ pub(crate) fn pirls_solve_blocked<T: Scalar>(
             pen = pen_sq(&u[..k]);
         }
         if ctl.stop(it, (dev + pen).value(), logdet.value()) {
-            converged = true;
-            break;
-        }
-    }
-    // The returned `dev`, `log|A|` and per-block factor at the returned iterate,
-    // so the objective's three terms and the factor `blocked_schur_fill`
-    // inherits describe one point — see [`evaluate_at_mode`].
-    if converged {
-        match evaluate_at_mode(
-            &mut layout,
-            family,
-            nb_theta,
-            y,
-            prior_w,
-            weighted,
-            &eta_fixed[..],
-            &u[..],
-            &mut eta[..],
-            &mut prob[..],
-            &mut w[..],
-            n,
-        ) {
-            Some((d, ld)) => {
+            // The returned `dev`, `log|A|` and factor at the returned iterate, so
+            // the objective's three terms and the factor `blocked_schur_fill`
+            // inherits describe one point — see [`evaluate_at_mode`].
+            let Some((d, ld)) = evaluate_at_mode(
+                &mut layout,
+                family,
+                nb_theta,
+                y,
+                prior_w,
+                weighted,
+                &eta_fixed[..],
+                &u[..],
+                &mut eta[..],
+                &mut prob[..],
+                &mut w[..],
+                n,
+            ) else {
+                return fail();
+            };
+            let rounding = || eta_rounding(d.value(), weighted_eta_sq(&w[..n], &eta[..n]));
+            if !ctl.stepped_off((d + pen).value(), ld.value(), rounding) {
                 dev = d;
                 logdet = ld;
+                converged = true;
+                break;
             }
-            None => return fail(),
         }
     }
     (dev, pen, logdet, converged)

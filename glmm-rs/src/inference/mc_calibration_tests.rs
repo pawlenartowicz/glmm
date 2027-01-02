@@ -1282,7 +1282,7 @@ fn calibration_measurement() {
 /// [`gate_cell`] on every cell measured, the misses collected and asserted
 /// once. With `MC_CELLS` set, only the cells named are measured and gated,
 /// and a line says the run is a subset, not the release gate; a subset that
-/// gates nothing fails, and the full run must make all 4416 checks.
+/// gates nothing fails, and the full run must make all 4410 checks.
 #[test]
 fn calibration_gates() {
     let r_count = bands::MC_R as u64;
@@ -1324,8 +1324,8 @@ fn calibration_gates() {
     );
     if measured.len() == CELLS.len() {
         assert_eq!(
-            checks, 4416,
-            "MC gates: the full run made {checks} band checks, not the frozen set's 4416"
+            checks, 4410,
+            "MC gates: the full run made {checks} band checks, not the frozen set's 4410"
         );
     }
     assert!(
@@ -1952,7 +1952,7 @@ fn a_band_miss_names_cell_quantity_rate_band_and_z() {
     );
 }
 
-/// At nominal counts the gates make the frozen set's 4416 checks and pass.
+/// At nominal counts the gates make the frozen set's 4410 checks and pass.
 /// Each side of a band, the failure cap and the aliased guard pass a count at
 /// their bound and miss one dataset past it; a reported quantity has no gate.
 #[test]
@@ -1963,12 +1963,12 @@ fn gates_miss_just_past_their_bounds() {
         assert!(misses.is_empty(), "{misses:?}");
         total += checks;
     }
-    assert_eq!(total, 4416);
+    assert_eq!(total, 4410);
     let c = cell("k10_m3_gauss_rdi");
-    // satt_upper and satt_upper_f3 (9 quantities) and mix_slope, three α each.
-    assert_eq!(gate_cell(&c, &nominal_counts(&c)).0, 30);
+    // satt_upper (8 quantities) and mix_slope at three α, satt_upper_f3 at two.
+    assert_eq!(gate_cell(&c, &nominal_counts(&c)).0, 29);
     type Edit = fn(&mut Counts);
-    let cases: [(&str, &str, Edit, usize); 17] = [
+    let cases: [(&str, &str, Edit, usize); 22] = [
         // Upper, δ = 0: at most 0.05 + 4.5·SE = 0.0719 at α = 0.05.
         ("k10_m3_gauss_rdi", "satt_t_tg", |c| c.hits[1] = 143, 0),
         ("k10_m3_gauss_rdi", "satt_t_tg", |c| c.hits[1] = 144, 1),
@@ -2016,6 +2016,19 @@ fn gates_miss_just_past_their_bounds() {
         // the measurement.
         ("k50_m9_bern54_rdi", "wald_f3", |c| c.hits = [2000; 3], 0),
         ("k10_m3_gauss_rdis", "satt_f_f3", |c| c.hits = [2000; 3], 0),
+        // Gated at α = 0.05 and 0.10 only.
+        ("k10_m9_gauss_rdi", "satt_f_f3", |c| c.hits[0] = 2000, 0),
+        ("k10_m9_gauss_rdi", "satt_f_f3", |c| c.hits[1] = 144, 1),
+        // One side only: full coverage passes.
+        ("k20_m9_gauss_rdis", "satt_ci_b3", |c| c.hits = [2000; 3], 0),
+        ("k20_m9_gauss_rdis", "satt_ci_b3", |c| c.hits[1] = 1856, 1),
+        // Reported: past the failure cap.
+        (
+            "k20_m9_pois034_rdi",
+            "mix_intercept",
+            |c| (c.failed, c.used) = (26, 1974),
+            0,
+        ),
     ];
     for (name, q, edit, want) in cases {
         let c = cell(name);

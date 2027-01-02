@@ -428,6 +428,37 @@ test_that("port parity one_trial_per_level", {
   expect_identical(conditionMessage(res$cond), printed(row))
 })
 
+test_that("port parity random_effects_implausible", {
+  # Same fixture and call in glmm-py/tests/test_warnings.py - change together.
+  # validation/data/simulated/sim_bern_runaway_crossed.csv: 50 subjects with 2 rows
+  # each on 20 items, both true SDs 1. The Laplace deviance is lowest at SDs of 68
+  # and 52.
+  ones <- c(3, 22, 23, 47, 48, 49, 58, 76, 77, 80, 83)
+  items <- c(
+    19, 14, 6, 19, 14, 8, 4, 9, 7, 0, 13, 2, 10, 15, 10, 11, 10, 6, 17, 6, 9, 10, 10,
+    16, 0, 1, 3, 18, 9, 5, 13, 2, 13, 1, 7, 15, 16, 14, 16, 0, 4, 2, 17, 7, 11, 17, 6,
+    7, 13, 10, 14, 10, 14, 18, 6, 1, 2, 18, 10, 6, 0, 7, 18, 16, 3, 16, 17, 14, 8, 6,
+    11, 4, 0, 7, 16, 10, 14, 19, 4, 1, 3, 6, 15, 7, 5, 0, 13, 6, 17, 18, 10, 12, 17, 4,
+    11, 15, 2, 11, 3, 11)
+  k <- 0:99
+  d <- data.frame(y = as.numeric(k %in% ones), s = factor(sprintf("s%02d", k %/% 2L)),
+                  i = factor(sprintf("i%02d", items)))
+  res <- fit_catching(fastglmm(y ~ 1 + (1 | s) + (1 | i), d, family = binomial()),
+                      "fastglmm_random_effects_implausible")
+  expect_false(is.null(res$cond))
+  expect_true(res$fit$converged)
+  row <- only(res$fit, "random_effects_implausible")
+  expect_identical(c(row$tier, row$title), c("severe", "Implausibly large random effects"))
+  expect_identical(row$message, paste(
+    "The random effects of this fit have a standard deviation of 85.9 on the link scale.",
+    "At that size most groups have a predicted probability below 1% or above 99%. On 0/1",
+    "data with few rows or few events per group, the Laplace approximation can end at such",
+    "a point even when the true variance is small. Do not use the estimates, standard",
+    "errors or p-values. With one grouping factor and at most 3 random effects, refit with",
+    "nAGQ = 25. For other models glmm has no better method yet."))
+  expect_identical(conditionMessage(res$cond), printed(row))
+})
+
 test_that("a mixed fit with every fixed column aliased", {
   # Same fixture and call in glmm-py/tests/test_warnings.py - change together. z
   # is all zero, so it is dropped as aliased and the mixed model has no fixed

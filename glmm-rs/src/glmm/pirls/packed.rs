@@ -1,5 +1,6 @@
 //! Packed-row PIRLS solve (`pirls_solve_packed`).
 
+use super::control::{eta_rounding, stepped_off, weighted_eta_sq};
 use super::*;
 
 /// The packed-row Laplace layout: `M = ZΛ` is stored as `width` nonzeros per
@@ -589,8 +590,32 @@ pub(crate) fn pirls_solve_packed(
         // runs after this decision and never enters it.
         let mixed = dev + pen;
         if (mixed - mixed_prev).abs() < tol * (1.0 + mixed.abs()) {
-            converged = true;
-            break;
+            // The returned `dev`, `log|A|` and factor at the returned iterate, so
+            // the objective's three terms and the factor `packed_schur_fill`
+            // inherits describe one point — see [`evaluate_at_mode`].
+            let Some((d, ld)) = evaluate_at_mode(
+                &mut layout,
+                family,
+                nb_theta,
+                y,
+                prior_w,
+                weighted,
+                &eta_fixed[..],
+                &u[..],
+                &mut eta[..],
+                &mut prob[..],
+                &mut w[..],
+                n,
+            ) else {
+                return (f64::NAN, f64::NAN, f64::NAN, false);
+            };
+            let rounding = || eta_rounding(d, weighted_eta_sq(&w[..n], &eta[..n]));
+            if !stepped_off(d + pen, pen_accepted, tol, 0.0, rounding) {
+                dev = d;
+                logdet = ld;
+                converged = true;
+                break;
+            }
         }
         // Period-2 detector — see `PIRLS_OSC_RATIO`.
         let dmix = mixed - mixed_prev;
@@ -606,34 +631,6 @@ pub(crate) fn pirls_solve_packed(
         damp |= osc_flips >= PIRLS_OSC_TRIGGER;
         dmix_prev = dmix;
         mixed_prev = mixed;
-    }
-    // The returned `dev`, `log|A|` and factor at the returned iterate, so the
-    // objective's three terms and the factor `packed_schur_fill` inherits
-    // describe one point — see [`evaluate_at_mode`].
-    if converged {
-        match evaluate_at_mode(
-            &mut layout,
-            family,
-            nb_theta,
-            y,
-            prior_w,
-            weighted,
-            &eta_fixed[..],
-            &u[..],
-            &mut eta[..],
-            &mut prob[..],
-            &mut w[..],
-            n,
-        ) {
-            Some((d, ld)) => {
-                dev = d;
-                logdet = ld;
-            }
-            None => return (f64::NAN, f64::NAN, f64::NAN, false),
-        }
-        // Nothing more on the sparse factor: `evaluate_at_mode` left the final
-        // `A` in `axx` and its factor in `l_values`, and `packed_schur_fill`
-        // solves through that factor; the dense `a` is `0×0` and stays so.
     }
     (dev, pen, logdet, converged)
 }

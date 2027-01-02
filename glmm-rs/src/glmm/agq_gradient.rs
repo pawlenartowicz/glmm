@@ -303,14 +303,17 @@ pub(crate) fn assemble(
             lmax = lmax.max(sc.lj[j]);
         }
         let mut z = 0.0;
-        for j in 0..k {
-            z += (sc.lj[j] - lmax).exp();
+        // `lj` from here on: the node weights, over their sum `z`. Not
+        // `exp(l − ln Σ)`: where |l| is near 1e16 that rounds by whole factors
+        // and the weights do not sum to 1.
+        for l in &mut sc.lj[..k] {
+            *l = (*l - lmax).exp();
+            z += *l;
         }
-        let lse = lmax + z.ln();
         for g in 0..m {
             let mut acc = sc.dls[g];
             for j in 0..k {
-                let pj = (sc.lj[j] - lse).exp();
+                let pj = sc.lj[j] / z;
                 let dl_g = if g == 0 {
                     sc.tj[j] * sc.uj[j]
                 } else {

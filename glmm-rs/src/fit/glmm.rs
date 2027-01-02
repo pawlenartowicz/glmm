@@ -10,6 +10,7 @@ use faer::Mat;
 
 use crate::glm::{glm_irls_fit, GlmScratch};
 use crate::glmm::{fill_packed_cols, GlmmFit, GlmmLayout, GlmmWorkspace, StructuredSchur};
+use crate::lmm::PIN_DEVIANCE_SLACK;
 use crate::standardize::{ColumnScaling, Units};
 use crate::{Family, ModelSpec, NegBinomialLink, StartValues};
 
@@ -754,6 +755,7 @@ pub(crate) fn run_glmm_on<'a>(
         )
     };
     let mut glmm_fit = fit_in(ws, c0);
+    let searched_far = ws.searched_far;
     let has_units = inverse_units.is_some();
     if let Some(u) = inverse_units {
         glmm_fit = gamma_inverse_retry(ws, glmm_fit, c0, &u, fit_in);
@@ -769,9 +771,12 @@ pub(crate) fn run_glmm_on<'a>(
     // and is retried as a cold fit's is (`gamma_inverse_units`,
     // `gamma_inverse_retry`); on every other family it goes through
     // `capped_restart`.
-    if start.is_some_and(|s| !s.beta.is_empty())
-        && (!glmm_fit.converged || !glmm_fit.deviance.is_finite() || glmm_fit.precision_limited)
-    {
+    // A search from a far θ₀ can also converge at a worse optimum than the cold
+    // one, so it is always searched again; the cold search then has to end
+    // lower by more than search noise.
+    let unsure =
+        !glmm_fit.converged || !glmm_fit.deviance.is_finite() || glmm_fit.precision_limited;
+    if searched_far || (unsure && start.is_some_and(|s| !s.beta.is_empty())) {
         let (cold_beta, sep) = glm_start.get_or_init(glm_seed);
         if !sep {
             let (saved, nb_saved, phi_saved) =
@@ -809,9 +814,10 @@ pub(crate) fn run_glmm_on<'a>(
                 capped_restart(ws, first, restart_in)
             };
             let spent = glmm_fit.n_eval + cold.n_eval;
+            let margin = if unsure { 0.0 } else { PIN_DEVIANCE_SLACK };
             let keep = cold.deviance.is_finite()
                 && (cold.converged || !glmm_fit.converged)
-                && (!glmm_fit.deviance.is_finite() || cold.deviance < glmm_fit.deviance);
+                && (!glmm_fit.deviance.is_finite() || cold.deviance < glmm_fit.deviance - margin);
             if keep {
                 cold.n_eval = spent;
                 glmm_fit = cold;

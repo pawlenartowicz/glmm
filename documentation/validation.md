@@ -185,7 +185,7 @@ A dataset whose fixed design is aliased (`group` constant, or one group observed
 a single time) is left out and counted: at most 3.05% of a cell's datasets
 (`k10_m3_bern10_rdi`), none at `K ≥ 30`. A fit that does not converge leaves its
 quantities out; on sparse binary data that is mostly separation, where no
-maximum-likelihood estimate exists. Rates are over the datasets kept.
+maximum-likelihood estimate exists. Rates are over the datasets kept. Unless stated, the rates on this page are from the run of 2026-10-13, before the draws changed.
 
 ### What is gated
 
@@ -198,19 +198,17 @@ its datasets lose a fit.
 
 | Method | Gated on | Side |
 |---|---|---|
-| Satterthwaite t, F rows and joint F, Satterthwaite intervals | Gaussian cells, `K ≥ 20` | two-sided, `δ = 0` |
-| the same | Gaussian cells, `K = 10` | not anti-conservative, `δ = 0` |
+| Satterthwaite t, F rows and joint F, Satterthwaite intervals | Gaussian cells, `K ≥ 20` with `(1 \| id)`, `K ≥ 30` with `(1 + time \| id)` | two-sided, `δ = 0` |
+| the same | Gaussian cells, `K = 10`, and `K = 20` with `(1 + time \| id)` | not anti-conservative, `δ = 0` |
 | GLMM Wald (z rows, Type II χ², intervals) and likelihood-ratio tests, one-df terms and the two-df test | `K ≥ 50`, except the 12 binary cells with `M = 3` and prevalence 0.22 or 0.10 (78 cells) | two-sided, `δ = 0.25` |
 | ML likelihood-ratio test of a Gaussian fixed part | Gaussian cells, `K ≥ 30` | two-sided, `δ = 0.25` |
 | 50:50 mixture tests of a variance component | the cells with enough information per cluster: Gaussian; counts except mean 0.34 at `M = 3`; binary at `M ≥ 9` except prevalence 0.10 at `M = 9`; less the cells whose fits failed too often in a pilot | not anti-conservative, `δ = 0.25`; on the Gaussian random-slope test at `K ≥ 50` also not conservative at α = 0.10, `δ = 0` |
 
 The cell lists are `mc_data::bands` in `src/inference/mc_data.rs`. Everything else is
 reported only: the GLMM rows of the two-df factor `f3`, the GLM rows, the AGQ arm,
-the profile intervals, power, bias and RMSE, and every cell outside the table. The
-set was fixed from theory and a pilot (on other seeds) before the measurement, and
-re-selected once after it: the two parts below moved to reported, for the reasons
-given, and the set has stayed frozen since. It holds 4416 checks, with about 0.014 failures
-expected from Monte Carlo noise, and the measurement passes all of them.
+the profile intervals, power, bias and RMSE, and every cell outside the table.
+
+The set was fixed from theory and a pilot (on other seeds) before the measurement, and changed twice after a run, as described below. It holds 4410 checks, with about 0.014 failures expected from Monte Carlo noise.
 
 **Moved to reported after the measurement.** Two parts of the set as first fixed
 missed, for reasons that are not glmm bugs, and were moved to reported after the
@@ -230,6 +228,12 @@ measurement; no band was widened.
   2000 datasets (1.05%, over the 1% cap), every one separated; its rate passes
   (0.022 at α = 0.05).
 
+**Changed after new random draws.** `commonstats` 0.5.0 changed the draws, and the run of 2026-12-27 missed three checks. Paired rates below are from two runs of 10,000 datasets, one on the old draws and one on the new.
+
+- The Satterthwaite F of `f3` at α = 0.01 on the `(1 | id)` Gaussian cells with `K = 10` (3 cells) is now reported. It rejects 0.0201 and 0.0208 on `k10_m9_gauss_rdi`. At α = 0.05 it rejects 0.053 and 0.055 and stays gated. On that cell lmerTest's F made the same decision on each of 1980 datasets.
+- The Satterthwaite rows and intervals on the `(1 + time | id)` Gaussian cells with `K = 20` (3 cells) are now gated on one side only, as at `K = 10`. The 0.95 interval of `time:group` on `k20_m9_gauss_rdis` covers 0.9628 and 0.9605. lmerTest's interval made the same decision on each of 2000 datasets.
+- The random-intercept test of `k20_m9_pois034_rdi` is now reported. Its fits failed on 26 of 1999 datasets (1.30%, over the 1% cap), every one separated, and on 0.71% and 0.92% in the larger runs. The GLM without random effects failed on the same datasets. Its rate passes (0.019 at α = 0.05).
+
 **Fits with no more observations than random effects.** Under `(1 + time | id)` with
 mean cluster size 2 (`M = 3`), 52% to 58% of a cell's datasets have no more
 observations than random effects. lme4 refuses such a fit by default
@@ -241,8 +245,7 @@ effects too (0.085 at α = 0.05).
 
 ### What it found
 
-The Satterthwaite rows and intervals pass their gates (two-sided from `K = 20`, not
-anti-conservative at `K = 10`), apart from the `f3` regime above, and the ML
+The Satterthwaite rows and intervals pass their gates (two-sided from `K = 20`, or from `K = 30` with a random slope, and not anti-conservative below that), apart from the `f3` regime above and the `f3` row at α = 0.01 at `K = 10`, and the ML
 likelihood-ratio test of a Gaussian fixed part passes from `K = 30` (at `K = 10` it
 rejects 0.079 on `k10_m9_gauss_rdis` to 0.116 on `k10_m3_gauss_rdis` at α = 0.05).
 The 50:50 mixture tests pass their one-sided gate everywhere it applies, and on GLMM

@@ -244,7 +244,8 @@ pub(crate) fn evaluate_at_mode<T: Scalar, L: LaplaceFactor<T>>(
     // The refreshed point is the loop's POST-step iterate: each loop takes a
     // step (and, in Profile mode, the δβ border move) after accepting an
     // iterate and only then tests the exit band, so no trial evaluation has
-    // passed on this η. A raw η past the link's clamp bounds
+    // passed on this η; the loop compares the deviance returned here with the
+    // accepted iterate's (`control::stepped_off`). A raw η past the link's clamp bounds
     // (`family::eta_infeasible`) therefore reaches here. Refusing it hands the
     // solve its failure surface; returning the deviance would report the
     // `clamp_eta`-projected boundary point as the converged answer.

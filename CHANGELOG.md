@@ -4,6 +4,18 @@ All notable changes to the `glmm` crate are recorded here. Format follows [Keep 
 
 The Python package (`glmm` on PyPI) is versioned in lockstep with the crate and shares these entries; Python-specific and R-specific notes are marked. `loop_advanced`, `orchestrate`, `parallel` and `counters` are unstable features with no semver guarantee.
 
+## [0.11.1] — 2027-01-01
+
+### Added
+
+- A warning, `random_effects_implausible`, when a binomial mixed model fitted with the Laplace approximation ends at a random-effect standard deviation above 10 on the logit scale (5.5 on probit, 7 on cloglog). Such a fit used to report `converged` with no warning. No estimate changes.
+
+### Fixed
+
+- A Bernoulli fit with `nagq > 1` and a very large random-effect SD, started from given values, no longer reports a wrong log-likelihood as converged. This also corrects the likelihood-ratio rows of `term_tests` (`anova(test = "LRT")` in Python and R), which had the same error on such data.
+- A fit with `nagq > 1` and one random effect could stop far from the optimum and report convergence, on binomial data with about a million or more trials per row and on Gamma data with very uneven prior weights and a small dispersion. Other fits with `nagq > 1` and one random effect move slightly: on the validation grid, coefficients by less than 0.0001 standard errors, and standard errors and random-effect SDs by about one part in a million or less.
+- A mixed model other than a Gaussian one, started from a very large random-effect SD (above 10 on the fit's standardized scale), could converge at a worse optimum than the same fit without a start. It now also runs the search without the start and keeps the better result, which about doubles the time of such a fit. Likelihood-ratio tests start their refits this way.
+
 ## [0.11.0] — 2026-12-22
 
 Gaussian survey fits and fits with a nearly collinear column can change, and `simulate()` and the exact restricted likelihood-ratio test make other random draws. Every other result is the same or moves by rounding only.

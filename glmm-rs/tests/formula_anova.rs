@@ -1913,3 +1913,36 @@ fn profile_intervals_match_the_frozen_dyestuff2_reference() {
     );
     profile_rows_match(&m, &want);
 }
+
+/// A likelihood-ratio row refits the reduced model from the full fit's θ. With
+/// clusters of only zeros or only ones and a random-effect SD near 30 it has to
+/// give the statistic of two cold fits.
+#[test]
+fn a_likelihood_ratio_row_on_saturated_clusters_matches_two_cold_fits() {
+    let x = [
+        0.0, -2.9, 1.7, -0.1, -1.0, -0.6, -0.8, 0.9, 0.1, 0.7, -0.5, -0.6, 0.0, -0.5, 0.2,
+    ];
+    let g = [
+        "0", "0", "0", "1", "1", "1", "2", "2", "2", "3", "3", "4", "5", "6", "7",
+    ];
+    let mut y = vec![0.0; x.len()];
+    y[12] = 1.0;
+    let table = Table::new(
+        vec![
+            ("y".into(), Column::Numeric(y)),
+            ("x".into(), Column::Numeric(x.to_vec())),
+            ("g".into(), Column::factor_from_labels(&g.map(String::from))),
+        ],
+        x.len(),
+    );
+    let full = fitted("y ~ x + (1 | g)", &table, binomial(), None, 7);
+    let reduced = fitted("y ~ 1 + (1 | g)", &table, binomial(), None, 7);
+    let mut opts = TermTestOptions::default();
+    opts.test = TermTest::Lrt;
+    let row = &term_tests(&full, &opts).unwrap().fixed[0];
+    assert_dev_close(
+        row.test.statistic,
+        2.0 * (full.fit().loglik() - reduced.fit().loglik()),
+        "the likelihood-ratio row of x",
+    );
+}

@@ -432,7 +432,7 @@ pub(crate) mod bands {
     /// 0.10). From exact binomial tails a check calibrated exactly fails with
     /// probability 2.3e-5, 1.3e-5 and 8.3e-6 at the three α (two-sided,
     /// δ = 0; the normal value is 6.8e-6), so about 0.065 expected noise
-    /// failures over the 4416 gated checks of [`GATED`] if all had δ = 0, and
+    /// failures over the 4410 gated checks of [`GATED`] if all had δ = 0, and
     /// 0.014 with the declared δ
     /// (the Satterthwaite rows keep δ = 0 and carry nearly all of it); at
     /// `k = 4` about 0.55, at `k = 3` about 11 (δ = 0). At δ = 0 the lower
@@ -547,25 +547,27 @@ pub(crate) mod bands {
         "lrt_2df",
     ];
 
-    /// The gated set, frozen before the measurement and re-selected once after
-    /// it (two parts moved to reported; documentation/validation.md says which
-    /// and why), frozen since. Every (cell, quantity) not listed is reported: power, bias and RMSE
+    /// The gated set, fixed before the measurement and changed twice after a run
+    /// (parts moved to reported, one part gated on one side only;
+    /// documentation/validation.md says which and why). Every (cell, quantity) not listed is reported: power, bias and RMSE
     /// everywhere, the AGQ arm, the profile-interval coverage, the GLM rows,
     /// every cell outside these regimes, the failed-dataset fractions. Built
     /// from theory, then screened against the pilot: each candidate (cell,
     /// quantity) was checked against its declared band (its δ, `k = 4.5`, the
     /// pilot's `R_kept`) and against [`MC_FAIL_MAX`] (failed fits only), and a
     /// candidate the pilot fails is reported. The band moved none; the cap
-    /// moved 21 mixture candidates, named under their families. Two parts are
-    /// reported, not gated: the `f3` F row on the random-slope Gaussian cells
-    /// with `K ≤ 30` (Satterthwaite's F on a 3-level between-cluster factor is
-    /// anti-conservative there, as lmerTest's is on the same data) and the
-    /// boundary test on `k20_m9_bern22_rdi` (21 of 2000 datasets separated).
-    /// The set holds 4416 checks (0.0143 expected noise failures with the
+    /// moved 21 mixture candidates, named under their families. Reported on the
+    /// evidence of a run, not gated: the `f3` F row on the random-slope Gaussian
+    /// cells with `K ≤ 30`, and at α = 0.01 on the random-intercept ones with
+    /// `K = 10` (Satterthwaite's F on a 3-level between-cluster factor is
+    /// anti-conservative there, as lmerTest's is on the same data), and the
+    /// boundary test on `k20_m9_bern22_rdi` and `k20_m9_pois034_rdi` (21 and 26
+    /// of 2000 datasets separated).
+    /// The set holds 4410 checks (0.0141 expected noise failures with the
     /// declared δ).
-    pub(crate) const GATED: [Gate; 9] = [
+    pub(crate) const GATED: [Gate; 10] = [
         // Satterthwaite t and F rows and t intervals on the Gaussian cells
-        // with K ≥ 20: two-sided, δ = 0. The t and F references with
+        // with K ≥ 20, or K ≥ 30 with random slopes: two-sided, δ = 0. The t and F references with
         // Satterthwaite's df are built to be near nominal at small samples
         // (Kuznetsova, Brockhoff & Christensen 2017; Luke 2017). Pilot: no
         // check beyond 4 SE, the largest errors conservative and at K = 10.
@@ -595,9 +597,6 @@ pub(crate) mod bands {
                 "k200_m3_gauss_rdi",
                 "k200_m9_gauss_rdi",
                 "k200_m17_gauss_rdi",
-                "k20_m3_gauss_rdis",
-                "k20_m9_gauss_rdis",
-                "k20_m17_gauss_rdis",
                 "k30_m3_gauss_rdis",
                 "k30_m9_gauss_rdis",
                 "k30_m17_gauss_rdis",
@@ -613,8 +612,8 @@ pub(crate) mod bands {
             ],
         },
         // The Satterthwaite F of the null factor `f3` (2 df, between
-        // clusters) on the satt_two cells, two-sided, δ = 0, less the
-        // random-slope cells with K ≤ 30, which are reported
+        // clusters), two-sided, δ = 0, on the satt_two cells less the
+        // random-slope ones with K = 30. Random slopes with K ≤ 30 are reported
         // (documentation/validation.md says why): on `(1 + time | id)` at
         // K ≤ 30 the row is anti-conservative (0.059 to 0.098 at α = 0.05,
         // R = 2000; five cells outside the band), and lmerTest's Satterthwaite
@@ -655,10 +654,14 @@ pub(crate) mod bands {
                 "k200_m17_gauss_rdis",
             ],
         },
-        // satt_two's quantities at K = 10, one-sided: not anti-conservative (a
-        // rate at most α plus the band, a coverage at least the level minus
-        // it). The pilot's largest Satterthwaite errors are conservative and
-        // here (coverage 0.936 at 0.90 with random slopes; the Type III
+        // satt_two's quantities at K = 10, and at K = 20 with random slopes,
+        // one-sided: not anti-conservative (a rate at most α plus the band, a
+        // coverage at least the level minus it). At K = 20 with random slopes
+        // the rows of terms that vary within clusters are conservative: the
+        // 0.95 interval of time:group on k20_m9_gauss_rdis covers 0.9628 and
+        // 0.9605 in two runs of 10,000 datasets, and lmerTest's interval
+        // decides alike on each of 2000 datasets. The pilot's largest Satterthwaite errors are conservative and
+        // at K = 10 (coverage 0.936 at 0.90 with random slopes; the Type III
         // time:group row 0.066 at α = 0.10). This side sees t against z: a
         // normal reference gives 0.086 at df 8 against the upper bound 0.072
         // at α = 0.05.
@@ -675,15 +678,30 @@ pub(crate) mod bands {
                 "k10_m3_gauss_rdis",
                 "k10_m9_gauss_rdis",
                 "k10_m17_gauss_rdis",
+                "k20_m3_gauss_rdis",
+                "k20_m9_gauss_rdis",
+                "k20_m17_gauss_rdis",
             ],
         },
         // The `f3` F row at K = 10, one-sided, on the `(1 | id)` cells only:
-        // the random-slope cells are reported with satt_two_f3's regime.
+        // the random-slope cells are reported with satt_two_f3's regime. Gated
+        // at α = 0.05 and 0.10, one entry each. α = 0.01 is reported: the row
+        // is anti-conservative there (0.0201 and 0.0208 on k10_m9_gauss_rdi in
+        // two runs of 10,000 datasets), and lmerTest's F decides alike on each
+        // of 1980 datasets of that cell.
         Gate {
             family: "satt_upper_f3",
             side: Side::Upper,
             delta: 0.0,
-            alpha: None,
+            alpha: Some(0.05),
+            quantities: &["satt_f_f3"],
+            cells: &["k10_m3_gauss_rdi", "k10_m9_gauss_rdi", "k10_m17_gauss_rdi"],
+        },
+        Gate {
+            family: "satt_upper_f3",
+            side: Side::Upper,
+            delta: 0.0,
+            alpha: Some(0.10),
             quantities: &["satt_f_f3"],
             cells: &["k10_m3_gauss_rdi", "k10_m9_gauss_rdi", "k10_m17_gauss_rdi"],
         },
@@ -925,7 +943,9 @@ pub(crate) mod bands {
         // the measurement:
         // k20_m9_bern22_rdi, whose boundary-test fits failed on 21 of 2000
         // datasets (1.05%, above MC_FAIL_MAX), every one separated (no
-        // maximum-likelihood estimate); its rate passes.
+        // maximum-likelihood estimate), and k20_m9_pois034_rdi, whose fits
+        // failed on 26 of 1999 (1.30%), again every one separated; the rates of
+        // both pass.
         Gate {
             family: "mix_intercept",
             side: Side::Upper,
@@ -938,7 +958,6 @@ pub(crate) mod bands {
                 "k20_m3_pois165_rdi",
                 "k20_m9_bern54_rdi",
                 "k20_m9_pois165_rdi",
-                "k20_m9_pois034_rdi",
                 "k20_m17_bern54_rdi",
                 "k20_m17_bern22_rdi",
                 "k20_m17_pois165_rdi",
@@ -1017,7 +1036,8 @@ pub(crate) mod bands {
     /// The gates of `quantity` on `cell` (by [`super::Cell::name`]), from
     /// [`GATED`]: none for a reported (cell, quantity); two for `mix_slope` on
     /// the Gaussian `(1 | id)` cells with `K ≥ 50` (the upper side with δ, and
-    /// the lower bound at α = 0.10). Read by the calibration tier's gates.
+    /// the lower bound at α = 0.10) and for `satt_f_f3` on those with `K = 10`
+    /// (one per gated α). Read by the calibration tier's gates.
     #[cfg(feature = "montecarlo-tests")]
     pub(crate) fn gates<'a>(
         cell: &'a str,

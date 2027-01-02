@@ -245,7 +245,7 @@ pub(super) fn post_pin(
         // together. The noise floor under the slack here, the plateau probe's
         // `thr` and the polish's `polish_gain` is the larger of
         // `PIN_NOISE_ULPS` ULPs of the incumbent and the deviance's rounding
-        // estimate `ε·(|inc| + tr_x)`, the hand-over's (`report_handover`):
+        // estimate `ε·(|inc| + tr_x)`, the hand-over's on Laplace (`report_handover`):
         // with an extra grouping factor `log|A|` rounds at the size of that
         // factor's columns (`DEVIANCE_FLOOR_MAX`). The LMM's floor has no
         // `tr_x` term.
@@ -417,7 +417,7 @@ pub(super) fn post_pin(
                 guard_beta[..pp].copy_from_slice(&params[n_theta..tp]);
                 let disp = if n_disp == 1 { params[tp] } else { 0.0 };
                 // β̃ is scaled by the β information at the pinned θ, from one PQL
-                // solve there, the metric of the joint search's second pass
+                // solve there, the metric of a Laplace joint search's second pass
                 // (`JOINT_RECHECK_TOL`); the design metric when that solve fails.
                 // Not a search evaluation: own counters, `n_eval` unchanged.
                 let mut info_exhausted = 0u32;

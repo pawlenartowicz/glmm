@@ -80,7 +80,7 @@
 #' `"fastglmm_single_level_grouping_dropped"`,
 #' `"fastglmm_few_rows_for_random_effects"`, `"fastglmm_repeated_grouping"`,
 #' `"fastglmm_slope_constant_within_levels"`, `"fastglmm_separated_by_grouping"`,
-#' `"fastglmm_one_trial_per_level"`,
+#' `"fastglmm_one_trial_per_level"`, `"fastglmm_random_effects_implausible"`,
 #' `"fastglmm_hessian_se_fallback"`,
 #' `"fastglmm_se_unavailable"`, `"fastglmm_exact_profile_fallback"`,
 #' `"fastglmm_gradient_search_fallback"`,

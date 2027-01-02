@@ -329,6 +329,27 @@ impl PirlsControl {
         Merit::Accept
     }
 
+    /// [`stepped_off`] on this solve's merit: `penalized = dev + ‖u‖²` and
+    /// `logdet` at the point after the last step.
+    pub(super) fn stepped_off(
+        &self,
+        penalized: f64,
+        logdet: f64,
+        rounding: impl FnOnce() -> f64,
+    ) -> bool {
+        if self.exact {
+            stepped_off(
+                penalized + 2.0 * logdet,
+                self.l_acc,
+                self.tol,
+                self.l_acc_slack,
+                rounding,
+            )
+        } else {
+            stepped_off(penalized, self.pen_accepted, self.tol, 0.0, rounding)
+        }
+    }
+
     /// Whether this border step computes `logdet_beta_curvature`
     /// ([`BorderTrust::wants_curvature`]).
     pub(super) fn wants_curvature(&mut self, it: usize, memory: &mut bool) -> bool {
@@ -377,4 +398,44 @@ impl PirlsControl {
         self.mixed_prev = mixed;
         false
     }
+}
+
+/// Whether the objective moved by more than the stop band (plus `slack`, the
+/// error `accepted` carries) from the last accepted iterate to the one after its
+/// step. The stop rules compare the deviance of accepted iterates with the
+/// penalty one step later, so nothing has judged that last step, and off the
+/// mode both terms can repeat: a logit cluster of only zeros or only ones at a
+/// large θ has almost no curvature, and its full step goes back to `u = 0` from
+/// two different iterates in a row. A solve that stepped off goes on, and the
+/// next trial judges that point like any other.
+///
+/// `rounding` ([`eta_rounding`]) is read only past that band. On counts near
+/// `e³⁰` the deviance rounds by more than the band, so without it a solve that
+/// sits at the mode never stops.
+pub(super) fn stepped_off(
+    after: f64,
+    accepted: f64,
+    tol: f64,
+    slack: f64,
+    rounding: impl FnOnce() -> f64,
+) -> bool {
+    let moved = (after - accepted).abs();
+    let band = tol * (1.0 + after.abs()) + slack;
+    moved > band && moved > band + rounding()
+}
+
+/// `Σ wᵢηᵢ²`, the row sum [`eta_rounding`] reads.
+pub(super) fn weighted_eta_sq<T: Scalar>(w: &[T], eta: &[T]) -> f64 {
+    w.iter()
+        .zip(eta)
+        .map(|(w, e)| w.value().abs() * e.value() * e.value())
+        .sum()
+}
+
+/// How far two deviances near `dev` at one mode can differ because each `ηᵢ` is
+/// known only to `ε|ηᵢ|`. With working residuals `rᵢ`, `∂D/∂ηᵢ = −2wᵢrᵢ` and
+/// `D ≈ Σ wᵢrᵢ²`, so by Cauchy–Schwarz one deviance is off by at most
+/// `2ε·Σ wᵢ|rᵢηᵢ| ≤ 2ε·√(D·Σ wᵢηᵢ²)`, and the difference of two by twice that.
+pub(super) fn eta_rounding(dev: f64, weighted_eta_sq: f64) -> f64 {
+    4.0 * f64::EPSILON * (dev.abs() * weighted_eta_sq).sqrt()
 }

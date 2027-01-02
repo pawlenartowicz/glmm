@@ -55,7 +55,7 @@ entirely.
 What `false` means for the rest of the result depends on how the fit ended:
 see [`conventions.md#flags-on-the-result`](conventions.md#flags-on-the-result)
 for the exact per-field fallback, and `warnings.md` for the severe warning
-that always comes with it (exactly one is raised on every non-converged fit):
+that always comes with it (exactly one says why the fit did not converge):
 
 - **A budget stop on an LMM or GLMM** (`search_limit`): the search used its
   evaluation budget before settling. Coefficients, standard errors, the
@@ -103,6 +103,14 @@ On one simulated three-level binomial data set with a class SD of about 9 on the
 On simulated data (198 three-level binomial and Poisson survey fits), even 25 nodes were off by several units at the estimate when an SD was above about 4. On survey fits such SDs usually come from the weights: weights that vary strongly within a cluster and depend on a rare outcome inflate the variance estimates of the pseudo-likelihood itself, whatever the number of nodes. Scaling the weights (`survey_scaling`) reduces this; it does not remove it.
 
 To check a fit, refit it at 13 nodes and compare. On a survey fit, divide the deviance change by the mean row weight. A change above a few tenths, or an estimate that moves by more than its standard error, means the estimate is not reliable. WeMix uses the same approximation and has the same problem.
+
+## Warning: Implausibly large random effects
+
+On 0/1 data with few rows or few events per group, the Laplace approximation can have its lowest deviance at random-effect SDs of 50 to 120 when the true SDs are 1. A group with only zeros costs nothing under Laplace, however large the SD is. The search finds that point and the fit reports `converged`, so a better start does not help. The warning is raised when the random effects together have an SD above 10 on the logit scale (5.5 on probit, 7 on cloglog).
+
+We saw this on simulated crossed data, `y ~ 1 + (1 | subject) + (1 | item)` with both SDs 1 and 2 or more rows per subject. It happened in 57% of the fits with 0.1 to 0.2 rare outcomes per subject, in 3% with 0.4 to 0.5, and in none above 0.75. It also happens with one grouping factor, when the groups have 1 to 3 rows, and there also with about half ones.
+
+With one grouping factor and at most 3 random effects, refit with `nagq=25` (`nAGQ = 25` in R). With crossed or nested groupings glmm has no better method yet: collect more rows or events per group, or drop a grouping. If the SD on your data is really above 10, the warning is raised too.
 
 ## When to use 25 quadrature nodes on an ordinary GLMM
 

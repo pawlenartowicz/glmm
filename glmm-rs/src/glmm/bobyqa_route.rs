@@ -30,7 +30,9 @@ pub(super) const NON_FINITE_RADIUS: f64 = 0.1;
 /// is scaled by the design alone (`BetaScale::set`), one β̃ axis is then far
 /// steeper than the others, and BOBYQA stops converged in that valley. The
 /// second pass starts from the re-solved β on β̃ scaled by the β information
-/// there (`BetaScale::set_info`), the curvature the deviance actually has.
+/// there (`BetaScale::set_info`), the curvature the deviance actually has. An
+/// AGQ search with one random effect runs every pass on such a scale
+/// (`BetaScale::set_info_over_design`).
 ///
 /// Measured 2026-10-04: six Poisson-log clusters with log-means spread over
 /// eight decades, the check finds 1.3e-7 (relative) on the packed layout's
@@ -52,6 +54,11 @@ const JOINT_RECHECK_TOL: f64 = 1e-9;
 /// (`16·ε·|f|`, the gradient search's floor) for |f| up to 2.8e14, and changes
 /// nothing where |f| ≤ 1e9.
 const JOINT_RECHECK_ABS: f64 = 1.0;
+/// Deviance units per unit step along a β̃ axis, on the β information's scale,
+/// in an AGQ search with one random effect: the largest normalizer there, where
+/// the other searches take `Σ` prior weight. It keeps BOBYQA's first radius to
+/// a few deviance units however large the weights are.
+pub(super) const JOINT_INFO_UNIT: f64 = 100.0;
 
 /// The drop below the incumbent at which the check after the joint search
 /// sends it into a second pass: `min(JOINT_RECHECK_TOL·max(|f|, 1),
@@ -1029,8 +1036,23 @@ fn joint_passes<'a>(
             // The search runs on β̃ (`BetaScale`): the start maps forward here, the
             // incumbent back once the convergence read below has measured its
             // distances in the search's own coordinates.
+            // One AGQ random effect starts from the check's re-solved β, on the
+            // scale of its information: on the design's scale the search stops
+            // where the first steps in β leave it once the working weights are
+            // large (1e7 binomial trials per row and more), θ hardly moved.
             if !info_pass {
-                beta_scale.set(x, &prior_w[..n], n);
+                if nagq > 1 && n_theta == 1 {
+                    let (check, info_ok) =
+                        joint_recheck(ctx, sc, params, u_seed, beta_seed, beta_scale);
+                    if info_ok && check.is_finite() {
+                        u_seed[..k].copy_from_slice(&sc.pirls.u[..k]);
+                    } else {
+                        params[n_theta..nb_col].copy_from_slice(&beta_seed[..p]);
+                        beta_scale.set(x, &prior_w[..n], n);
+                    }
+                } else {
+                    beta_scale.set(x, &prior_w[..n], n);
+                }
             }
             beta_scale.to_search(&mut params[n_theta..nb_col]);
             // A polish whose stage-1 optimum has a block near the singular
@@ -1212,7 +1234,8 @@ fn joint_passes<'a>(
     (read, exhausted)
 }
 
-/// The check after a joint pass: one PQL solve at the incumbent's θ and
+/// The check after a joint pass, and the start of an AGQ search with one random
+/// effect: one PQL solve at the incumbent's θ and
 /// dispersion with β re-solved jointly with the modes, then on AGQ one solve
 /// of the search's own objective at that β. Leaves the re-solved β in
 /// `params` and the incumbent's in `beta_seed`. Returns the check's objective
@@ -1229,6 +1252,7 @@ fn joint_recheck(
         data,
         disp,
         prior_w,
+        x,
         nagq,
         k,
         p,
@@ -1256,7 +1280,11 @@ fn joint_recheck(
         &mut check_counters,
     );
     let info_ok = check.is_finite()
-        && beta_scale.set_info(sc.border.schur.as_mut(), prior_w[..n].iter().sum());
+        && if nagq > 1 && n_theta == 1 {
+            beta_scale.set_info_over_design(sc.border.schur.as_ref(), x, prior_w, n)
+        } else {
+            beta_scale.set_info(sc.border.schur.as_mut(), prior_w[..n].iter().sum())
+        };
     beta_seed[..p].copy_from_slice(&params[n_theta..nb_col]);
     params[n_theta..nb_col].copy_from_slice(&sc.beta_prof[..p]);
     if info_ok && nagq > 1 {

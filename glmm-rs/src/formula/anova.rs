@@ -356,7 +356,7 @@ pub struct ModelInfo {
 
 impl ModelInfo {
     fn of(m: &Model) -> ModelInfo {
-        let ml = |penalty: f64| (!m.reml).then(|| -2.0 * m.loglik + penalty * m.df as f64);
+        let ml = |penalty: f64| (!m.reml).then_some(-2.0 * m.loglik + penalty * m.df as f64);
         ModelInfo {
             formula_label: m.formula.clone(),
             npar: m.df,

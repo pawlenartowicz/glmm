@@ -403,6 +403,8 @@ FIXTURE_SKIPPED <- list(
   sim_poisson_precise_two_zero_slopes = BOUNDARY_PIN_DATA_REASON,
   delta_weights_seed13 = IN_CRATE_DATA_REASON,
   profile_crossed_uncentered = IN_CRATE_DATA_REASON,
+  sim_bern_runaway_crossed = IN_CRATE_DATA_REASON,
+  sim_bern_runaway_slope = IN_CRATE_DATA_REASON,
   sim_nb_tinytheta = IN_CRATE_DATA_REASON,
   sim_poisson_precise_e30 = IN_CRATE_DATA_REASON,
   sim_poisson_precise_ridge = IN_CRATE_DATA_REASON,

@@ -295,8 +295,8 @@ detail.
   no endpoint worth reporting.
 
 `warnings.md` documents which severe warning (`search_limit` vs. `fit_failed`
-and the other failure kinds) a caller sees for each case; exactly one is
-raised on every non-converged fit.
+and the other failure kinds) a caller sees for each case; exactly one
+warning says why a fit did not converge.
 
 `singular` (R's `fit$singular`) reports a boundary fit — the same
 condition lme4 flags: at least one diagonal random-effect variance component

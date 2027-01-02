@@ -35,7 +35,9 @@ use std::num::NonZeroUsize;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
-use crate::{Data, Design, Family, GroupIds, GroupingRelation, ModelSpec, StartValues, WaldSe};
+use crate::{
+    BinomialLink, Data, Design, Family, GroupIds, GroupingRelation, ModelSpec, StartValues, WaldSe,
+};
 
 mod common;
 mod core;
@@ -773,6 +775,25 @@ pub enum Note {
     /// rotations, so it grows only as `r` goes to zero). The note is computed
     /// on the kernel and weight scale the fit ended on.
     PrecisionLimited,
+    /// A binomial mixed model fitted with the Laplace approximation ended at
+    /// random effects too large to believe: their standard deviation on the
+    /// link scale, `sd`, is above 10 (logit), 5.5 (probit) or 7 (cloglog).
+    /// `sd² = Σ_g mean_i(zᵢᵀ D̂_g zᵢ)`, `D̂_g` the grouping's
+    /// [`Fit::varcorr`] block and `zᵢ` row `i`'s values of its columns; with
+    /// random intercepts alone it is the sum of their variances. Groupings
+    /// named by [`Note::OneTrialPerLevel`] or [`Note::SeparatedByGrouping`]
+    /// are left out of it. At an SD of 10 on the logit scale at least about two
+    /// thirds of the groups have a predicted probability below 1% or above
+    /// 99%. On 0/1 rows with few rows or few events per group, a group of only
+    /// zeros costs the Laplace deviance nothing however large the SD is, so
+    /// the approximation can have its minimum there when the true SDs are
+    /// near 1. `converged` and every estimate are the search's own. Not raised
+    /// beside [`Note::VarianceAtLimit`], on a quadrature fit, or on a fit with
+    /// [`Data::survey_weights`].
+    RandomEffectsImplausible {
+        /// The standard deviation of the random effects on the link scale.
+        sd: f64,
+    },
     /// The Satterthwaite pass of a Gaussian LMM ([`Fit::coef_df`]) met a
     /// curvature it cannot take at face value. Raised when the Hessian of the
     /// profiled deviance over the free variance parameters had directions the
@@ -2336,10 +2357,11 @@ pub fn fit(data: &Data<'_>, spec: &ModelSpec, opts: &FitOptions) -> Result<Fit, 
     fit_resolved(data, spec, None, opts, resolved)
 }
 
-/// Adds the notes that read the data alone to a user fit of `data` on
-/// `spec`: [`Note::NonIntegerResponse`] and the identification notes. They
-/// are computed once per user fit, on the caller's design, so the aliased
-/// re-entry and the δ search skip them.
+/// Adds the notes that read the caller's data to a user fit of `data` on
+/// `spec`: [`Note::NonIntegerResponse`] and the identification notes, which
+/// read the data alone, and [`Note::RandomEffectsImplausible`], which reads
+/// the reported covariances too. They are computed once per user fit, on the
+/// caller's design, so the aliased re-entry and the δ search skip them.
 ///
 /// Non-integer counts are still fittable (the deviance and score are
 /// continuous in y), but the reported numbers describe a distribution that
@@ -2354,6 +2376,45 @@ fn push_data_notes(fit: &mut Fit, data: &Data<'_>, spec: &ModelSpec) {
             .push(Note::NonIntegerResponse { rows });
     }
     (fit.diagnostics.notes).extend(common::identification_notes(&data.design, data.y, spec));
+    let implausible = implausible_random_effects(fit, &data.design, spec);
+    fit.diagnostics.notes.extend(implausible);
+}
+
+/// [`Note::RandomEffectsImplausible`] where `fit` earns it. Reads the
+/// identification notes, so they are pushed first. A NaN SD (a fit with no
+/// endpoint) raises nothing.
+fn implausible_random_effects(fit: &Fit, design: &Design<'_>, spec: &ModelSpec) -> Option<Note> {
+    let Family::Binomial { link } = spec.family else {
+        return None;
+    };
+    // The same size relative to the link: 10 logistic units is 10·√3/π = 5.5
+    // standard deviations of the latent error on probit, and 5.5·π/√6 = 7 on
+    // cloglog.
+    let cut = match link {
+        BinomialLink::Logit => 10.0,
+        BinomialLink::Probit => 5.5,
+        BinomialLink::Cloglog => 7.0,
+    };
+    let notes = &fit.diagnostics.notes;
+    if fit.objective != Objective::Laplace
+        || fit.survey.is_some()
+        || notes.iter().any(|n| matches!(n, Note::VarianceAtLimit))
+    {
+        return None;
+    }
+    let unidentified = |g: usize| {
+        notes.iter().any(|n| {
+            matches!(n, Note::OneTrialPerLevel { grouping } | Note::SeparatedByGrouping { grouping }
+                if *grouping as usize == g)
+        })
+    };
+    let blocks = crate::predict::reported_columns(spec.re.as_ref()?, design.ids?);
+    let variance: f64 = (blocks.iter().zip(&fit.varcorr).enumerate())
+        .filter(|&(g, _)| !unidentified(g))
+        .map(|(_, ((_, cols), vech))| crate::inference::mean_row_variance(design, cols, vech))
+        .sum();
+    let sd = variance.sqrt();
+    (sd > cut).then_some(Note::RandomEffectsImplausible { sd })
 }
 
 /// [`fit`] from a warm start. One fit, one answer — the start only shortens

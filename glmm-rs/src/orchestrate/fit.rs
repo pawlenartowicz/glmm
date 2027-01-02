@@ -88,8 +88,9 @@ pub struct NoteInfo {
     pub delta: f64,
     /// `WeightPowerImplausible` payload: `s^|delta − 1|`. On
     /// `DispersionAtLimit`, the box edge on the internal weight scale
-    /// (`edge`), which sets the message's percentage. `NaN` for every other
-    /// variant.
+    /// (`edge`), which sets the message's percentage. On
+    /// `RandomEffectsImplausible`, the random effects' standard deviation on
+    /// the link scale (`sd`). `NaN` for every other variant.
     pub factor: f64,
     /// `WeightPowerAtBound` payload: the search bracket's ends. On
     /// `NbShapeAtLimit` and `DispersionAtLimit` the limit the parameter ended
@@ -257,6 +258,11 @@ pub(super) fn note_infos(notes: Vec<Note>, re_groups: &[ReGroupInfo]) -> Vec<Not
             Note::OneTrialPerLevel { grouping } => NoteInfo {
                 kind: "one_trial_per_level",
                 names: vec![name(grouping)],
+                ..NO_PAYLOAD
+            },
+            Note::RandomEffectsImplausible { sd } => NoteInfo {
+                kind: "random_effects_implausible",
+                factor: sd,
                 ..NO_PAYLOAD
             },
             Note::ExactProfileFallback => NoteInfo {

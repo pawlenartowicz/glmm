@@ -20,6 +20,7 @@ and the warning categories the diagnostics channel raises (`DiagnosticWarning`, 
 `NewGroupingLevelsWarning`, `NoCoefficientsWarning`, `NonIntegerResponseWarning`,
 `OneTrialPerLevelWarning`,
 `PirlsExhaustedWarning`, `PrecisionLimitedWarning`, `PredictSeModelBasedWarning`,
+`RandomEffectsImplausibleWarning`,
 `RepeatedGroupingWarning`, `RobustDfSmallWarning`, `RobustSeUnidentifiedWarning`, `RobustWithRandomSlopeWarning`,
 `RowsDroppedWarning`, `RowsNotEstimableWarning`, `SandwichInformationNotPdWarning`,
 `SatterthwaiteCurvatureWarning`,
@@ -75,6 +76,7 @@ __all__ = [
     "PrecisionLimitedWarning",
     "PredictSeModelBasedWarning",
     "ProfileTable",
+    "RandomEffectsImplausibleWarning",
     "RepeatedGroupingWarning",
     "RobustDfSmallWarning",
     "RobustSeUnidentifiedWarning",
@@ -191,6 +193,14 @@ class OneTrialPerLevelWarning(DiagnosticWarning):
     identified.
 
     See the `one_trial_per_level` row of documentation/warnings.md.
+    """
+
+
+class RandomEffectsImplausibleWarning(DiagnosticWarning):
+    """A binomial mixed model fitted with the Laplace approximation ended at random effects too
+    large to believe, so its results should not be used.
+
+    See the `random_effects_implausible` row of documentation/warnings.md.
     """
 
 
@@ -1795,6 +1805,7 @@ _CATEGORIES = {
     "slope_constant_within_levels": SlopeConstantWithinLevelsWarning,
     "separated_by_grouping": SeparatedByGroupingWarning,
     "one_trial_per_level": OneTrialPerLevelWarning,
+    "random_effects_implausible": RandomEffectsImplausibleWarning,
     "variance_at_limit": VarianceAtLimitWarning,
     "dispersion_at_limit": DispersionAtLimitWarning,
     "nb_shape_at_limit": NbShapeAtLimitWarning,

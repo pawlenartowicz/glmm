@@ -204,6 +204,27 @@ pub(crate) fn survey_icc_refusal(spec: &ModelSpec) -> Option<&'static str> {
     }
 }
 
+/// The mean over the rows of `zᵢᵀ D zᵢ` (Johnson 2014), the variance one
+/// grouping adds to a row's linear predictor: `D` the grouping's block as the
+/// column-major `vech`, `zᵢ` the row's values of `cols`, its columns in
+/// [`reported_columns`]' form.
+pub(crate) fn mean_row_variance(design: &Design<'_>, cols: &[Option<usize>], vech: &[f64]) -> f64 {
+    let Design { x, n, p, re, s, .. } = *design;
+    let x_mat = MatRef::from_row_major_slice(x, n, p);
+    let z_mat = MatRef::from_row_major_slice(re.unwrap_or(&[]), n, s);
+    let mut sum = 0.0;
+    let mut z = Vec::with_capacity(cols.len());
+    for i in 0..n {
+        z.clear();
+        z.extend(cols.iter().map(|&c| match c {
+            None => 1.0,
+            Some(c) => slope_value(x_mat, z_mat, p, i, c),
+        }));
+        vech_quad_into(&mut sum, vech, &z);
+    }
+    sum / n as f64
+}
+
 /// The fixed, random and residual variances of a fit made on `data` and
 /// `spec`, that [`Fit::r2`] and [`Fit::icc`] report the ratios of. The other
 /// arguments are the fit's fields of the same names, so a port can pass the
@@ -315,24 +336,14 @@ pub(crate) fn variance_parts(
         .map(|g| dense_ids(g).1 == n)
         .collect();
 
-    // Johnson's (2014) row mean of zᵢᵀ D zᵢ.
     let mut random = 0.0;
     let mut obs_variance = 0.0;
-    let mut z = Vec::new();
     for (((_, cols), vech), &obs) in blocks.iter().zip(varcorr).zip(&observation_level) {
-        let mut sum = 0.0;
-        for i in 0..n {
-            z.clear();
-            z.extend(cols.iter().map(|&c| match c {
-                None => 1.0,
-                Some(c) => slope_value(x_mat, z_mat, p, i, c),
-            }));
-            vech_quad_into(&mut sum, vech, &z);
-        }
+        let mean = mean_row_variance(&data.design, cols, vech);
         if obs {
-            obs_variance += sum / n as f64;
+            obs_variance += mean;
         } else {
-            random += sum / n as f64;
+            random += mean;
         }
     }
 

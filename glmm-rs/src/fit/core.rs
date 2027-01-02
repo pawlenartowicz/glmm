@@ -218,6 +218,7 @@ impl FitView<'_> {
                         | Note::SlopeConstantWithinLevels { .. }
                         | Note::SeparatedByGrouping { .. }
                         | Note::OneTrialPerLevel { .. }
+                        | Note::RandomEffectsImplausible { .. }
                         | Note::SatterthwaiteCurvature { .. }
                         | Note::NewGroupingLevels { .. }
                         | Note::RowsNotEstimable { .. }
@@ -817,7 +818,7 @@ impl FitWorkspace {
     /// crossed and nested shapes, but about 21% more on cold fits of data
     /// built unlike the accuracy grid. Binomial, Poisson and Gamma Laplace
     /// fits that search with BFGS and get no curvature hint; no effect on
-    /// other routes. Default `false`. Loop tier only; `fit`/`fit_with_start`
+    /// other routes (an AGQ fit always does this). Default `false`. Loop tier only; `fit`/`fit_with_start`
     /// never use it.
     pub fn set_beta_info_scaling(&mut self, on: bool) {
         if let FitKind::Glmm { ws } = &mut self.kind {

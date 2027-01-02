@@ -10296,6 +10296,40 @@ fn start_whitenings(
     (info, set)
 }
 
+/// A routed 7-node logit AGQ random intercept without the opt-in
+/// (`beta_info_scaling`) or a hint runs on β̃ whitened by the β information at
+/// its start and seeds every β̃ entry with `1/(2·min(Σ prior weight, 100))`,
+/// cold and warm. With an iteration cap of 0 the search ends at its start, so
+/// `ws.bfgs` holds the start inverse Hessian.
+#[test]
+fn gradient_route_whitens_beta_by_its_information_on_agq() {
+    let logit = Family::Binomial {
+        link: BinomialLink::Logit,
+    };
+    let (mut ws, x, y, ids, p, n) = fixture_with_nagq(logit, "int1", 7);
+    ws.grad_cfg.max_iter = 0;
+    let seed = 1.0 / (2.0 * ws.prior_w[..n].iter().sum::<f64>().min(100.0));
+    for start in [None, Some(&[0.8][..])] {
+        let label = format!("start {start:?}");
+        let _ = gate_fit(&mut ws, x.as_ref(), &y, &ids, &[], start, &vec![0.0; p], n);
+        assert!(ws.grad_report.is_some(), "{label}: did not route");
+        assert!(ws.grad_beta_info, "{label}: not information-whitened");
+        let m = 1 + p;
+        let h = ws.bfgs.inv_hessian();
+        assert_eq!(h.len(), m * m, "{label}");
+        for i in 0..m {
+            for j in 0..m {
+                let want = match (i == j, i) {
+                    (false, _) => 0.0,
+                    (true, 0) => 1.0,
+                    (true, _) => seed,
+                };
+                assert_eq!(h[i * m + j], want, "{label}: H[{i},{j}]");
+            }
+        }
+    }
+}
+
 /// On a routed Laplace fit on the opt-in (`beta_info_scaling`) without a
 /// hint, the search runs on β̃ whitened by the β information at its start and seeds every β̃ entry with
 /// `1/(2·Σ prior weight)`, cold and warm. With an iteration cap of 0 the
@@ -10435,12 +10469,11 @@ fn gradient_route_whitens_beta_by_its_information() {
 /// whitening and the identity start: a logit random slope. On the opt-in, a
 /// fit whose start solve or `set_info` fails keeps them too: the same shape
 /// with one more fixed-effect column of zeros, whose β information is
-/// singular. So do AGQ and hinted fits on the opt-in: a 7-node logit AGQ
-/// random intercept starts from the identity, and a hinted logit random
-/// slope from the hint itself, bit for bit. Every fit here has an iteration
+/// singular. So does a hinted fit on the opt-in: a logit random slope starts
+/// from the hint itself, bit for bit. Every fit here has an iteration
 /// cap of 0, so `ws.bfgs` holds the start inverse Hessian.
 #[test]
-fn gradient_route_keeps_the_design_whitening_by_default_and_on_fallback_agq_and_hinted_fits() {
+fn gradient_route_keeps_the_design_whitening_by_default_and_on_fallback_and_hinted_fits() {
     let logit = Family::Binomial {
         link: BinomialLink::Logit,
     };
@@ -10473,12 +10506,6 @@ fn gradient_route_keeps_the_design_whitening_by_default_and_on_fallback_agq_and_
     let _ = gate_fit(&mut ws, x.as_ref(), &y, &ids, &[], None, &vec![0.0; p], n);
     assert!(ws.grad_report.is_some(), "zero column: did not route");
     identity(&ws, "zero column");
-    let (mut ws, x, y, ids, p, n) = fixture_with_nagq(logit, "int1", 7);
-    ws.beta_info_scaling = true;
-    ws.grad_cfg.max_iter = 0;
-    let _ = gate_fit(&mut ws, x.as_ref(), &y, &ids, &[], None, &vec![0.0; p], n);
-    assert!(ws.grad_report.is_some(), "AGQ: did not route");
-    identity(&ws, "AGQ");
     let (mut pilot, x, y, ids, p, n) = fixture(logit, "q2s");
     let beta0 = vec![0.0; p];
     let _ = gate_fit(&mut pilot, x.as_ref(), &y, &ids, &[], None, &beta0, n);
@@ -11077,5 +11104,74 @@ fn agq_deviance_keeps_its_digits_at_tiny_weights() {
             rel <= 1e-14,
             "β = {beta:?}, λ = {lambda}: deviance {got:e} vs {want:e} (rel {rel:e})"
         );
+    }
+}
+
+/// `dev(u) + ‖u‖²` at the mode of a logit random-intercept model with the same η
+/// in every row, by bisection on each cluster's score: no Newton step and no stop
+/// rule. `ones` holds each cluster's number of ones.
+fn saturated_logit_mode_value(b0: f64, theta: f64, rows: usize, ones: &[usize]) -> f64 {
+    let m = rows as f64;
+    let mut total = 0.0;
+    for &k in ones {
+        let k = k as f64;
+        // The score falls in u, and |u| <= θ·rows at its root.
+        let (mut lo, mut hi) = (-theta * m - 1.0, theta * m + 1.0);
+        for _ in 0..200 {
+            let u = 0.5 * (lo + hi);
+            if theta * (k - m / (1.0 + (-(b0 + theta * u)).exp())) > u {
+                lo = u;
+            } else {
+                hi = u;
+            }
+        }
+        let eta = b0 + theta * lo;
+        let ln_1p_exp = |e: f64| e.max(0.0) + (-e.abs()).exp().ln_1p();
+        total += 2.0 * (k * ln_1p_exp(-eta) + (m - k) * ln_1p_exp(eta)) + lo * lo;
+    }
+    total
+}
+
+/// Clusters of only ones or only zeros at a large θ: a Newton step there goes back
+/// to `u = 0`, and `dev` with the next penalty repeats while `u` is off the mode.
+#[test]
+fn a_cold_pirls_solve_lands_on_the_mode_of_saturated_clusters() {
+    let (n, clusters) = (48, 8);
+    let (x, _, ids, extra, mut spec) = glmm_extras_q1_dataset_sized(0, 4, clusters, n);
+    spec.spec.family = Family::Binomial {
+        link: BinomialLink::Logit,
+    };
+    let mut scalar = spec.clone();
+    scalar.spec.re.as_mut().unwrap().extra_groupings.clear();
+    scalar.extra_counts.clear();
+    let y: Vec<f64> = ids.iter().map(|&g| f64::from(u8::from(g == 0))).collect();
+    let rows = n / clusters;
+    let mut ones = [0; 8];
+    ones[0] = rows;
+    for (theta, b0) in [(8.0, -10.0), (20.0, -20.0), (35.0, -30.0), (60.0, -40.0)] {
+        let want = saturated_logit_mode_value(b0, theta, rows, &ones);
+        let check = |layout: &str, f: f64, got: f64| {
+            assert!(
+                f.is_finite() && (got - want).abs() < 1e-6 * (1.0 + want),
+                "{layout}, θ {theta}: {got} against {want} at the mode"
+            );
+        };
+        let mut ws = GlmmWorkspace::for_cluster_spec(2, &scalar, n, &[], 1);
+        assert_eq!(ws.layout, GlmmLayout::Blocked);
+        let f = glmm_laplace_deviance(&[theta, b0, 0.0], &mut ws, x.as_ref(), &y, &ids, &[], n);
+        check("blocked", f, ws.pirls.pen_dev);
+
+        // The second factor's θ is 0, so the mode is the one above.
+        let params = [theta, 0.0, b0, 0.0];
+        let mut ws = GlmmWorkspace::for_cluster_spec(2, &spec, n, &[], 1);
+        assert_eq!(ws.layout, GlmmLayout::Structured);
+        ws.pattern.structured_schur = StructuredSchur::new(&ws.groupings, &ids, &extra, n).unwrap();
+        let f = glmm_laplace_deviance(&params, &mut ws, x.as_ref(), &y, &ids, &extra, n);
+        check("structured", f, ws.pirls.pen_dev);
+
+        let mut ws = GlmmWorkspace::for_cluster_spec_packed(2, &spec, n, &[], 1);
+        fill_packed_cols(&mut ws, &ids, &extra, n).unwrap();
+        let f = glmm_laplace_deviance(&params, &mut ws, x.as_ref(), &y, &ids, &extra, n);
+        check("packed", f, ws.pirls.pen_dev);
     }
 }

@@ -365,7 +365,7 @@ as a warning of class \code{"fastglmm_diagnostic"} with the per-kind subclass
 \code{"fastglmm_single_level_grouping_dropped"},
 \code{"fastglmm_few_rows_for_random_effects"}, \code{"fastglmm_repeated_grouping"},
 \code{"fastglmm_slope_constant_within_levels"}, \code{"fastglmm_separated_by_grouping"},
-\code{"fastglmm_one_trial_per_level"},
+\code{"fastglmm_one_trial_per_level"}, \code{"fastglmm_random_effects_implausible"},
 \code{"fastglmm_hessian_se_fallback"},
 \code{"fastglmm_se_unavailable"}, \code{"fastglmm_exact_profile_fallback"},
 \code{"fastglmm_gradient_search_fallback"},

@@ -261,7 +261,7 @@ dev_band <- function(cell_id, dev) {
 # its standard error (binomial for a rate or coverage, sampling for an estimate
 # against its generating truth). Every k * SE Monte Carlo check of the crate and
 # of the R port reads this one value. Why 4.5: it keeps the family-wise error of
-# all of them near 1%. The calibration tier's 4416 level and coverage checks
+# all of them near 1%. The calibration tier's 4410 level and coverage checks
 # expect 0.014 chance failures at their declared margins (exact binomial tails),
 # and the other ~90 checks add 6.8e-6 each (two-sided normal), about 1.5% in
 # all. The DKW and KS bands set their own alpha. Mirrors MC_SE_K in

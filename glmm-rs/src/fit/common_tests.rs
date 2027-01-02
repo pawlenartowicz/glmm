@@ -66,7 +66,7 @@ pub(crate) const DEV_BIG: f64 = 0.5;
 /// of its standard error (binomial for a rate or coverage, sampling for an
 /// estimate against its generating truth). Every k·SE Monte Carlo check of
 /// the crate and of the R port reads this one value. Why 4.5: it keeps the
-/// family-wise error of all of them near 1%. The calibration tier's 4416
+/// family-wise error of all of them near 1%. The calibration tier's 4410
 /// level and coverage checks expect 0.014 chance failures at their declared
 /// margins (exact binomial tails, `inference::mc_data::bands::MC_LEVEL_K`),
 /// and the other ~90 checks add 6.8e-6 each (two-sided normal), about 1.5%

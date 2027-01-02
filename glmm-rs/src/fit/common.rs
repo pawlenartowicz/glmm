@@ -2126,6 +2126,7 @@ pub(super) fn fit_rank_deficient(
             | Note::SlopeConstantWithinLevels { .. }
             | Note::SeparatedByGrouping { .. }
             | Note::OneTrialPerLevel { .. }
+            | Note::RandomEffectsImplausible { .. }
             | Note::ExactProfileFallback
             | Note::GradientSearchFallback
             | Note::SeUnavailable

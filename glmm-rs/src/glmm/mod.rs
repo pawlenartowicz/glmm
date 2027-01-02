@@ -1032,6 +1032,7 @@ pub fn fit_glmm(
         bfgs,
         grad_cfg,
         grad_report,
+        searched_far,
         grad_hint_ready,
         beta_info_scaling,
         grad_beta_info,
@@ -1198,6 +1199,11 @@ pub fn fit_glmm(
         grad_route,
         stage1_mode,
     );
+    *searched_far = warm_kept
+        && groupings
+            .diagonal_theta()
+            .iter()
+            .any(|&i| st.params[i].abs() > grad_route::GRAD_WARM_THETA_MAX);
     let grad_route::GradOutcome {
         done: grad_done,
         spent: grad_spent,
@@ -1434,7 +1440,16 @@ fn report_handover(
     // (wasm simd128) lower against a rounding estimate of 0.34 and a band of
     // 5.6e-7, and the hand-over reported a capped fit on one platform only.
     // The post-pin pass floors its three comparisons by the same estimate
-    // (`pin::post_pin`) — change together.
+    // (`pin::post_pin`) — change together — but for the next term.
+    // On AGQ (one scalar random intercept, `tr_x` 0) the hand-over also counts
+    // the working weights: a row's deviance is a difference of terms of the
+    // size of its working weight, so at 1e12 binomial trials per row two values
+    // at one optimum differ by 1e-4 on a deviance near 50.
+    let tr_x = if ws.nagq > 1 {
+        tr_x + ws.pirls.w.iter().sum::<f64>()
+    } else {
+        tr_x
+    };
     match grad_incumbent {
         Some((m, f))
             if ok

@@ -424,7 +424,7 @@ test_that("every call on every fit returns or raises the package's error", {
       fail(ctx, "summary footer has no 'on NA degrees of freedom'")
     }
 
-    # A failed fit holds exactly one severe warning, of its failure's kind.
+    # Each failed fit here holds one severe warning, of its failure's kind.
     failure <- fs_failure(ctx$row)
     if (!is.null(failure)) {
       severe <- fit$warnings$kind[fit$warnings$tier == "severe"]
@@ -595,6 +595,18 @@ test_that("one_trial_per_level marks the one-row-per-level fits", {
     if (!identical(got, want)) {
       failures <- c(failures, sprintf("%s: %s", ctx$label, paste(got, collapse = " ")))
     }
+  }
+  expect_identical(length(fs_contexts), 39L)
+  fs_expect_none(failures)
+})
+
+test_that("no fit has implausible random effects", {
+  # The binomial fits with estimates have random-effect SDs below the note's
+  # cut, and the others have none.
+  failures <- character()
+  for (ctx in fs_contexts) {
+    kinds <- vapply(ctx$fit$diagnostics$notes, function(n) n$kind, character(1))
+    if ("random_effects_implausible" %in% kinds) failures <- c(failures, ctx$label)
   }
   expect_identical(length(fs_contexts), 39L)
   fs_expect_none(failures)

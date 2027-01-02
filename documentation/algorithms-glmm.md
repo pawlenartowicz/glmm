@@ -158,6 +158,17 @@ Convergence follows the lme4 `pwrss` rule: exit when
 between iterations, so the band scales with the penalized deviance itself, not
 the penalty term alone.
 
+The rule compares `dev` at accepted iterates with the penalty one step later, so
+nothing has judged the last step, and off the mode both terms can repeat. A logit
+cluster of only zeros or only ones at a large θ has almost no curvature there, and
+its full step goes back to `u = 0` from two iterates in a row. So once the band
+holds, the deviance at the point after the step is compared with the accepted
+iterate's (`control::stepped_off`): a change past the same band, plus the rounding
+of the two deviances (`control::eta_rounding`, which matters on counts near `e³⁰`),
+sends the solve back to the trial, which judges that point like any other. **Validation:**
+`a_cold_pirls_solve_lands_on_the_mode_of_saturated_clusters`
+(`src/glmm/tests.rs`).
+
 **Newton step.** The step weight is the exact curvature of the conditional
 log-density in η, `W_obs = −∂²ℓᵢ/∂ηᵢ²` (`pirls::observed_weights_in_place`,
 called by all three `f64` kernels before the scatter), so `A` is the Hessian of
@@ -494,7 +505,12 @@ a second time from that point, its incumbent modes the check's, on β̃ scaled
 by the β information there instead of the design
 (`BetaScale::set_info`: `L·Lᵀ = S_β/Σw`, `S_β = X'WX − X'WM·A⁻¹·M'WX` the
 factor the PQL solve leaves in `border.schur`), so the deviance is isotropic in
-β̃ to second order. On AGQ the check and its second pass also run after a
+β̃ to second order. On an AGQ fit with one random effect the first pass already
+starts from the check's re-solved β, and every pass runs on
+`L·Lᵀ = S_β/100 + XᵀWX/Σw` (`BetaScale::set_info_over_design`): on the design's
+scale alone a fit of 1e7 or more binomial trials per row stops, converged, with θ
+almost unmoved. The design term keeps an axis finite where the start has almost no
+information (saturated rows). On AGQ the check and its second pass also run after a
 gradient-route finish (see
 [Gradient search](#gradient-search-bfgs-on-laplace-and-scalar-intercept-agq-fits)).
 The check's solves are not search evaluations; when it does
@@ -578,11 +594,12 @@ binary-link warm starts, most failures are a θ₀ where every PIRLS evaluation
 fails, which no border-step change can recover — the guard sidesteps it by not
 starting there when the cold point is better, and the fallback recovers what
 the guard cannot by trying a route whose warm start matters less.
-**Cold fallback.** A fit with a β start that ends (after `capped_restart`, or `gamma_inverse_retry` on the Gamma inverse link) not converged, at a non-finite deviance, or `precision_limited` is searched again from the cold start: the GLM β from `glm_warm_start_beta`, the blind θ, and no carried Gamma φ. The cold search goes through `capped_restart` as a cold fit does (on the Gamma inverse link, `gamma_inverse_units` and `gamma_inverse_retry`). It is kept when its deviance is finite, it converged or the warm fit did not, and it is lower (or the warm deviance is not finite); otherwise the warm result is put back (`SearchState`). `n_eval` counts both. It is skipped when the cold GLM is separated; on a negative-binomial GLMM the shape seed stays the one passed in. Why: the guard compares θ at the caller's β₀, so it cannot catch a far β₀. Measured: a Poisson random-slope fit from β₀ = (−28.5, 0.45) a Gamma fit on a response on the 1e-12 scale, and a Gamma inverse-link fit from 1e10 times its cold β, all of which failed with NaN β, converge at the cold fit; a binomial fit from β₀ = 1e10 to 1e300, which ended at its start (from 1e14, reported converged at a deviance of about 5.8·β₀), ends at the cold deviance; good warm starts are unchanged (12 to 13 evaluations); the fallback does not fire on grid `--fast`, whose fits are cold.
+**Cold fallback.** A fit with a β start that ends (after `capped_restart`, or `gamma_inverse_retry` on the Gamma inverse link) not converged, at a non-finite deviance, or `precision_limited` is searched again from the cold start, and so is every fit whose first search ran from a caller's θ₀ with a diagonal above `GRAD_WARM_THETA_MAX` = 10 that the guard kept (`GlmmWorkspace::searched_far`), converged or not. The cold start is the GLM β from `glm_warm_start_beta`, the blind θ, and no carried Gamma φ. The cold search goes through `capped_restart` as a cold fit does (on the Gamma inverse link, `gamma_inverse_units` and `gamma_inverse_retry`). It is kept when its deviance is finite, it converged or the warm fit did not, and it is lower (or the warm deviance is not finite), by more than `PIN_DEVIANCE_SLACK` = 1e-6 when the warm fit ended well; otherwise the warm result is put back (`SearchState`). `n_eval` counts both. It is skipped when the cold GLM is separated; on a negative-binomial GLMM the shape seed stays the one passed in. Why: the guard compares θ at the caller's β₀, so it cannot catch a far β₀, and a search from a far θ₀ can converge at a worse optimum than the cold one (7-node AGQ on 15 nearly all-zero 0/1 rows, from θ₀ = 60: −2 log L 6.530 against 5.589). Measured: a Poisson random-slope fit from β₀ = (−28.5, 0.45) a Gamma fit on a response on the 1e-12 scale, and a Gamma inverse-link fit from 1e10 times its cold β, all of which failed with NaN β, converge at the cold fit; a binomial fit from β₀ = 1e10 to 1e300, which ended at its start (from 1e14, reported converged at a deviance of about 5.8·β₀), ends at the cold deviance; good warm starts are unchanged (12 to 13 evaluations); the fallback does not fire on grid `--fast`, whose fits are cold.
 **Validation:** `far_warm_start_recovers_via_the_cold_guard`,
 `warm_start_the_guard_rejects_is_the_cold_fit`,
 `exact_profile_fallback_reruns_on_pql_then_joint`,
-`a_far_warm_start_that_fails_falls_back_to_the_cold_fit` and
+`a_far_warm_start_that_fails_falls_back_to_the_cold_fit`,
+`a_far_warm_start_that_converges_higher_ends_at_the_cold_fit` and
 `a_huge_warm_beta_is_not_reported_converged_at_the_start`; the far-warm-start scan
 `far_warm_start_scan` and `far_warm_start_nb_sweep` (`#[ignore]`, run by hand
 in release after a change to the GLMM search; all in `src/fit/glmm_tests.rs`).
@@ -685,31 +702,35 @@ entry costs one O(n) sum. The θ and β entries are the binomial/Poisson ones on
 the weights `wᵢ/φ`. A held φ leaves the search on `[θ | β̃]` at that φ.
 The `ln φ` scale probes of the BOBYQA route (`DISP_SCALE_*`) do not run here.
 
-**β̃ whitening and start curvature on Laplace fits.** The joint BOBYQA
+**β̃ whitening and start curvature.** The joint BOBYQA
 search's whitening (`BetaScale::set`, the design and the prior weights) leaves
 the deviance's curvature along a β̃ axis at about `2·Σ(working weight)`,
 except along the coefficients the random effects absorb (on four measured
 cells the intercept's was 30 to 77 where `2·Σw` was 5,800 to 81,000), while
-θ's curvatures are tens. So on the loop tier's opt-in
-(`FitWorkspace::set_beta_info_scaling`), on a Laplace fit without a curvature
-hint, cold or warm, one `ProfilePql` solve at the search's start θ and β (from the search's
+θ's curvatures are tens. So on every AGQ fit, and on a Laplace fit on the loop
+tier's opt-in (`FitWorkspace::set_beta_info_scaling`), in both cases without a
+curvature hint and cold or warm, one `ProfilePql` solve at the search's start θ and β (from the search's
 own first modes, outside `n_eval`) fills `border.schur` with the β
 information net of what the random effects absorb, and the search whitens β
 by it (`BetaScale::set_info`, as the joint search's second pass does). Every
 β̃ axis then has curvature about `2·Σ(prior weight)`, and the search seeds
 every β̃ diagonal entry of its start inverse Hessian with
-`1/(2·Σ prior weight)` (`GradSearch::start_curvature`). When the start
+`1/(2·Σ prior weight)` (`GradSearch::start_curvature`). On AGQ the normalizer is
+`min(Σ prior weight, 100)` in both places. AGQ needs the scale to be right, not
+only fast: on the design whitening the first step scales θ's entry of the start
+matrix by β's curvature, and with 1e8 or more binomial trials per row the search
+stopped, certified, with θ almost unmoved, up to 160 units above the optimum. When the start
 guard keeps a warm start, its last solve is this one (`ProfilePql` at the same
 θ and dispersion, from û = 0 and β₀), and the search reads the border it left
 instead of solving again. A start solve that is not finite, or an information `set_info`
-refuses, keeps the design whitening and the identity start; so do a hinted
-fit (its hint is in the design whitening's coordinates) and an AGQ fit.
+refuses, keeps the design whitening and the identity start; so does a hinted
+fit (its hint is in the design whitening's coordinates).
 Measured 2026-10-20 against the design whitening and the identity start, BFGS
 search time (geometric mean) on generated cells with 30 levels at 5 to 500
 rows each was 0.52 cold and 0.74 from the generating values on Poisson, 0.75
 and 0.89 on binomial, 0.91 and 0.95 on Gamma; on the grid's cells with 2+ θ
 0.84 to 1.02 cold and 0.93 to 0.99 from the generating values. No endpoint
-ended more than 1e-6 above the BOBYQA optimum. It is off by default, so
+ended more than 1e-6 above the BOBYQA optimum. It is off by default on Laplace fits, so
 `fit`, `fit_with_start` and `fit_on` without the opt-in keep the design
 whitening and the identity start: measured 2026-10-21 in evaluations against
 them, it took 21% more on 144 cold fits of generated data built unlike the
@@ -839,7 +860,7 @@ returns the pilot search's own final BFGS inverse-Hessian estimate over
 `[θ | β̃]` (a covered AGQ fit included), and over `[θ | β̃ | ψ]` on a free Gamma
 dispersion, at no cost. Its β̃ is always the design whitening's, the
 coordinates a hinted fit searches in, which depend on the design alone. After
-an information-whitened search (the opt-in above) the estimate is mapped there: with
+an information-whitened search the estimate is mapped there: with
 `β̃_set = T·β̃_info`, `T = L_setᵀ·L_info⁻ᵀ` (kept from the fit's start), the β̃
 block becomes `T·H·Tᵀ` and the cross blocks `T·H` and `H·Tᵀ`, θ and ψ
 unchanged, and the positive-definiteness check runs on the mapped matrix. A draw that searches with BOBYQA ignores it.
@@ -875,7 +896,8 @@ gives the BOBYQA fit bit for bit, 0.06 routes),
 `gradient_route_matches_the_bobyqa_route_at_a_held_gamma_dispersion`,
 `gradient_route_seeds_ln_phi_on_the_inverse_link_only`,
 `gradient_route_whitens_beta_by_its_information`,
-`gradient_route_keeps_the_design_whitening_by_default_and_on_fallback_agq_and_hinted_fits`,
+`gradient_route_whitens_beta_by_its_information_on_agq`,
+`gradient_route_keeps_the_design_whitening_by_default_and_on_fallback_and_hinted_fits`,
 `gradient_route_curvature_hint_is_in_the_design_coordinates`,
 `gradient_route_hands_over_on_the_iteration_cap`,
 `gradient_route_is_unit_invariant_in_beta` and
@@ -956,6 +978,10 @@ the same `1/φ`; the φ-only rest of the Gamma log-density is added by the outer
 search (see [Gamma dispersion](#gamma-dispersion)). No σ² scale enters the
 binomial/Poisson objective (dispersion fixed at 1). Non-convergence or a
 Cholesky failure returns `f64::INFINITY`, the module's failure surface.
+
+On sparse 0/1 rows this objective can have its minimum at SDs far above the
+true ones, because a group of only zeros adds almost nothing to it at a large
+SD; a binomial fit that ends there carries `Note::RandomEffectsImplausible`.
 
 **Convention/reference:** `glmer`'s `nAGQ=1` `devfun` (profiled Laplace
 deviance) on binomial and Poisson. On Gamma the objective is the exact Laplace

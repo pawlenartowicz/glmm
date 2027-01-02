@@ -1,6 +1,6 @@
 //! The text of every warning a fit or a prediction raises: each kind's tier
 //! and title, the message of each kernel note, a stored note's `detail`, and
-//! the one severe warning of a fit that did not converge. Both ports raise
+//! the one severe warning that says why a fit did not converge. Both ports raise
 //! these as given; each keeps only its own warning class per kind and words
 //! only `rows_dropped_na` (its own data preparation).
 //! `documentation/warnings.md` documents the same table and text — change
@@ -32,6 +32,11 @@ const KINDS: &[(&str, &str, &str)] = &[
         "dispersion_at_limit",
         "severe",
         "Dispersion at its search limit",
+    ),
+    (
+        "random_effects_implausible",
+        "severe",
+        "Implausibly large random effects",
     ),
     (
         "pirls_exhausted",
@@ -380,6 +385,19 @@ fn note_message(n: &NoteInfo, columns: &[u32], cx: &FitText) -> Option<String> {
              trades against the fixed effects. Drop this grouping, or aggregate rows.",
             n.names[0]
         ),
+        "random_effects_implausible" => {
+            let nagq = if cx.row_base == 1 { "nAGQ = " } else { "nagq=" };
+            format!(
+                "The random effects of this fit have a standard deviation of {:.1} on the link \
+                 scale. At that size most groups have a predicted probability below 1% or above \
+                 99%. On 0/1 data with few rows or few events per group, the Laplace \
+                 approximation can end at such a point even when the true variance is small. Do \
+                 not use the estimates, standard errors or p-values. With one grouping factor \
+                 and at most {MAX_AGQ_Q} random effects, refit with {nagq}{MAX_NAGQ}. For other \
+                 models glmm has no better method yet.",
+                n.factor
+            )
+        }
         "variance_at_limit" => format!(
             "A random-effect parameter reached the upper limit of the search ({THETA_HI} on \
              glmm's internal scale). On a Gaussian model this usually means the residual \
@@ -708,7 +726,7 @@ pub(crate) struct Failed<'a> {
     pub stop: Option<StopReason>,
 }
 
-/// The one severe warning of a fit that did not converge, as `(kind,
+/// The one warning that says why a fit did not converge, severe, as `(kind,
 /// message)`, most specific first: no coefficient (on a mixed model, only
 /// when columns were dropped as aliased, which means every fixed-effect
 /// column is all zero, since the alias check never drops the first column
@@ -1599,6 +1617,31 @@ mod tests {
             ..NO_NAMES
         };
         assert_eq!(message(&n, &failed), None);
+    }
+
+    #[test]
+    fn random_effects_implausible_spells_nagq_per_port() {
+        let n = NoteInfo {
+            factor: 85.94,
+            ..note("random_effects_implausible")
+        };
+        let r = FitText {
+            row_base: 1,
+            ..NO_NAMES
+        };
+        let py = message(&n, &NO_NAMES).unwrap();
+        assert!(
+            py.starts_with(
+                "The random effects of this fit have a standard deviation of 85.9 on the link \
+                 scale."
+            ),
+            "{py}"
+        );
+        assert!(
+            py.contains("at most 3 random effects, refit with nagq=25."),
+            "{py}"
+        );
+        assert_eq!(message(&n, &r).unwrap(), py.replace("nagq=25", "nAGQ = 25"));
     }
 
     #[test]

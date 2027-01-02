@@ -2760,3 +2760,158 @@ fn fit_lowered_refuses_a_formula_its_lowering_does_not_match() {
     assert!(refused("y ~ x + (0 + x | g)", "y ~ x + (1 + x | g)"));
     assert!(!refused("y ~ x", "y ~ x"));
 }
+
+// ── Note::RandomEffectsImplausible ───────────────────────────────────────────
+
+/// The `sd` of a fit's [`Note::RandomEffectsImplausible`], if it carries one.
+fn implausible_sd(fit: &Fit) -> Option<f64> {
+    fit.diagnostics().notes.iter().find_map(|n| match n {
+        Note::RandomEffectsImplausible { sd } => Some(*sd),
+        _ => None,
+    })
+}
+
+/// The binomial fit of `formula` on `table` with `nagq` nodes, converged.
+fn binomial_fit(
+    formula: &str,
+    table: &Table,
+    link: glmm::BinomialLink,
+    nagq: u8,
+) -> glmm::formula::Model {
+    let mut opts = FitOptions::default();
+    opts.nagq = nagq;
+    let model = glmm::formula::fit(formula, table, Family::Binomial { link }, &opts).unwrap();
+    assert!(model.fit().converged(), "{formula}, {link:?}, nagq {nagq}");
+    model
+}
+
+/// The Laplace deviance of these two simulated 0/1 data sets has its minimum at
+/// SDs far above the true ones (at most 1): crossed intercepts on 100 rows with
+/// 11 ones, on every link, and one grouping with a slope on 120 rows with 53%
+/// ones. The fit converges and carries the note with the SD of the whole
+/// random part. With 25 nodes the second fit stays below the cut and is
+/// silent.
+#[test]
+fn laplace_runaways_carry_the_implausible_note() {
+    use glmm::BinomialLink::{Cloglog, Logit, Probit};
+    let data = rows(include_str!(
+        "../../validation/data/simulated/sim_bern_runaway_crossed.csv"
+    ));
+    let crossed = Table::new(
+        vec![
+            ("y".into(), numeric(&data, 0)),
+            ("s".into(), factor(&data, 1)),
+            ("i".into(), factor(&data, 2)),
+        ],
+        data.len(),
+    );
+    for link in [Logit, Probit, Cloglog] {
+        let fit = binomial_fit("y ~ 1 + (1 | s) + (1 | i)", &crossed, link, 1);
+        let sd = implausible_sd(fit.fit()).unwrap_or_else(|| panic!("{link:?}: no note"));
+        let want = (fit.fit().varcorr(0)[0] + fit.fit().varcorr(1)[0]).sqrt();
+        assert_exact(&[sd], &[want], 1.0, &format!("{link:?} sd"));
+    }
+
+    let data = rows(include_str!(
+        "../../validation/data/simulated/sim_bern_runaway_slope.csv"
+    ));
+    let slope = Table::new(
+        vec![
+            ("y".into(), numeric(&data, 0)),
+            ("time".into(), numeric(&data, 1)),
+            ("id".into(), factor(&data, 2)),
+        ],
+        data.len(),
+    );
+    let formula = "y ~ time + (1 + time | id)";
+    // The mean of zᵢᵀDzᵢ on times 0, 1, 2: mean time 1, mean time² 5/3.
+    let sd_of = |fit: &Fit| {
+        let v = fit.varcorr(0);
+        (v[0] + 2.0 * v[1] + 5.0 / 3.0 * v[3]).sqrt()
+    };
+    let laplace = binomial_fit(formula, &slope, Logit, 1);
+    let sd = implausible_sd(laplace.fit()).expect("the slope fit carries the note");
+    assert_exact(&[sd], &[sd_of(laplace.fit())], 1.0, "slope sd");
+    let agq = binomial_fit(formula, &slope, Logit, 25);
+    assert!(sd_of(agq.fit()) < 10.0, "{}", sd_of(agq.fit()));
+    assert_eq!(implausible_sd(agq.fit()), None);
+}
+
+/// Large SDs that are no runaway stay silent: a true SD of 5.5 (fitted 4.5),
+/// and an ordinary slope fit whose covariate is shifted by 2000, which puts
+/// the intercept's SD far above the cut while the random part of the rows
+/// stays the same.
+#[test]
+fn plausible_random_effects_carry_no_implausible_note() {
+    use glmm::BinomialLink::Logit;
+    let data = rows(include_str!(
+        "../../validation/data/simulated/sim_binomial_bigsd.csv"
+    ));
+    let table = Table::new(
+        vec![
+            ("y".into(), numeric(&data, 0)),
+            ("x".into(), numeric(&data, 1)),
+            ("z".into(), numeric(&data, 2)),
+            ("g".into(), factor(&data, 3)),
+        ],
+        data.len(),
+    );
+    let fit = binomial_fit("y ~ x + z + (1 | g)", &table, Logit, 1);
+    assert!(fit.fit().varcorr(0)[0].sqrt() > 4.0);
+    assert_eq!(implausible_sd(fit.fit()), None);
+
+    let data = rows(include_str!(
+        "../../validation/data/simulated/sim_binomial_slope1.csv"
+    ));
+    let shifted: Vec<f64> = nums(&data, 1).iter().map(|x| x + 2000.0).collect();
+    let table = Table::new(
+        vec![
+            ("y".into(), numeric(&data, 0)),
+            ("x".into(), Column::Numeric(shifted)),
+            ("g".into(), factor(&data, 2)),
+        ],
+        data.len(),
+    );
+    let fit = binomial_fit("y ~ x + (1 + x | g)", &table, Logit, 1);
+    assert!(fit.fit().varcorr(0)[0].sqrt() > 10.0);
+    assert_eq!(implausible_sd(fit.fit()), None);
+}
+
+/// A grouping whose variance another note already calls unidentified does not
+/// count: one row per level (`OneTrialPerLevel`), or a response constant within
+/// levels (`SeparatedByGrouping`), beside a second grouping with a small SD.
+/// The excluded grouping's SD is above the cut in both fits.
+#[test]
+fn unidentified_groupings_do_not_raise_the_implausible_note() {
+    use glmm::BinomialLink::Logit;
+    let labels = |ids: Vec<usize>| {
+        Column::factor_from_labels(&ids.iter().map(|k| format!("l{k:03}")).collect::<Vec<_>>())
+    };
+    let table = |n: usize, y: &dyn Fn(usize) -> bool, g: usize, h: usize| {
+        Table::new(
+            vec![
+                (
+                    "y".into(),
+                    Column::Numeric((0..n).map(|i| f64::from(u8::from(y(i)))).collect()),
+                ),
+                ("g".into(), labels((0..n).map(|i| i / g).collect())),
+                ("h".into(), labels((0..n).map(|i| (i * 7) % h).collect())),
+            ],
+            n,
+        )
+    };
+    let one_row = table(80, &|i| i % 7 == 3, 1, 8);
+    let constant = table(60, &|i| (i / 3) % 3 == 0, 3, 5);
+    for (table, want) in [
+        (one_row, Note::OneTrialPerLevel { grouping: 0 }),
+        (constant, Note::SeparatedByGrouping { grouping: 0 }),
+    ] {
+        let fit = binomial_fit("y ~ 1 + (1 | g) + (1 | h)", &table, Logit, 1);
+        assert!(fit.fit().varcorr(0)[0].sqrt() > 10.0, "{want:?}");
+        assert!(fit.fit().varcorr(1)[0].sqrt() < 10.0, "{want:?}");
+        let notes: Vec<String> = (fit.fit().diagnostics().notes.iter())
+            .map(|n| format!("{n:?}"))
+            .collect();
+        assert_eq!(notes, [format!("{want:?}")]);
+    }
+}

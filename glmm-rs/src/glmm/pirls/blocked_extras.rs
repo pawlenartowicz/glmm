@@ -1,6 +1,6 @@
 //! Structured block+Schur PIRLS solve for the intercept-only crossed/nested-extras regime (`pirls_solve_blocked_extras`, `structured_factor`, `structured_ainv_solve`).
 
-use super::control::{Merit, PirlsControl, Trial};
+use super::control::{eta_rounding, stepped_off, weighted_eta_sq, Merit, PirlsControl, Trial};
 use super::*;
 
 /// The three crossed-tail Schur kernels the structured solve needs from its
@@ -1926,34 +1926,32 @@ pub(crate) fn pirls_solve_blocked_extras<T: TailKernel>(
             pen = pen_sq(&u[..k]);
         }
         if ctl.stop(it, (dev + pen).value(), logdet.value()) {
-            converged = true;
-            break;
-        }
-    }
-    // The returned `dev`, `log|A|` and core/Schur factors at the returned
-    // iterate, so the objective's three terms and the factors
-    // `structured_schur_fill` inherits describe one point — see
-    // [`evaluate_at_mode`].
-    if converged {
-        match evaluate_at_mode(
-            &mut layout,
-            family,
-            nb_theta,
-            y,
-            prior_w,
-            weighted,
-            &eta_fixed[..],
-            &u[..],
-            &mut eta[..],
-            &mut prob[..],
-            &mut w[..],
-            n,
-        ) {
-            Some((d, ld)) => {
+            // The returned `dev`, `log|A|` and factor at the returned iterate, so
+            // the objective's three terms and the factor `structured_schur_fill`
+            // inherits describe one point — see [`evaluate_at_mode`].
+            let Some((d, ld)) = evaluate_at_mode(
+                &mut layout,
+                family,
+                nb_theta,
+                y,
+                prior_w,
+                weighted,
+                &eta_fixed[..],
+                &u[..],
+                &mut eta[..],
+                &mut prob[..],
+                &mut w[..],
+                n,
+            ) else {
+                return fail();
+            };
+            let rounding = || eta_rounding(d.value(), weighted_eta_sq(&w[..n], &eta[..n]));
+            if !ctl.stepped_off((d + pen).value(), ld.value(), rounding) {
                 dev = d;
                 logdet = ld;
+                converged = true;
+                break;
             }
-            None => return fail(),
         }
     }
     (dev, pen, logdet, converged)
@@ -2450,7 +2448,8 @@ pub(crate) fn structured_stream_deviance<T: TailKernel>(
     let block = sr.block;
     // One fused sweep at the current `u`: clear, then per block fill + scatter.
     // `observed_conv` + `twin` select the evaluate-at-mode variant (W_obs, no
-    // twin) or the in-loop one (Fisher W, twin scattered).
+    // twin) or the in-loop one (Fisher W, twin scattered). Returns `(dev,
+    // infeasible, Σ wᵢηᵢ²)`, the sum in the evaluate-at-mode variant only.
     macro_rules! sweep {
         ($observed_conv:expr, $twin:expr) => {{
             stream_zero(
@@ -2467,6 +2466,7 @@ pub(crate) fn structured_stream_deviance<T: TailKernel>(
             );
             let mut dev = T::ZERO;
             let mut infeasible = false;
+            let mut weta = 0.0f64;
             let mut i0 = 0usize;
             while i0 < n {
                 let i1 = (i0 + block).min(n);
@@ -2496,6 +2496,9 @@ pub(crate) fn structured_stream_deviance<T: TailKernel>(
                 );
                 dev += d;
                 infeasible |= inf;
+                if $observed_conv {
+                    weta += weighted_eta_sq(&sr.w[..i1 - i0], &sr.eta[..i1 - i0]);
+                }
                 stream_scatter(
                     sr,
                     g,
@@ -2519,7 +2522,7 @@ pub(crate) fn structured_stream_deviance<T: TailKernel>(
                 );
                 i0 = i1;
             }
-            (dev, infeasible)
+            (dev, infeasible, weta)
         }};
     }
     macro_rules! layout {
@@ -2550,12 +2553,13 @@ pub(crate) fn structured_stream_deviance<T: TailKernel>(
     let mut pen_accepted = f64::INFINITY;
     let mut mixed_prev = f64::INFINITY;
     let mut halvings = 0usize;
-    let mut converged = false;
+    // The deviance at the returned iterate, once the solve has stopped.
+    let mut refreshed: Option<T> = None;
     dual.exact = true;
     let min_iters = dual.min_iters;
     let mut pen = nan();
     for it in 0..PIRLS_MAX_ITERS {
-        let (dev, infeasible) = sweep!(false, true);
+        let (dev, infeasible, _) = sweep!(false, true);
         let mut pen_u = T::ZERO;
         #[allow(clippy::needless_range_loop)]
         for c in 0..k {
@@ -2687,19 +2691,22 @@ pub(crate) fn structured_stream_deviance<T: TailKernel>(
         }
         let mixed = (dev + pen).value();
         if it + 1 >= min_iters && (mixed - mixed_prev).abs() < tol * (1.0 + mixed.abs()) {
-            converged = true;
-            break;
+            // `evaluate_at_mode`, streamed: W_obs, no twin; its factor is below.
+            let (d, infeasible, weta) = sweep!(true, false);
+            if infeasible {
+                return (nan(), nan(), false);
+            }
+            let rounding = || eta_rounding(d.value(), weta);
+            if !stepped_off((d + pen).value(), pen_accepted, tol, 0.0, rounding) {
+                refreshed = Some(d);
+                break;
+            }
         }
         mixed_prev = mixed;
     }
-    if !converged {
+    let Some(dev) = refreshed else {
         return (nan(), nan(), false);
-    }
-    // `evaluate_at_mode`, streamed: W_obs, no twin, then the factor.
-    let (dev, infeasible) = sweep!(true, false);
-    if infeasible {
-        return (nan(), nan(), false);
-    }
+    };
     let logdet = {
         let mut layout = layout!();
         match layout.factor_logdet() {

@@ -982,6 +982,24 @@ fn one_trial_per_level_marks_the_one_row_per_level_fits() {
     assert_eq!(fits.len(), 39);
 }
 
+/// No fit carries `Note::RandomEffectsImplausible`: the binomial fits with
+/// estimates have random-effect SDs below its cut, and the others have none.
+#[test]
+fn no_fit_has_implausible_random_effects() {
+    let fits = fits();
+    for c in &fits {
+        let notes = &c.fit().diagnostics().notes;
+        assert!(
+            !notes
+                .iter()
+                .any(|n| matches!(n, Note::RandomEffectsImplausible { .. })),
+            "{}: {notes:?}",
+            c.row.label()
+        );
+    }
+    assert_eq!(fits.len(), 39);
+}
+
 /// `coef_df` of a robust fit is finite and positive, or NaN: on the Gaussian
 /// rows and on two nearly collinear designs (`xi2 = xi + 1e-7·w`), HC2 on OLS
 /// and CR2 with a random intercept.
