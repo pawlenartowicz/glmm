@@ -1,0 +1,19 @@
+[package]
+name = "glmm-bind"
+version = "0.11.1"
+edition = "2021"
+rust-version = "1.85"
+license = "LGPL-3.0-or-later"
+publish = false
+description = "Language-neutral half of the glmm ports: one call() entry point, argument checks, result records and error codes, used by the Python and R wrappers."
+
+[dependencies]
+glmm = { path = "../glmm", features = ["orchestrate", "parallel"] }
+# Quartiles of the summary's residuals and erfc of its Wald z p-values; adds no
+# package (the engine uses it).
+commonstats = "0.5"
+
+[dev-dependencies]
+# Only to see in `tests/no_global_pool.rs` whether its global pool was built.
+rayon = "1"
+

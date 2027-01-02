@@ -1,0 +1,109 @@
+addr2line 0.27.1, licence: Apache-2.0 OR MIT, authors: not stated, see https://github.com/gimli-rs/addr2line
+adler2 2.0.1, licence: 0BSD OR MIT OR Apache-2.0, authors: Jonas Schievink <jonasschievink@gmail.com>, oyvindln <oyvindln@users.noreply.github.com>
+aho-corasick 1.1.5, licence: Unlicense OR MIT, authors: Andrew Gallant <jamslam@gmail.com>
+autocfg 1.5.1, licence: Apache-2.0 OR MIT, authors: Josh Stone <cuviper@gmail.com>
+backtrace 0.3.77, licence: MIT OR Apache-2.0, authors: The Rust Project Developers
+bitflags 2.13.2, licence: MIT OR Apache-2.0, authors: The Rust Project Developers
+bobyqa 0.4.1, licence: MIT OR Apache-2.0, authors: Paweł Lenartowicz <pawellenartowicz@europe.com>
+bytemuck 1.25.2, licence: Zlib OR Apache-2.0 OR MIT, authors: Lokathor <zefria@gmail.com>
+bytemuck_derive 1.12.1, licence: Zlib OR Apache-2.0 OR MIT, authors: Lokathor <zefria@gmail.com>
+byteorder 1.5.0, licence: Unlicense OR MIT, authors: Andrew Gallant <jamslam@gmail.com>
+cfg-if 1.0.5, licence: MIT OR Apache-2.0, authors: Alex Crichton <alex@alexcrichton.com>
+commonstats 0.5.0, licence: MIT OR Apache-2.0, authors: Paweł Lenartowicz
+crossbeam-deque 0.8.8, licence: MIT OR Apache-2.0, authors: not stated, see https://github.com/crossbeam-rs/crossbeam
+crossbeam-epoch 0.9.21, licence: MIT OR Apache-2.0, authors: not stated, see https://github.com/crossbeam-rs/crossbeam
+crossbeam-utils 0.8.23, licence: MIT OR Apache-2.0, authors: not stated, see https://github.com/crossbeam-rs/crossbeam
+crunchy 0.2.4, licence: MIT, authors: Eira Fransham <jackefransham@gmail.com>
+defer 0.2.1, licence: MIT/Apache-2.0, authors: Andrew Hickman <andrew.hickman1@sky.com>, Zakarum <zaq.dev@icloud.com>
+dhat 0.3.3, licence: MIT OR Apache-2.0, authors: Nicholas Nethercote <n.nethercote@gmail.com>
+dyn-stack 0.13.2, licence: MIT, authors: sarah <>
+dyn-stack-macros 0.1.3, licence: MIT, authors: sarah quiñones<sarah@veganb.tw>
+either 1.19.0, licence: MIT OR Apache-2.0, authors: not stated, see https://github.com/rayon-rs/either
+enum-as-inner 0.6.1, licence: MIT/Apache-2.0, authors: Benjamin Fry <benjaminfry@me.com>
+equator 0.2.2, licence: MIT, authors: sarah <>
+equator 0.6.0, licence: MIT, authors: sarah <>
+equator-macro 0.2.1, licence: MIT, authors: sarah <>
+equator-macro 0.6.0, licence: MIT, authors: sarah <>
+extendr-api 0.9.0, licence: MIT, authors: not stated, see https://github.com/extendr/extendr
+extendr-ffi 0.9.0, licence: MIT, authors: not stated, see https://github.com/extendr/extendr
+extendr-macros 0.9.0, licence: MIT, authors: not stated, see https://github.com/extendr/extendr
+faer 0.24.4, licence: MIT, authors: sarah quiñones <sarah@veganb.tw>
+faer-traits 0.24.0, licence: MIT, authors: sarah quiñones <sarah@veganb.tw>
+gemm 0.19.0, licence: MIT, authors: sarah <>
+gemm-c32 0.19.0, licence: MIT, authors: sarah <>
+gemm-c64 0.19.0, licence: MIT, authors: sarah <>
+gemm-common 0.19.0, licence: MIT, authors: sarah <>
+gemm-f16 0.19.0, licence: MIT, authors: sarah <>
+gemm-f32 0.19.0, licence: MIT, authors: sarah <>
+gemm-f64 0.19.0, licence: MIT, authors: sarah <>
+generativity 1.2.1, licence: MIT OR Apache-2.0, authors: not stated, see https://github.com/CAD97/generativity
+gimli 0.34.1, licence: MIT OR Apache-2.0, authors: not stated, see https://github.com/gimli-rs/gimli
+half 2.7.1, licence: MIT OR Apache-2.0, authors: Kathryn Long <squeeself@gmail.com>
+heck 0.5.0, licence: MIT OR Apache-2.0, authors: not stated, see https://github.com/withoutboats/heck
+hermit-abi 0.5.3, licence: MIT OR Apache-2.0, authors: not stated, see https://github.com/hermit-os/hermit-rs
+interpol 0.2.1, licence: MIT, authors: Hideyuki Tanaka <tanaka.hideyuki@gmail.com>
+itoa 1.0.19, licence: MIT OR Apache-2.0, authors: David Tolnay <dtolnay@gmail.com>
+lazy_static 1.5.1, licence: MIT OR Apache-2.0, authors: Marvin Löbel <loebel.marvin@gmail.com>
+libc 0.2.191, licence: MIT OR Apache-2.0, authors: not stated, see https://github.com/rust-lang/libc
+libm 0.2.16, licence: MIT, authors: Alex Crichton <alex@alexcrichton.com>, Amanieu d'Antras <amanieu@gmail.com>, Jorge Aparicio <japaricious@gmail.com>, Trevor Gross <tg@trevorgross.com>
+lock_api 0.4.14, licence: MIT OR Apache-2.0, authors: Amanieu d'Antras <amanieu@gmail.com>
+memchr 2.8.3, licence: Unlicense OR MIT, authors: Andrew Gallant <jamslam@gmail.com>, bluss
+miniz_oxide 0.9.1, licence: MIT OR Zlib OR Apache-2.0, authors: Frommi <daniil.liferenko@gmail.com>, oyvindln <oyvindln@users.noreply.github.com>, Rich Geldreich richgel99@gmail.com
+mintex 0.1.4, licence: Apache-2.0, authors: garypen <garypen@gmail.com>
+nano-gemm 0.2.2, licence: MIT, authors: not stated, see https://github.com/sarah-ek/nano-gemm/
+nano-gemm-c32 0.2.1, licence: MIT, authors: sarah <>
+nano-gemm-c64 0.2.1, licence: MIT, authors: sarah <>
+nano-gemm-codegen 0.2.1, licence: MIT, authors: sarah <>
+nano-gemm-core 0.2.1, licence: MIT, authors: sarah <>
+nano-gemm-f32 0.2.1, licence: MIT, authors: sarah <>
+nano-gemm-f64 0.2.1, licence: MIT, authors: sarah <>
+num-complex 0.4.6, licence: MIT OR Apache-2.0, authors: The Rust Project Developers
+num-traits 0.2.19, licence: MIT OR Apache-2.0, authors: The Rust Project Developers
+num_cpus 1.17.0, licence: MIT OR Apache-2.0, authors: Sean McArthur <sean@seanmonstar.com>
+object 0.40.0, licence: Apache-2.0 OR MIT, authors: not stated, see https://github.com/gimli-rs/object
+once_cell 1.21.4, licence: MIT OR Apache-2.0, authors: Aleksey Kladov <aleksey.kladov@gmail.com>
+parking_lot 0.12.5, licence: MIT OR Apache-2.0, authors: Amanieu d'Antras <amanieu@gmail.com>
+parking_lot_core 0.9.12, licence: MIT OR Apache-2.0, authors: Amanieu d'Antras <amanieu@gmail.com>
+paste 1.0.15, licence: MIT OR Apache-2.0, authors: David Tolnay <dtolnay@gmail.com>
+private-gemm-x86 0.1.22, licence: MIT, authors: sarah quiñones <sarah@veganb.tw>
+proc-macro2 1.0.107, licence: MIT OR Apache-2.0, authors: David Tolnay <dtolnay@gmail.com>, Alex Crichton <alex@alexcrichton.com>
+pulp 0.22.3, licence: MIT, authors: sarah quiñones <sarah@veganb.tw>
+pulp-wasm-simd-flag 0.1.1, licence: MIT, authors: sarah quiñones <sarah@veganb.tw>
+qd 0.8.0, licence: MIT, authors: sarah <>
+quote 1.0.47, licence: MIT OR Apache-2.0, authors: David Tolnay <dtolnay@gmail.com>
+rand_philox 0.3.2, licence: MIT OR Apache-2.0, authors: Paweł Lenartowicz
+raw-cpuid 11.6.0, licence: MIT, authors: Gerd Zellweger <mail@gerdzellweger.com>
+rayon 1.12.0, licence: MIT OR Apache-2.0, authors: not stated, see https://github.com/rayon-rs/rayon
+rayon-core 1.13.0, licence: MIT OR Apache-2.0, authors: not stated, see https://github.com/rayon-rs/rayon
+readonly 0.2.14, licence: MIT OR Apache-2.0, authors: David Tolnay <dtolnay@gmail.com>
+reborrow 0.5.5, licence: MIT, authors: sarah <>
+redox_syscall 0.5.18, licence: MIT, authors: Jeremy Soller <jackpot51@gmail.com>
+regex 1.13.1, licence: MIT OR Apache-2.0, authors: The Rust Project Developers, Andrew Gallant <jamslam@gmail.com>
+regex-automata 0.4.18, licence: MIT OR Apache-2.0, authors: The Rust Project Developers, Andrew Gallant <jamslam@gmail.com>
+regex-syntax 0.8.11, licence: MIT OR Apache-2.0, authors: The Rust Project Developers, Andrew Gallant <jamslam@gmail.com>
+rustc-demangle 0.1.28, licence: MIT/Apache-2.0, authors: Alex Crichton <alex@alexcrichton.com>
+rustc-hash 1.1.0, licence: Apache-2.0/MIT, authors: The Rust Project Developers
+same-file 1.0.6, licence: Unlicense/MIT, authors: Andrew Gallant <jamslam@gmail.com>
+scopeguard 1.2.0, licence: MIT OR Apache-2.0, authors: bluss
+seq-macro 0.3.6, licence: MIT OR Apache-2.0, authors: David Tolnay <dtolnay@gmail.com>
+serde 1.0.230, licence: MIT OR Apache-2.0, authors: Erick Tryzelaar <erick.tryzelaar@gmail.com>, David Tolnay <dtolnay@gmail.com>
+serde_core 1.0.230, licence: MIT OR Apache-2.0, authors: Erick Tryzelaar <erick.tryzelaar@gmail.com>, David Tolnay <dtolnay@gmail.com>
+serde_derive 1.0.230, licence: MIT OR Apache-2.0, authors: Erick Tryzelaar <erick.tryzelaar@gmail.com>, David Tolnay <dtolnay@gmail.com>
+serde_json 1.0.158, licence: MIT OR Apache-2.0, authors: not stated, see https://github.com/serde-rs/json
+smallvec 1.16.8, licence: MIT OR Apache-2.0, authors: The Servo Project Developers
+syn 1.0.109, licence: MIT OR Apache-2.0, authors: David Tolnay <dtolnay@gmail.com>
+syn 2.0.119, licence: MIT OR Apache-2.0, authors: David Tolnay <dtolnay@gmail.com>
+syn 3.0.10, licence: MIT OR Apache-2.0, authors: David Tolnay <dtolnay@gmail.com>
+sysctl 0.6.0, licence: MIT, authors: Johannes Lundberg <johalun0@gmail.com>, Ivan Temchenko <ivan.temchenko@yandex.ua>, Fabian Freyer <fabian.freyer@physik.tu-berlin.de>
+thiserror 1.0.69, licence: MIT OR Apache-2.0, authors: David Tolnay <dtolnay@gmail.com>
+thiserror-impl 1.0.69, licence: MIT OR Apache-2.0, authors: David Tolnay <dtolnay@gmail.com>
+thousands 0.2.0, licence: MIT/Apache-2.0, authors: Jesse A. Tov <jesse.tov@gmail.com>
+unicode-ident 1.0.27, licence: (MIT OR Apache-2.0) AND Unicode-3.0, authors: David Tolnay <dtolnay@gmail.com>
+version_check 0.9.5, licence: MIT/Apache-2.0, authors: Sergio Benitez <sb@sergio.bz>
+walkdir 2.5.0, licence: Unlicense/MIT, authors: Andrew Gallant <jamslam@gmail.com>
+winapi-util 0.1.11, licence: Unlicense OR MIT, authors: Andrew Gallant <jamslam@gmail.com>
+windows-link 0.2.1, licence: MIT OR Apache-2.0, authors: not stated, see https://github.com/microsoft/windows-rs
+windows-sys 0.61.2, licence: MIT OR Apache-2.0, authors: not stated, see https://github.com/microsoft/windows-rs
+zerocopy 0.8.63, licence: BSD-2-Clause OR Apache-2.0 OR MIT, authors: not stated, see https://github.com/google/zerocopy
+zerocopy-derive 0.8.63, licence: BSD-2-Clause OR Apache-2.0 OR MIT, authors: not stated, see https://github.com/google/zerocopy
+zmij 1.0.23, licence: MIT, authors: David Tolnay <dtolnay@gmail.com>
