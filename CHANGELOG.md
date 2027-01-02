@@ -4,7 +4,7 @@ All notable changes to the `glmm` crate are recorded here. Format follows [Keep 
 
 The Python package (`glmm` on PyPI) is versioned in lockstep with the crate and shares these entries; Python-specific and R-specific notes are marked. `loop_advanced`, `orchestrate`, `parallel` and `counters` are unstable features with no semver guarantee.
 
-## [0.11.1] — 2027-01-01
+## [0.11.1] — 2027-01-02
 
 ### Added
 
